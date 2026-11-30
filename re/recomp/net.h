@@ -1,4 +1,4 @@
-/* sys_net sockets on Winsock, for the game's online services (net.c). Off unless MNR_NET=1: the game then sees
+/* sys_net sockets on the host's BSD sockets (Winsock / POSIX, via plat_sock.h), for the game's online services (net.c). Off unless MNR_NET=1: the game then sees
  * no network, as before. */
 #pragma once
 #include "runtime.h"
