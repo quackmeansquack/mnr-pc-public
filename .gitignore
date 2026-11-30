@@ -24,5 +24,4 @@ mods/
 *.edat
 *.EDAT
 rom/
-re/recomp/out_v111_linux/
-re/recomp/out_hostcheck_*/
+.claude/worktrees/
