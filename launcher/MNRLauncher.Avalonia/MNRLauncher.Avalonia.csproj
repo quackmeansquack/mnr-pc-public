@@ -43,16 +43,6 @@
     <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
   </ItemGroup>
 
-  <!-- TEMP: linked Core files (the real ones, no OS-specific code), until 5.2c's MNRLauncher.Core/Core/ is merged; delete this
-       ItemGroup and Services/CoreStubs_TEMP.cs then. The test modes (Services/TestModes.cs) use them. -->
-  <ItemGroup>
-    <Compile Include="..\MNRLauncher\Core\PkgInstaller.cs" Link="Core_TEMP\PkgInstaller.cs" />
-    <Compile Include="..\MNRLauncher\Core\SelfDecrypter.cs" Link="Core_TEMP\SelfDecrypter.cs" />
-    <Compile Include="..\MNRLauncher\Core\IsoReader.cs" Link="Core_TEMP\IsoReader.cs" />
-    <Compile Include="..\MNRLauncher\Core\Rpcn.cs" Link="Core_TEMP\Rpcn.cs" />
-    <Compile Include="..\MNRLauncher\Core\ModManager.cs" Link="Core_TEMP\ModManager.cs" />
-  </ItemGroup>
-
   <ItemGroup>
     <ProjectReference Include="..\MNRLauncher.Core\MNRLauncher.Core.csproj" />
   </ItemGroup>
