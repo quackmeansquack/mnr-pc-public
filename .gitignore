@@ -25,3 +25,4 @@ mods/
 *.EDAT
 rom/
 .claude/worktrees/
+/tools
