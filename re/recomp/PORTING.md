@@ -145,8 +145,25 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
   fails). Vulkan 1.3 (or 1.2 + dynamic rendering + extended dynamic state) with VK_KHR_push_descriptor. Every image
   stays in `VK_IMAGE_LAYOUT_GENERAL`; one global barrier separates a pass or transfer that wrote from what follows.
   Lazy write-back (as D3D, `MNR_D3D_LAZY=0` off) with a signal-safe fault handler: other threads post the page and
-  sleep on a futex until the RSX thread wrote the surface back; the RSX thread itself only unprotects (its read sees
-  memory as it was) and writes the surface back at its next draw/clear/blit/sync. `MNR_VK_DEVICE`, `MNR_VK_VALIDATE=1`,
+  sleep on a futex until the RSX thread wrote the surface back. The RSX thread can't wait for itself, so before it
+  reads or writes guest memory (texture / surface loads, vertex data, the display buffer, write-backs, the CPU side of
+  blits and transfers) it writes back the protected surfaces on those pages (`lazy_touch`, the page-granular
+  equivalent of rsx_d3d.c writing back in its handler); a fault it still takes only unprotects (the access sees memory
+  as it was) and writes the surface back at its next draw/clear/blit/sync, logged as "[vk] the RSX thread read a
+  protected surface page" (`MNR_LAZY_LOG=1`: with the call stack, for addr2line; `MNR_VK_NO_PRETOUCH=1`: no pre-touch,
+  debug). Before it, a boot + race faulted ~900 times (texture uploads sharing a page with a protected target, each
+  re-uploaded every frame because the fix-up's write-back bumped the page; surface loads; write-backs of a neighbour).
+  Still uncovered: index-buffer reads in rsx_render.c's `rsx_draw_index_array` (before the backend sees the draw; seen
+  once in a race, reading bytes next to a surface, so correct). Pipelines: a new one is first created from the
+  pipeline cache alone (`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`, needs 1.3's
+  pipelineCreationCacheControl; without it pipelines are created in the draw as before); one the driver would have to
+  compile is created on a worker thread (3, or 2 under 8 CPUs), each with its own VkPipelineCache merged into the main
+  one every 5 s (NVIDIA holds a cache's lock for a whole compile), with the shader queue's policy meanwhile (main-scene
+  draws skipped and counted in [perf]'s "draws skipped while compiling", other targets wait, taking the job over if
+  it is still queued). `MNR_VK_SYNC_PIPELINES=1` or `MNR_D3D_SYNC_SHADERS=1`: created in the draw. The colour-grading
+  LUT the game draws into a 32x1024 target is copied into its 3D texture on the GPU (image copies + a swizzled view, no
+  shader; `MNR_D3D_LUT_CPU=1` off, `MNR_VK_LUT_CHECK=1` compares every 60th copy with the CPU path: bit-identical).
+  `MNR_VK_DEVICE`, `MNR_VK_VALIDATE=1`,
   `MNR_VK_STATS=1` (per 300 frames: GPU time, waits, write-backs, and GPU time per render pass / upload / write-back
   copy, measured with bottom-of-pipe timestamps). Depth surfaces are read back by a compute shader packing Z24S8 / Z16
   into words (`MNR_VK_DEPTH_COPY=1`: aspect copies, 1.5 ms of GPU time for a 256x256 D24S8 on an RTX 4090). Mailbox
