@@ -862,7 +862,25 @@ static int f9_thread(void *p) {   /* F9 with the console in front (another proce
     return 0;
 }
 #else
-static int f9_thread(void *p) { (void)p; return 0; }   /* TODO(linux): SDL backend (step 3.x): F9 dump key */
+/* TODO(linux): SDL backend (step 3.x): the F9 key. Until then (and for runs without a window), MNR_DUMP_ON_SIGUSR1=1: `kill -USR1 <pid>`
+ * writes the same thread dump (logs/dump_<time>.txt). The signal handler only sets a flag; this thread, which ticks anyway
+ * on Windows (it also flushes the log there), writes the file, since the dump is not signal-safe. */
+static volatile sig_atomic_t dump_signalled;
+static void dump_on_signal(int sig) { (void)sig; dump_signalled = 1; }
+static int f9_thread(void *p) {
+    (void)p;
+    const char *e = getenv("MNR_DUMP_ON_SIGUSR1");
+    if (!e || !*e || *e == '0') return 0;
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_handler = dump_on_signal; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0) return 0;
+    printf("[dump] kill -USR1 %lu writes the thread dump to logs/\n", plat_process_id());
+    for (;;) {
+        plat_sleep_ms(50);
+        if (dump_signalled) { dump_signalled = 0; dump_to_file(NULL); fflush(stdout); }
+    }
+    return 0;
+}
 #endif
 static int watchdog_thread(void *p) {   /* MNR_DUMP_AFTER=<s>, optionally MNR_DUMP_REPEAT=<s> */
     unsigned after = (unsigned)(uintptr_t)p, rep = getenv("MNR_DUMP_REPEAT") ? (unsigned)atoi(getenv("MNR_DUMP_REPEAT")) : 0;
