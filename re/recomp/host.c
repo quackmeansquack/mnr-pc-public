@@ -1276,6 +1276,7 @@ static int gcm_thread(void *p) {
      * semaphore wait, and every 64 packets: storing it after every packet shared a cache line with the game's put
      * writes (the two threads kept taking the line from each other) */
     uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
+    int64_t idle_since = 0;
     for (;;) {
         RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
         { uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g; }   /* get set from outside (a ring reset): follow it */
@@ -1294,7 +1295,14 @@ static int gcm_thread(void *p) {
             }
             spins = 0;
         }
-        if (get == put) { rsx_cp_state = "idle (get == put)"; int64_t a = plat_ticks(), b; plat_sleep_ms(1); b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
+        /* idle: poll put every 100 us (the game publishes commands with plain stores, nothing to wait on); 1 ms steps once
+         * idle for 20 ms. 1 ms steps throughout made every frame start up to 1 ms late, several times a frame (the render
+         * thread flushes in pieces), with the command processor on the race's critical path. */
+        if (get == put) { rsx_cp_state = "idle (get == put)"; int64_t a = plat_ticks(), b;
+            if (!idle_since) idle_since = a;
+            if ((a - idle_since) * 50 < plat_ticks_freq()) plat_sleep_us(100); else plat_sleep_ms(1);
+            b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
+        idle_since = 0;
         rsx_cp_state = "processing";
         uint32_t ea = gcm_io_to_ea(get);
         if (!ea) { fprintf(stderr, "[gcm] bad get offset 0x%x\n", get); plat_sleep_ms(100); continue; }
