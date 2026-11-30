@@ -9,7 +9,8 @@
  * Within a render pass the draws only depend on each other through attachments (rasterization order).
  *
  * MNR_VK_DEVICE=<index or name part>: which GPU (default: the first discrete one); MNR_VK_VALIDATE=1: the Khronos
- * validation layer, its messages on stdout ([vk] validation ...); MNR_NO_VSYNC=1: mailbox (or immediate) presentation. */
+ * validation layer, its messages on stdout ([vk] validation ...). Presentation: mailbox when the surface has it, else FIFO
+ * (MNR_VK_FIFO=1: FIFO). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -165,16 +166,18 @@ static void slot_retire(slot_t *s) {   /* the GPU finished it */
         vkm_free(&d->m);
     }
     s->ndf = 0;
-    if (pq && pq_n[s - slots]) {
+    if (pq && pq_n[s - slots]) {   /* spans: [begin, end] per render pass / tagged transfer; the rest: gaps */
         int k = (int)(s - slots), n = pq_n[k]; uint64_t t[PQ * 2], tb[2];
-        if (tsq && vkGetQueryPoolResults(vk.dev, tsq, (uint32_t)k * 2, 2, sizeof tb, tb, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-            vkGetQueryPoolResults(vk.dev, pq, (uint32_t)k * PQ * 2, (uint32_t)n * 2, sizeof(uint64_t) * 2 * n, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
-            if (t[0] > tb[0]) pstat_add(0xEEEEull << 48, (double)(t[0] - tb[0]) * ts_ms);
-            if (tb[1] > t[2 * n - 1]) pstat_add(0xDDDDull << 48, (double)(tb[1] - t[2 * n - 1]) * ts_ms);
+        if (vkGetQueryPoolResults(vk.dev, pq, (uint32_t)k * PQ * 2, (uint32_t)n * 2, sizeof(uint64_t) * 2 * n, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+            for (int i = 0; i < n; i++) {
+                if (t[2 * i + 1] > t[2 * i]) pstat_add(pq_tag[k][i], (double)(t[2 * i + 1] - t[2 * i]) * ts_ms);
+                if (i + 1 < n && t[2 * i + 2] > t[2 * i + 1]) pstat_add(VK_TAG_GAP, (double)(t[2 * i + 2] - t[2 * i + 1]) * ts_ms);
+            }
+            if (tsq && vkGetQueryPoolResults(vk.dev, tsq, (uint32_t)k * 2, 2, sizeof tb, tb, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                if (t[0] > tb[0]) pstat_add(VK_TAG_HEAD, (double)(t[0] - tb[0]) * ts_ms);
+                if (tb[1] > t[2 * n - 1]) pstat_add(VK_TAG_TAIL, (double)(tb[1] - t[2 * n - 1]) * ts_ms);
+            }
         }
-        if (vkGetQueryPoolResults(vk.dev, pq, (uint32_t)k * PQ * 2, (uint32_t)n * 2, sizeof(uint64_t) * 2 * n, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-            for (int i = 0; i < n; i++) { pstat_add(pq_tag[k][i], (double)(t[2 * i + 1] - t[2 * i]) * ts_ms);
-                if (i + 1 < n && t[2 * i + 2] > t[2 * i + 1]) pstat_add(0xFFFFull << 48 | 0xFFFFull << 32 | (uint64_t)(pq_tag[k][i + 1] >> 32 & 0xFFFF) << 8, (double)(t[2 * i + 2] - t[2 * i + 1]) * ts_ms); }
         pq_n[k] = 0;
     }
     if (tsq) {   /* GPU time of this command buffer (rsx_gpu_gpu_ms) */
@@ -212,6 +215,7 @@ static void cmd_begin(void) {
 static int submit_ex(int wait, VkSemaphore wsem, VkPipelineStageFlags wstage, VkSemaphore ssem) {
     vk_render_end();
     if (vk_hook_end) vk_hook_end();
+    vk_span_end();
     slot_t *s = &slots[cur];
     if (tsq) vkCmdWriteTimestamp(s->cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, tsq, (uint32_t)cur * 2 + 1);
     vkEndCommandBuffer(s->cb);
@@ -243,6 +247,21 @@ void vk_wait_serial(uint64_t serial) {
         slot_wait(o);
     }
 }
+/* MNR_VK_STATS spans. Both ends are bottom-of-pipe timestamps (written once everything before has finished), so a span
+ * is the GPU time of the commands inside it, not time spent waiting for earlier work. */
+static int span_open = -1;
+void vk_span_begin(uint64_t tag) {
+    if (!pq || pq_n[cur] >= PQ || span_open >= 0) return;
+    int i = pq_n[cur];
+    vkCmdResetQueryPool(vk_cb, pq, (uint32_t)(cur * PQ + i) * 2, 2);
+    vkCmdWriteTimestamp(vk_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pq, (uint32_t)(cur * PQ + i) * 2);
+    pq_tag[cur][i] = tag; span_open = i;
+}
+void vk_span_end(void) {
+    if (span_open < 0) return;
+    vkCmdWriteTimestamp(vk_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pq, (uint32_t)(cur * PQ + span_open) * 2 + 1);
+    pq_n[cur]++; span_open = -1;
+}
 void vk_render_begin(const VkRenderingInfo *ri) {
     vk_render_end();
     if (pending_wr) {
@@ -250,14 +269,14 @@ void vk_render_begin(const VkRenderingInfo *ri) {
         vkCmdPipelineBarrier(vk_cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
         pending_wr = 0;
     }
-    if (pq && pq_n[cur] < PQ) { int i = pq_n[cur]; vkCmdResetQueryPool(vk_cb, pq, (uint32_t)(cur * PQ + i) * 2, 2); vkCmdWriteTimestamp(vk_cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, pq, (uint32_t)(cur * PQ + i) * 2); }
+    vk_span_begin(vk_pass_tag);
     vk.BeginRendering(vk_cb, ri); vk_st_passes++;
     vk_rendering = 1;
 }
 void vk_render_end(void) {
     if (!vk_rendering) return;
     vk.EndRendering(vk_cb);
-    if (pq && pq_n[cur] < PQ) { int i = pq_n[cur]++; vkCmdWriteTimestamp(vk_cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, pq, (uint32_t)(cur * PQ + i) * 2 + 1); pq_tag[cur][i] = vk_pass_tag; }
+    vk_span_end();
     vk_rendering = 0; pending_wr = 1;
 }
 void vk_xfer(void) {
@@ -315,12 +334,16 @@ int vki_create(vkimg_t *o, VkFormat f, uint32_t w, uint32_t h, uint32_t d, uint3
     if (o->aspect != VK_IMAGE_ASPECT_COLOR_BIT && (u & VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
         vi.subresourceRange.aspectMask = o->aspect; vkCreateImageView(vk.dev, &vi, NULL, &o->att);
     } else o->att = o->view;
+    if ((o->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) && (u & VK_IMAGE_USAGE_SAMPLED_BIT)) {   /* (the write-back shader reads it) */
+        vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT; vkCreateImageView(vk.dev, &vi, NULL, &o->sview);
+    }
     vk_image_init(o->img, o->aspect, levels, layers);
     return 1;
 }
 void vki_destroy(vkimg_t *o) {
     if (!o->img) return;
     if (o->att && o->att != o->view) defer(D_VIEW, (uint64_t)o->att, NULL);
+    if (o->sview) defer(D_VIEW, (uint64_t)o->sview, NULL);
     if (o->view) defer(D_VIEW, (uint64_t)o->view, NULL);
     defer(D_IMAGE, (uint64_t)o->img, &o->mem);
     memset(o, 0, sizeof *o);
@@ -367,7 +390,7 @@ uint8_t *vk_readback_buf(int which, VkDeviceSize n, VkBuffer *buf) {
     if (n > rb->size) {
         if (rb->buf) { vkDestroyBuffer(vk.dev, rb->buf, NULL); vkm_free(&rb->mem); memset(rb, 0, sizeof *rb); }
         VkDeviceSize sz = n < (16u << 20) ? (16u << 20) : (n + 0xFFFFF) & ~(VkDeviceSize)0xFFFFF;
-        if (!vkb_create(rb, sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) return NULL;
+        if (!vkb_create(rb, sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) return NULL;
         rb_coherent[which] = (vk.mp.memoryTypes[blks[rb->mem.blk].type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     }
     *buf = rb->buf;
@@ -385,7 +408,7 @@ void vk_readback_invalidate(int which) {
 
 /* ------------------------------------------------------------------ SPIR-V */
 static void spv_path(const char *src, int kind, char *path, size_t cap) {
-    const char *tag = kind ? "vkfs1" : "vkvs1";
+    const char *tag = kind == 2 ? "vkcs1" : kind ? "vkfs1" : "vkvs1";
     uint64_t h = rsxc_fnv(tag, strlen(tag), rsxc_fnv(src, strlen(src), RSXC_FNV_BASIS));
     snprintf(path, cap, "shadercache" PLAT_SEP_STR "%016llx.spv", (unsigned long long)h);
 }
@@ -409,7 +432,7 @@ uint32_t *vk_spirv(const char *src, int kind, size_t *bytes, int cache_only, int
     }
     double t0 = plat_seconds();
     PLAT_ATOMIC_INC(&rsx_gpu_compiles); PLAT_ATOMIC_INC(&rsx_gpu_sh_compiles);
-    shaderc_compilation_result_t r = shaderc_compile_into_spv(sc, src, strlen(src), kind ? shaderc_fragment_shader : shaderc_vertex_shader, "rsx", "main", so);
+    shaderc_compilation_result_t r = shaderc_compile_into_spv(sc, src, strlen(src), kind == 2 ? shaderc_compute_shader : kind ? shaderc_fragment_shader : shaderc_vertex_shader, "rsx", "main", so);
     uint32_t *out = NULL;
     if (shaderc_result_get_compilation_status(r) != shaderc_compilation_status_success) {
         static volatile long nfail; long k = PLAT_ATOMIC_INC(&nfail);
@@ -492,12 +515,13 @@ static int sc_create(uint32_t w, uint32_t h) {
     for (uint32_t i = 0; i < nf; i++) if (fm[i].format == VK_FORMAT_B8G8R8A8_UNORM && fm[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) pick = fm[i];
     uint32_t npm = 0; VkPresentModeKHR pm[16]; vkGetPhysicalDeviceSurfacePresentModesKHR(vk.pd, vk.surface, &npm, NULL); if (npm > 16) npm = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(vk.pd, vk.surface, &npm, pm);
+    /* rsx.c paces the flips itself (30 fps); vsync only keeps the picture tear-free. Mailbox does that without blocking:
+     * with FIFO (KDE Wayland, RTX 4090) presenting blocked the RSX thread ~18 ms a frame and the opening race ran at
+     * 29.0 fps instead of 30.0. MNR_VK_FIFO=1: FIFO anyway; MNR_NO_VSYNC=1: mailbox, else immediate. */
     VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
-    const char *nv = getenv("MNR_NO_VSYNC");
-    if (nv && *nv == '1') {   /* rsx.c paces the flips itself; vsync only keeps the picture tear-free */
-        for (uint32_t i = 0; i < npm; i++) if (pm[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) mode = pm[i];
-        for (uint32_t i = 0; i < npm; i++) if (pm[i] == VK_PRESENT_MODE_MAILBOX_KHR) mode = pm[i];
-    }
+    const char *nv = getenv("MNR_NO_VSYNC"), *ff = getenv("MNR_VK_FIFO");
+    if (nv && *nv == '1') for (uint32_t i = 0; i < npm; i++) if (pm[i] == VK_PRESENT_MODE_IMMEDIATE_KHR) mode = pm[i];
+    if (!(ff && *ff == '1')) for (uint32_t i = 0; i < npm; i++) if (pm[i] == VK_PRESENT_MODE_MAILBOX_KHR) mode = pm[i];
     uint32_t nimg = caps.minImageCount + 1; if (caps.maxImageCount && nimg > caps.maxImageCount) nimg = caps.maxImageCount; if (nimg > 8) nimg = 8;
     VkCompositeAlphaFlagBitsKHR ca = (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR) ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR :
                                      (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;

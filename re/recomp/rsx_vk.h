@@ -41,6 +41,7 @@ void vkb_destroy(vkbuf_t *b);   /* deferred until the GPU is done with the comma
 typedef struct {
     VkImage img; VkImageView view;   /* view: what shaders sample (depth formats: the depth aspect only) */
     VkImageView att;                 /* attachment view (colour: = view; depth/stencil: both aspects) */
+    VkImageView sview;               /* depth/stencil formats, sampled: the stencil aspect (else VK_NULL_HANDLE) */
     vkmem_t mem; VkFormat fmt; VkImageAspectFlags aspect;
     uint32_t w, h, d, levels, layers; VkImageViewType vtype;
 } vkimg_t;
@@ -65,6 +66,13 @@ void vk_wait_serial(uint64_t serial);   /* block until command buffer <serial> h
 int vk_serial_done(uint64_t serial);    /* 1 if command buffer <serial> has finished (polls, never waits) */
 extern int vk_lost;                     /* device lost: the backend stops */
 extern uint64_t vk_pass_tag;            /* MNR_VK_STATS: what the next render pass is (its GPU time is summed per tag) */
+/* tags: w << 48 | h << 32 | rsx_fmt << 8 | kind (VK_TAG_*) | 1 with depth; or one of the special ones */
+enum { VK_TAG_PASS = 0, VK_TAG_COPY_IN = 2, VK_TAG_WB = 4, VK_TAG_WB_BATCH = 6, VK_TAG_KIND = 6 };
+#define VK_TAG_HEAD 0xFFFF000000000010ull   /* command buffer start .. first span */
+#define VK_TAG_GAP  0xFFFF000000000020ull   /* between spans (untagged transfers, barriers) */
+#define VK_TAG_TAIL 0xFFFF000000000030ull   /* last span .. command buffer end (untagged copies, the present blit) */
+void vk_span_begin(uint64_t tag);       /* MNR_VK_STATS: time the commands recorded until vk_span_end (no nesting) */
+void vk_span_end(void);
 struct vk_pass_stat { uint64_t tag; double ms; long n; };
 extern struct vk_pass_stat vk_pstat[64];
 extern long vk_st_submits, vk_st_waits, vk_st_passes; extern double vk_st_wait_ms;   /* MNR_VK_STATS: submits, waits for the GPU, render passes */
@@ -87,7 +95,7 @@ uint8_t *vk_readback_buf(int which, VkDeviceSize n, VkBuffer *buf);
 void vk_readback_invalidate(int which); /* after the copies finished: make them visible to the CPU */
 
 /* ------------------------------------------------------------------ SPIR-V (shaderc; any thread) */
-/* compile GLSL (kind 0 vertex, 1 fragment) into SPIR-V via the disk cache (shadercache/<hash>.spv); malloc'd words.
+/* compile GLSL (kind 0 vertex, 1 fragment, 2 compute) into SPIR-V via the disk cache (shadercache/<hash>.spv); malloc'd words.
  * cache_only: return NULL instead of compiling. *compiled: 1 if it really compiled (not a cache hit). */
 uint32_t *vk_spirv(const char *src, int kind, size_t *bytes, int cache_only, int *compiled);
 int vk_spirv_cached(const char *src, int kind);

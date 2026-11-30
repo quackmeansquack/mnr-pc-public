@@ -147,7 +147,11 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
   Lazy write-back (as D3D, `MNR_D3D_LAZY=0` off) with a signal-safe fault handler: other threads post the page and
   sleep on a futex until the RSX thread wrote the surface back; the RSX thread itself only unprotects (its read sees
   memory as it was) and writes the surface back at its next draw/clear/blit/sync. `MNR_VK_DEVICE`, `MNR_VK_VALIDATE=1`,
-  `MNR_VK_STATS=1` (per-300-frame GPU time, waits, passes, write-backs). Caches: `shadercache/<hash>.spv`,
+  `MNR_VK_STATS=1` (per 300 frames: GPU time, waits, write-backs, and GPU time per render pass / upload / write-back
+  copy, measured with bottom-of-pipe timestamps). Depth surfaces are read back by a compute shader packing Z24S8 / Z16
+  into words (`MNR_VK_DEPTH_COPY=1`: aspect copies, 1.5 ms of GPU time for a 256x256 D24S8 on an RTX 4090). Mailbox
+  presentation when available (`MNR_VK_FIFO=1`: FIFO, which blocked the RSX thread ~18 ms a frame on KDE Wayland).
+  Caches: `shadercache/<hash>.spv`,
   `shadercache/vk_pipelines.bin` (relative to the working directory, like programs.bin and the D3D .cso files).
 
 ## plat_posix.c notes (implementer)
@@ -155,4 +159,5 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
 - Threads: refcounted handle {pthread_t, done flag (futex), jmp_buf}; the start trampoline `setjmp`s and `plat_thread_exit` `longjmp`s back (no unwind tables needed); always `pthread_detach`; `plat_thread_wait` waits on the done flag. Stack = `max(stack, PLAT_STACK_DEFAULT)`.
 - Timeouts: CLOCK_MONOTONIC. `plat_tick_ms32` = (uint32_t) of the ms clock.
 - Write watch: watched committed pages are made read-only by `plat_ww_collect` after reporting; a write fault inside the reservation marks the page dirty and unprotects it (handled before user `plat_fault_fn`s); `plat_mem_commit` / `plat_mem_protect(RW)` mark pages dirty; ranges between `plat_ww_external_begin` and `plat_ww_mark` are not re-protected.
+- Write watch version 2 (default where the kernel has it, Linux 6.7+; `MNR_WW_MPROTECT=1` forces the above): the reservation is registered with a userfaultfd in async write-protect mode and `plat_ww_collect` asks `PAGEMAP_SCAN` (with `PM_SCAN_WP_MATCHING`) for the pages written since, which re-protects them; writes never signal. Hardware protection is only the user's; `plat_mem_protect(RW)` no longer marks pages dirty (commit still does). Version 1 cost the opening race ~4000 write faults + ~1000 mprotects per frame, about half the main thread's time (25 fps instead of 30); Wine tracks the Windows build's write watches the same way as version 2.
 - Faults: one SIGSEGV/SIGBUS + SIGTRAP sigaction (SA_SIGINFO | SA_ONSTACK, sigaltstack per thread), handlers newest first, `is_write` from the x86 error code (`uc_mcontext.gregs[REG_ERR] & 2`); single step sets `EFL` TF (0x100). Unhandled -> crash fn, then restore default and re-raise.
