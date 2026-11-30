@@ -542,12 +542,17 @@ static int sc_create(uint32_t w, uint32_t h) {
                                           mode == VK_PRESENT_MODE_FIFO_KHR ? "vsync" : mode == VK_PRESENT_MODE_MAILBOX_KHR ? "mailbox" : "immediate");
     return 1;
 }
-int vk_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_ms) {
+int vk_present_extent(uint32_t *w, uint32_t *h) {
     if (!vk.surface || vk_lost) return 0;
     int ww = 0, wh = 0;
     SDL_GetWindowSizeInPixels(vk_win, &ww, &wh);
     if (ww <= 0 || wh <= 0 || (SDL_GetWindowFlags(vk_win) & SDL_WINDOW_MINIMIZED)) return 0;
     if (sc_dirty || !sc || (uint32_t)ww != sc_w || (uint32_t)wh != sc_h) { if (!sc_create((uint32_t)ww, (uint32_t)wh)) { sc_dirty = 1; return 0; } }
+    *w = sc_w; *h = sc_h;
+    return 1;
+}
+int vk_present(const vkimg_t *src, double *blocked_ms) {
+    if (!vk.surface || vk_lost || !sc || !src) return 0;
     vk_xfer();
     double t0 = plat_seconds();
     uint32_t idx;
@@ -560,20 +565,11 @@ int vk_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_ms)
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, sc_img[idx], all};
     vkCmdPipelineBarrier(vk_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
-    VkClearColorValue black = {{0, 0, 0, 1}};
-    vkCmdClearColorImage(vk_cb, sc_img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &all);
-    if (src && sw && sh) {
-        VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT};
-        vkCmdPipelineBarrier(vk_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
-        /* the 16:9 picture as large as fits, centred */
-        float vw = (float)sc_w, vh = (float)sc_h;
-        if (vw * 9 > vh * 16) vw = vh * 16 / 9; else vh = vw * 9 / 16;
-        int32_t x0 = (int32_t)(((float)sc_w - vw) / 2), y0 = (int32_t)(((float)sc_h - vh) / 2);
-        VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)sw, (int32_t)sh, 1}},
-                          {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{x0, y0, 0}, {x0 + (int32_t)vw, y0 + (int32_t)vh, 1}}};
-        int lin = vk_format_has(src->fmt, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
-        vkCmdBlitImage(vk_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, sc_img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl, lin ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
-    }
+    /* the composed picture (rsx_vk_present.c: letterboxed at the swap chain's size) onto the swap chain image */
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)src->w, (int32_t)src->h, 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, 0, 0}, {(int32_t)sc_w, (int32_t)sc_h, 1}}};
+    vkCmdBlitImage(vk_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, sc_img[idx], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bl,
+                   src->w == sc_w && src->h == sc_h ? VK_FILTER_NEAREST : VK_FILTER_LINEAR);
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; b.dstAccessMask = 0;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     vkCmdPipelineBarrier(vk_cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);
