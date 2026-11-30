@@ -3,9 +3,14 @@
              x:Class="MNRLauncher.App"
              RequestedThemeVariant="Dark">
     <!-- The colour keys the pages use (DynamicResource): ThemeApplier replaces them when the theme changes.
-         Defaults: the "Pit lane" theme. Port of the WPF App.xaml's styles (H1, H2, Sub, Card, Primary, Nav, ListBox)
-         goes into Styles/Launcher.axaml (work item 5.3a). -->
+         Defaults: the "Pit lane" theme. The WPF App.xaml's styles (H1, H2, Sub, Card, Primary, Nav, ListBox) are in
+         Styles/Launcher.axaml, the sidebar icons in Styles/Icons.axaml. -->
     <Application.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceInclude Source="avares://MNRLauncher/Styles/Icons.axaml"/>
+        </ResourceDictionary.MergedDictionaries>
+        <Color x:Key="BgColor">#FF1F1F21</Color>
         <SolidColorBrush x:Key="Bg" Color="#FF1F1F21"/>
         <SolidColorBrush x:Key="Panel" Color="#FF19191B"/>
         <SolidColorBrush x:Key="PanelHi" Color="#FF2A2A2D"/>
@@ -20,8 +25,10 @@
         <SolidColorBrush x:Key="Warn" Color="#FFF0B429"/>
         <FontFamily x:Key="TitleFont">avares://MNRLauncher/Assets/Fonts#ModNation Title</FontFamily>
         <FontFamily x:Key="BodyFont">avares://MNRLauncher/Assets/Fonts#ModNation Body</FontFamily>
+        </ResourceDictionary>
     </Application.Resources>
     <Application.Styles>
         <FluentTheme/>
+        <StyleInclude Source="avares://MNRLauncher/Styles/Launcher.axaml"/>
     </Application.Styles>
 </Application>
