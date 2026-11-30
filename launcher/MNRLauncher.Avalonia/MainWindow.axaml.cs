@@ -131,13 +131,13 @@ public partial class MainWindow : Window
             ("Save profiles", () => Placeholder("Save profiles", "5.3b-3"))),   // new SavesPage()
         // ---- 5.3b-2
         [NavSettings] = () => new TabsPage(
-            ("Game", () => Placeholder("Game", "5.3b-2")),   // new GameSettings()
-            ("Graphics", () => Placeholder("Graphics", "5.3b-2")),   // new GraphicsSettings()
-            ("Audio and voice", () => Placeholder("Audio and voice", "5.3b-2")),   // new AudioSettings()
-            ("Controls", () => Placeholder("Controls", "5.3b-2")),   // new ControlsPage()
-            ("Online", () => Placeholder("Online", "5.3b-2")),   // new OnlineSettings()
-            ("Appearance", () => Placeholder("Appearance", "5.3b-2")),   // new AppearanceSettings()
-            ("Advanced", () => Placeholder("Advanced", "5.3b-2"))),   // new AdvancedSettings()
+            ("Game", () => new GameSettings()),   // new GameSettings()
+            ("Graphics", () => new GraphicsSettings()),   // new GraphicsSettings()
+            ("Audio and voice", () => new AudioSettings()),   // new AudioSettings()
+            ("Controls", () => new ControlsPage()),   // new ControlsPage()
+            ("Online", () => new OnlineSettings()),   // new OnlineSettings()
+            ("Appearance", () => new AppearanceSettings()),   // new AppearanceSettings()
+            ("Advanced", () => new AdvancedSettings())),   // new AdvancedSettings()
         // ---- 5.3b-1
         [NavUpdate] = () => Placeholder("Updates", "5.3b-1"),   // new UpdatePage()
     };
