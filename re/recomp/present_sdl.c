@@ -13,9 +13,9 @@
  * window thread with an SDL user event. The window thread takes "ready" as "busy", uploads it to the streaming texture
  * and presents; nobody else touches a buffer it does not own, so no copy happens under the lock.
  *
- * Modes (present_sdl_mode, chosen before the first flip): SW draws the software renderer's frames with SDL_Renderer.
- * VULKAN (step 4.x) creates the window with SDL_WINDOW_VULKAN and draws nothing here: the backend makes its surface on
- * present_sdl_window() and presents itself. The renderer must not exist on a Vulkan window, hence the mode decides the
+ * Modes (present_sdl_mode, chosen at the first flip from rsx_gpu_select): SW draws the software renderer's frames with
+ * SDL_Renderer. VULKAN creates the window with SDL_WINDOW_VULKAN and draws nothing here: rsx_gpu_init (rsx_vk.c, on the
+ * RSX thread at the first flip) makes its surface on the window and rsx_gpu_present presents; if init fails, SW. The renderer must not exist on a Vulkan window, hence the mode decides the
  * creation flags up front.
  *
  * MNR_HEADLESS=1: no window (as present.c); MNR_FULLSCREEN=1: start borderless fullscreen; MNR_RESOLUTION=<h>: open at
@@ -33,6 +33,7 @@
 #include "rsx.h"
 #include "imgenc.h"
 #include "present.h"
+#include "rsx_gpu.h"
 
 #define WM_KEYDOWN_ 0x0100   /* the Win32 values host.c's osk_key takes (its contract with the input backends) */
 #define WM_CHAR_    0x0102
@@ -208,6 +209,14 @@ static void handle_event(SDL_Event *e) {
     }
 }
 
+static int make_renderer(void) {
+    ren = SDL_CreateRenderer(win, NULL);
+    if (!ren) { printf("[present] SDL_CreateRenderer failed: %s: running without a window\n", SDL_GetError()); fflush(stdout); return 0; }
+    const char *nv = getenv("MNR_NO_VSYNC");   /* rsx.c paces the flips itself; vsync only keeps the picture tear-free */
+    SDL_SetRenderVSync(ren, nv && *nv == '1' ? 0 : 1);
+    return 1;
+}
+
 static int window_thread(void *p) {
     int headless = p != NULL;
     int vulkan = present_sdl_mode == PRESENT_SDL_VULKAN;
@@ -232,15 +241,7 @@ static int window_thread(void *p) {
         printf("[present] SDL_CreateWindow failed: %s: running without a window\n", SDL_GetError()); fflush(stdout);
         PLAT_ATOMIC_STORE(&win_state, -1); return 0;
     }
-    if (!vulkan) {
-        ren = SDL_CreateRenderer(win, NULL);
-        if (!ren) {
-            printf("[present] SDL_CreateRenderer failed: %s: running without a window\n", SDL_GetError()); fflush(stdout);
-            SDL_DestroyWindow(win); win = NULL; PLAT_ATOMIC_STORE(&win_state, -1); return 0;
-        }
-        const char *nv = getenv("MNR_NO_VSYNC");   /* rsx.c paces the flips itself; vsync only keeps the picture tear-free */
-        SDL_SetRenderVSync(ren, nv && *nv == '1' ? 0 : 1);
-    }
+    if (!vulkan && !make_renderer()) { SDL_DestroyWindow(win); win = NULL; PLAT_ATOMIC_STORE(&win_state, -1); return 0; }
     has_focus = (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS) != 0;
     printf("[present] SDL %d.%d.%d, video driver %s, %s%s\n", SDL_MAJOR_VERSION, SDL_MINOR_VERSION, SDL_MICRO_VERSION,
            SDL_GetCurrentVideoDriver(), vulkan ? "vulkan window" : "renderer ", ren ? SDL_GetRendererName(ren) : ""); fflush(stdout);
@@ -255,6 +256,7 @@ static int window_thread(void *p) {
             plat_rwlock_lock(&lk); d = title_dirty; if (d) { memcpy(t, title_pending, sizeof t); title_dirty = 0; } plat_rwlock_unlock(&lk);
             if (d) SDL_SetWindowTitle(win, t);
         }
+        if (!ren && !headless && present_sdl_mode == PRESENT_SDL_SW && !make_renderer()) headless = 1;   /* (the Vulkan backend failed to start) */
         if (ren) {
             take_frame();
             if ((redraw || capture_req) && !(SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) { redraw = 0; draw(); }
@@ -323,9 +325,14 @@ void rsx_present(uint32_t buffer) {
     if (headless < 0) {
         const char *e = getenv("MNR_HEADLESS");
         headless = e && *e == '1';
+        if (rsx_gpu_select() == 1) present_sdl_mode = PRESENT_SDL_VULKAN;   /* (rsx_use_gpu: Vulkan unless MNR_RSX=sw) */
         if (!headless || present_sdl_mode == PRESENT_SDL_VULKAN) {   /* (a Vulkan backend presents into a hidden window when headless) */
             win_state = 1;
             if (!plat_thread_create(NULL, window_thread, (void *)(intptr_t)headless, 1 << 20, 0)) win_state = -1;
+        }
+        if (present_sdl_mode == PRESENT_SDL_VULKAN && rsx_gpu_init(present_sdl_wait_window(5000)) != 0) {   /* on this (the RSX) thread */
+            printf("[present] Vulkan could not start: using the software renderer\n"); fflush(stdout);
+            rsx_use_gpu = 0; present_sdl_mode = PRESENT_SDL_SW;
         }
     }
     long n = rsx_flips;
@@ -351,8 +358,11 @@ void rsx_present(uint32_t buffer) {
         if (e && rsx_heavy_started == 1 && rsx_heavy_flip && n > rsx_heavy_flip + 1 && (n - rsx_heavy_flip) % atol(e) == 0) shot = 1;
     }
     perf_frame();   /* [perf] lines (host.c) */
-    if (present_sdl_mode == PRESENT_SDL_VULKAN) return;   /* the backend presented already (its screenshots: step 4.x) */
-    int windowed = win_state >= 0 && !headless;
+    if (present_sdl_mode == PRESENT_SDL_VULKAN) {   /* the backend presents; a screenshot is its display surface written back */
+        rsx_gpu_present(buffer);
+        if (!shot || !rsx_gpu_read_display(buffer, NULL, 0, 0)) return;
+    }
+    int windowed = win_state >= 0 && !headless && present_sdl_mode == PRESENT_SDL_SW;
     if (!windowed && !shot) return;
     rsx_display_t d = rsx_display[buffer & 7];
     if (!d.width || !d.height || d.width > 4096 || d.height > 4096) return;
