@@ -904,7 +904,12 @@ void plat_ww_mark(void *addr, size_t size) {
                 for (uint64_t x = wmask(w + i, q0, q1) & c; x; x &= x - 1) {
                     unsigned b = (unsigned)__builtin_ctzll(x);
                     uint16_t *e = &r->ext[(w + i) * 64 + b];
-                    if (*e && --*e == 0) r->extb[w + i] &= ~(1ULL << b);
+                    if (*e && --*e == 0) {
+                        r->extb[w + i] &= ~(1ULL << b);
+                        /* still writable in hardware, and a collect inside the bracket may have cleared its dirty bit
+                         * without protecting it (mark may cover less than begin did): dirty again keeps the invariant */
+                        PLAT_ATOMIC_OR(&r->dirty[w + i], (1ULL << b) & r->rw[w + i]);
+                    }
                 }
             r->track[w + i] = r->rw[w + i] & ~r->extb[w + i];   /* a page leaving its bracket is RW and dirty: invariant holds */
         }
