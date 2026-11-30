@@ -11,14 +11,9 @@ namespace MNRLauncher.Pages;
 /// <summary>Play page: shows the session summary, news, crash notice and game state, and starts the game.</summary>
 public partial class PlayPage : UserControl, IRefresh
 {
-    /// <summary>The servers the picker offers (the same list as the Settings > Online tab: WPF OnlineSettings.Servers; any other
-    /// address in the settings is added to the picker as it is).</summary>
-    static readonly (string name, string address)[] Servers =
-#if PUBLIC_EDITION
-        { ("MNR PC", "mnr.quackcraft.net") };
-#else
-        { ("MNR PC", "mnr.quackcraft.net"), ("MNR Revival", "45.32.179.33") };
-#endif
+    /// <summary>The servers the picker offers: the Settings > Online tab's list (any other address in the settings is added to
+    /// the picker as it is).</summary>
+    static (string name, string address)[] Servers => OnlineSettings.Servers;
 
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
 
