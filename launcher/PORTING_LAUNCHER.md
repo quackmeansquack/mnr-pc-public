@@ -276,6 +276,12 @@ positions). `VirtualKeys.Name` names them; `VirtualKeys.Reserved` lists the game
 * Self-update on Linux: download to `<exe>.new`, check the SHA-256, `MakeExecutable`, rename the running file to
   `.old` and the new one into place (allowed on Linux), restart with `Process.Start(Environment.ProcessPath)`.
   `Updater.Restart()` loses its WPF call; the app shuts down. The `.old` clean-up at start stays.
+* As built (5.2d): the Linux asset is `MNRLauncher-linux-x64.tar.gz` (folder `MNRLauncher/` with the binary, `.desktop`,
+  icon, install script and README, from `launcher/linux`), so its entry has `sha256` (of the archive, checked after the
+  download) and `exeSha256` (of the binary inside; what the running launcher is compared with). The updater extracts only
+  the binary (`Updater.ExtractLauncher`) to `<exe>.new`, checks `exeSha256`, then `Updater.SwapLauncher`. It only
+  self-updates when `ProcessPath` is the launcher's own file name (not `dotnet MNRLauncher.dll`). `Plan.Launcher` and
+  `Plan.LauncherBytes` replace `Manifest.Launcher!.Size` in the pages.
 * The GitHub token goes through `ISecretStore`; `github.json` and `root.txt` live in `UserConfigDir(Edition.ConfigDirName)`.
 
 ### 3.9 Desktop integration
@@ -393,7 +399,7 @@ start with 5.2c in parallel if they stick to those names.
 * Acceptance met: `dotnet build launcher/MNRLauncher.Core` (also `-p:Edition=Public`) 0 warnings, CA1416 clean;
   `dotnet run --project launcher/MNRLauncher.Core.Tests` all pass.
 
-### 5.2d — Updater and publishing
+### 5.2d — Updater and publishing (done)
 * Files: `MNRLauncher.Core/Core/Updater.cs` (port), `launcher/publish_release.py`, `launcher/publish_public.py`,
   `launcher/public_files.py`.
 * Manifest `launchers` map and pack `platforms` (3.8); publish both RIDs from `MNRLauncher.Avalonia`; Linux

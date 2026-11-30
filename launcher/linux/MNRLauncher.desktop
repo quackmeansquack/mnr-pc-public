@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ModNation Racers PC
+Comment=Launcher for the ModNation Racers PC port
+Exec=MNRLauncher
+Icon=mnr-launcher
+Terminal=false
+Categories=Game;
+StartupWMClass=MNRLauncher

@@ -8,11 +8,10 @@ using Plat = MNRLauncher.Core.Platform.Platform;
 
 namespace MNRLauncher.Core;
 
-// PORTING NOTE (5.2c): this is the WPF Updater with only the platform substitutions that Paths, GameSetup and BugReport
-// need to compile (they call LoadAccount, FetchManifest, Compare, Apply, InstalledRelease): the GitHub token through
-// Platform.Current.Secrets, the config folder through UserConfigDir, free space through FreeBytes, the "stay inside the
-// install" check through the platform's path comparison, and Restart without WPF. Work item 5.2d builds on this file: the
-// manifest's "launchers" map and the packs' "platforms" (design 3.8), the Linux self-update details, and publishing.
+// Ported from the WPF Updater (PORTING_LAUNCHER.md 3.8). Platform-specific parts: the GitHub token through
+// Platform.Current.Secrets, the config folder through Paths.ConfigDir, free space through FreeBytes, the "stay inside the
+// install" check through the platform's path comparison; the manifest's "launchers" map and the packs' "platforms"; the
+// Linux launcher is a .tar.gz whose binary replaces the running one; Restart without a UI framework.
 
 /// <summary>
 /// Installs and updates the whole build (game, native exe, launcher) from GitHub Releases of a private repository.
@@ -21,7 +20,8 @@ namespace MNRLauncher.Core;
 /// GitHub's limit is 2 GB), with every file's size and SHA-256, and the release each pack lives in (unchanged packs
 /// stay in the release that first uploaded them). The launcher compares the manifest with the disk and downloads only
 /// the packs holding missing or changed files, one at a time (temporary space: one pack). The launcher itself is the
-/// "launcher" entry: a newer one is swapped in and restarted. Published by re\scripts\publish_release.py.
+/// "launchers" entry of this platform (older manifests: the "launcher" entry, Windows only): a newer one is swapped in
+/// and restarted. On Linux the asset is a .tar.gz (launcher, .desktop file, icon); only its binary replaces the running one. Published by re\scripts\publish_release.py.
 ///
 /// Access: a GitHub token with read access to the repository (fine-grained, "Contents: read-only"), kept with the
 /// repository name in github.json in the launcher's config folder (Paths.ConfigDir: %APPDATA%\MNRLauncher, ~/.config/MNRLauncher),
@@ -45,6 +45,10 @@ public static class Updater
         [JsonPropertyName("size")] public long Size { get; set; }
         [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
         [JsonPropertyName("files")] public List<FileEntry> Files { get; set; } = new();
+        /// <summary>Runtime identifiers this pack is for ("win-x64", "linux-x64"); absent or empty: every platform.</summary>
+        [JsonPropertyName("platforms")] public List<string>? Platforms { get; set; }
+        /// <summary>Whether this pack is installed on the platform with the given runtime identifier.</summary>
+        public bool AppliesTo(string rid) => Platforms == null || Platforms.Count == 0 || Platforms.Contains(rid, StringComparer.OrdinalIgnoreCase);
     }
     /// <summary>The launcher self-update entry in the manifest: references a release, asset, size, and SHA-256.</summary>
     public sealed class LauncherEntry
@@ -52,16 +56,38 @@ public static class Updater
         [JsonPropertyName("release")] public string Release { get; set; } = "";
         [JsonPropertyName("asset")] public string Asset { get; set; } = "";
         [JsonPropertyName("size")] public long Size { get; set; }
+        /// <summary>SHA-256 of the asset as downloaded (for a .tar.gz: of the archive).</summary>
         [JsonPropertyName("sha256")] public string Sha256 { get; set; } = "";
+        /// <summary>SHA-256 of the launcher executable inside a .tar.gz asset; what the running launcher is compared with.
+        /// Absent for a plain executable asset (then <see cref="Sha256"/> is the executable's).</summary>
+        [JsonPropertyName("exeSha256")] public string ExeSha256 { get; set; } = "";
+        /// <summary>The asset is a .tar.gz holding the launcher (Linux), not the executable itself.</summary>
+        public bool IsArchive => Asset.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase);
+        /// <summary>SHA-256 of the executable this entry installs.</summary>
+        public string BinarySha256 => ExeSha256.Length > 0 ? ExeSha256 : Sha256;
     }
-    /// <summary>The full manifest: release version, release notes, packs, and optional launcher self-update entry.</summary>
+    /// <summary>The full manifest: release version, release notes, packs, and the launcher self-update entries.</summary>
     public sealed class Manifest
     {
         [JsonPropertyName("version")] public string Version { get; set; } = "";
         [JsonPropertyName("notes")] public string Notes { get; set; } = "";
         [JsonPropertyName("packs")] public List<Pack> Packs { get; set; } = new();
+        /// <summary>The Windows launcher (the only entry older launchers read).</summary>
         [JsonPropertyName("launcher")] public LauncherEntry? Launcher { get; set; }
+        /// <summary>The launcher per runtime identifier ("win-x64", "linux-x64"); absent in manifests from before the Linux port.</summary>
+        [JsonPropertyName("launchers")] public Dictionary<string, LauncherEntry>? Launchers { get; set; }
+        /// <summary>The launcher entry for a platform: the "launchers" map, else (Windows only) the old "launcher" entry.</summary>
+        public LauncherEntry? LauncherFor(string rid)
+        {
+            if (Launchers != null)
+                foreach (var kv in Launchers)
+                    if (string.Equals(kv.Key, rid, StringComparison.OrdinalIgnoreCase)) return kv.Value;
+            return rid == WindowsRid ? Launcher : null;
+        }
+        /// <summary>The packs this platform installs (those without a "platforms" list are for every platform).</summary>
+        public IEnumerable<Pack> PacksFor(string rid) => Packs.Where(p => p.AppliesTo(rid));
     }
+    const string WindowsRid = "win-x64";
 
     // ---------------------------------------------------------------- account (per Windows user)
     /// <summary>GitHub repository access credentials: repository name, DPAPI-encrypted token, and readiness check.</summary>
@@ -215,9 +241,16 @@ public static class Updater
     {
         try { Directory.CreateDirectory(System.IO.Path.GetDirectoryName(InstalledFile(root))!); File.WriteAllText(InstalledFile(root), version); } catch (Exception) { }
     }
-    /// <summary>The running launcher differs from the release's.</summary>
+    /// <summary>The running launcher can replace itself: it runs as the launcher's own file (not as "dotnet MNRLauncher.dll",
+    /// whose process is dotnet itself, nor from the test project).</summary>
+    static bool CanSelfUpdate =>
+        Environment.ProcessPath is { } exe && string.Equals(System.IO.Path.GetFileName(exe), Plat.Current.LauncherFileName, StringComparison.OrdinalIgnoreCase);
+    /// <summary>The running launcher differs from the release's launcher for this platform.</summary>
     public static bool LauncherOutdated(Manifest m) =>
-        m.Launcher != null && m.Launcher.Sha256.Length > 0 && !string.Equals(Sha256Of(Environment.ProcessPath!), m.Launcher.Sha256, StringComparison.OrdinalIgnoreCase);
+        CanSelfUpdate && m.LauncherFor(Plat.Current.Rid) is { } l && l.BinarySha256.Length > 0 && LauncherOutdated(l, Sha256Of(Environment.ProcessPath!));
+    /// <summary>Whether a launcher whose executable has the given SHA-256 is older than the manifest's entry.</summary>
+    public static bool LauncherOutdated(LauncherEntry l, string runningSha256) =>
+        l.BinarySha256.Length > 0 && !string.Equals(runningSha256, l.BinarySha256, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Represents the update plan: what packs need downloading and whether the launcher itself needs updating.
@@ -226,22 +259,28 @@ public static class Updater
     {
         /// <summary>Total bytes that need to be downloaded.</summary>
         public long DownloadBytes => Packs.Sum(p => p.Size);
+        /// <summary>The launcher entry to install, or null when the launcher is current (or the release has none for this platform).</summary>
+        public LauncherEntry? Launcher => LauncherUpdate ? Manifest.LauncherFor(Plat.Current.Rid) : null;
+        /// <summary>Bytes of the launcher download (0 when the launcher is current): the pages add it to <see cref="DownloadBytes"/>.</summary>
+        public long LauncherBytes => Launcher?.Size ?? 0;
         /// <summary>True if nothing needs to be downloaded and the launcher is not outdated.</summary>
         public bool UpToDate => Packs.Count == 0 && !LauncherUpdate;
     }
 
     /// <summary>
-    /// Compares the manifest against the installed files to determine which packs need downloading.
+    /// Compares the manifest against the installed files to determine which packs need downloading
+    /// (<paramref name="rid"/>: the platform to compare for, default this one).
     /// Uses the hash cache to speed up file verification. Returns an update plan with the packs to download.
     /// </summary>
-    public static Plan Compare(string root, Manifest m, Action<string>? status = null)
+    public static Plan Compare(string root, Manifest m, Action<string>? status = null, string? rid = null)
     {
         var cache = LoadCache(root);
         var need = new List<Pack>();
+        var mine = m.PacksFor(rid ?? Plat.Current.Rid).ToList();   // (packs for another OS are neither checked nor downloaded)
         int i = 0;
-        foreach (var p in m.Packs)
+        foreach (var p in mine)
         {
-            status?.Invoke($"Checking installed files ({++i}/{m.Packs.Count}: {p.Name})...");
+            status?.Invoke($"Checking installed files ({++i}/{mine.Count}: {p.Name})...");
             if (p.Files.Any(f => !Matches(root, f, cache))) need.Add(p);
         }
         SaveCache(root, cache);
@@ -262,7 +301,8 @@ public static class Updater
             if (!releases.TryGetValue(tag, out var rel)) releases[tag] = rel = await Release(h, a.Repo, tag, ct);
             return rel.Assets.FirstOrDefault(x => x.Name == name) ?? throw new IOException($"{name} is missing from release {tag}.");
         }
-        long total = plan.DownloadBytes + (plan.LauncherUpdate ? plan.Manifest.Launcher!.Size : 0), done = 0;
+        var lentry = plan.Launcher;
+        long total = plan.DownloadBytes + plan.LauncherBytes, done = 0;
         var tmpDir = System.IO.Path.Combine(root, "launcher", "data", "update_tmp");
         Directory.CreateDirectory(tmpDir);
         var free = Plat.Current.FreeBytes(root);
@@ -293,21 +333,30 @@ public static class Updater
             SaveCache(root, cache);
             done = start + p.Size;
         }
-        if (plan.LauncherUpdate)
+        if (lentry != null)
         {
-            var l = plan.Manifest.Launcher!;
+            var l = lentry;
             var asset = await AssetOf(l.Release, l.Asset);
             var exe = Environment.ProcessPath!;
             var fresh = exe + ".new";
             long start = done;
-            await Download(h, a.Repo, asset.Id, fresh, l.Size, got => progress(start + got, total, $"Downloading the new launcher ({got / 1e6:0} / {l.Size / 1e6:0} MB)"), ct);
-            if (Sha256Of(fresh) != l.Sha256) { File.Delete(fresh); throw new IOException("The new launcher arrived damaged; try again."); }
-            Plat.Current.MakeExecutable(fresh);   // (Linux: a downloaded file isn't executable)
-            // a running exe can be renamed but not overwritten: move it aside, put the new one in its place
-            var old = exe + ".old";
-            if (File.Exists(old)) File.Delete(old);
-            File.Move(exe, old);
-            File.Move(fresh, exe);
+            string Label(long got) => $"Downloading the new launcher ({got / 1e6:0} / {l.Size / 1e6:0} MB)";
+            try
+            {
+                if (l.IsArchive)
+                {
+                    // Linux: the tarball holds the launcher beside its .desktop file and icon; only the binary is taken from it
+                    var tar = System.IO.Path.Combine(tmpDir, l.Asset);
+                    await Download(h, a.Repo, asset.Id, tar, l.Size, got => progress(start + got, total, Label(got)), ct);
+                    if (l.Sha256.Length > 0 && !string.Equals(Sha256Of(tar), l.Sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("The new launcher arrived damaged; try again.");
+                    progress(start + l.Size, total, "Unpacking the new launcher...");
+                    await ExtractLauncher(tar, Plat.Current.LauncherFileName, fresh, ct);
+                }
+                else await Download(h, a.Repo, asset.Id, fresh, l.Size, got => progress(start + got, total, Label(got)), ct);
+                if (!string.Equals(Sha256Of(fresh), l.BinarySha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("The new launcher arrived damaged; try again.");
+            }
+            catch (Exception) { try { File.Delete(fresh); } catch (Exception) { } throw; }
+            SwapLauncher(exe, fresh);
         }
         try { Directory.Delete(tmpDir, true); } catch (Exception) { }
         SetInstalledRelease(root, plan.Manifest.Version);
@@ -315,11 +364,57 @@ public static class Updater
     }
 
     /// <summary>
+    /// Takes the launcher executable out of a .tar.gz (the entry named <paramref name="fileName"/>, at the top or inside one
+    /// folder) and writes it to <paramref name="dest"/>. The archive's other files (.desktop file, icon, README) are left alone.
+    /// </summary>
+    public static async Task ExtractLauncher(string tarGz, string fileName, string dest, CancellationToken ct = default)
+    {
+        await using var fs = File.OpenRead(tarGz);
+        await using var gz = new GZipStream(fs, CompressionMode.Decompress);
+        await using var tar = new System.Formats.Tar.TarReader(gz);
+        while (await tar.GetNextEntryAsync(copyData: false, ct) is { } e)
+        {
+            if (e.EntryType is not (System.Formats.Tar.TarEntryType.RegularFile or System.Formats.Tar.TarEntryType.V7RegularFile)) continue;
+            var name = e.Name.Replace('\\', '/');
+            if (name.StartsWith("./")) name = name[2..];
+            if (name != fileName && !(name.EndsWith("/" + fileName, StringComparison.Ordinal) && name.Count(c => c == '/') == 1)) continue;
+            if (e.DataStream == null) continue;
+            await using (var o = File.Create(dest)) await e.DataStream.CopyToAsync(o, ct);
+            return;
+        }
+        throw new IOException($"The launcher archive has no {fileName}.");
+    }
+
+    /// <summary>
+    /// Puts <paramref name="fresh"/> in place of the running launcher <paramref name="exe"/>: a running executable can be
+    /// renamed (Windows and Linux) but not overwritten, so it moves aside to .old (deleted at the next start) and the new
+    /// file takes its name. The new file is made executable first (Linux: a downloaded or extracted file isn't). Needs write
+    /// access to the launcher's folder only: no root.
+    /// </summary>
+    public static void SwapLauncher(string exe, string fresh)
+    {
+        Plat.Current.MakeExecutable(fresh);
+        var old = exe + ".old";
+        try
+        {
+            if (File.Exists(old)) File.Delete(old);
+            File.Move(exe, old);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            try { File.Delete(fresh); } catch (Exception) { }
+            throw new IOException($"The launcher can't replace itself in {System.IO.Path.GetDirectoryName(exe)} ({ex.Message}). Move it to a folder you own, or download the new launcher by hand.");
+        }
+        try { File.Move(fresh, exe); }
+        catch (Exception) { try { File.Move(old, exe); } catch (Exception) { } throw; }   // (keep the working launcher)
+    }
+
+    /// <summary>
     /// Starts a new instance of the launcher (after a self-update, from the new file). The app then shuts itself down
     /// (Avalonia: IClassicDesktopStyleApplicationLifetime.Shutdown()): Core has no UI to close.
     /// </summary>
     public static void Restart() =>
-        Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false });
+        Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, WorkingDirectory = System.IO.Path.GetDirectoryName(Environment.ProcessPath!)! });
 
     /// <summary>
     /// Deletes the old launcher executable left behind by a self-update (<current exe>.old, e.g. MNRLauncher.exe.old).
@@ -327,6 +422,7 @@ public static class Updater
     /// </summary>
     public static void CleanUpOldLauncher()
     {
-        try { var old = Environment.ProcessPath + ".old"; if (File.Exists(old)) File.Delete(old); } catch (Exception) { }
+        foreach (var suffix in new[] { ".old", ".new" })   // (".new": an update that was interrupted)
+            try { var f = Environment.ProcessPath + suffix; if (File.Exists(f)) File.Delete(f); } catch (Exception) { }
     }
 }
