@@ -1,0 +1,31 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MNRLauncher.MainWindow"
+        Title="ModNation Racers Launcher" Width="1100" Height="720" MinWidth="900" MinHeight="580"
+        WindowStartupLocation="CenterScreen" Icon="avares://MNRLauncher/Assets/app.ico"
+        Background="{DynamicResource Bg}" Foreground="{DynamicResource Text}">
+    <!-- The WPF MainWindow's layout: sidebar (220 px) with the navigation, the page on the right. The system's own
+         title bar on both OSes (the WPF launcher drew its own with WPF UI's TitleBar). Work item 5.3a ports the Nav
+         style (icon + text RadioButton), the version text and the "Update available" button. -->
+    <Grid ColumnDefinitions="220,*">
+        <Border Background="{DynamicResource Panel}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="22,8,22,18">
+                    <TextBlock Text="ModNation" FontFamily="{StaticResource TitleFont}" FontSize="30" Foreground="{DynamicResource Accent}"/>
+                    <TextBlock Text="RACERS · PC" FontFamily="{StaticResource BodyFont}" FontSize="15" Foreground="{DynamicResource SubText}"/>
+                </StackPanel>
+                <TextBlock x:Name="Version" DockPanel.Dock="Bottom" Margin="22,4,22,14" Foreground="{DynamicResource SubText}" TextWrapping="Wrap"/>
+                <RadioButton x:Name="NavUpdate" DockPanel.Dock="Bottom" Content="Updates" GroupName="nav" Margin="16,2"/>
+                <RadioButton x:Name="NavSetup" DockPanel.Dock="Bottom" Content="Setup" GroupName="nav" Margin="16,2" IsVisible="False"/>
+                <StackPanel>
+                    <RadioButton x:Name="NavPlay" Content="Play" GroupName="nav" Margin="16,2"/>
+                    <RadioButton x:Name="NavCreations" Content="Creations" GroupName="nav" Margin="16,2"/>
+                    <RadioButton x:Name="NavMods" Content="Mods" GroupName="nav" Margin="16,2"/>
+                    <RadioButton x:Name="NavProfiles" Content="Profiles" GroupName="nav" Margin="16,2"/>
+                    <RadioButton x:Name="NavSettings" Content="Settings" GroupName="nav" Margin="16,2"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <ContentControl x:Name="Page" Grid.Column="1"/>
+    </Grid>
+</Window>

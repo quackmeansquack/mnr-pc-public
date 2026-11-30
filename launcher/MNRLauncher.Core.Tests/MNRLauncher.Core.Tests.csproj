@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Tests for MNRLauncher.Core without a test framework (no packages): "dotnet run" in this folder; exit code 0 =
+       all passed. The argument "devices" also lists this PC's controllers and microphones. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../MNRLauncher.Core/MNRLauncher.Core.csproj" />
+  </ItemGroup>
+
+</Project>

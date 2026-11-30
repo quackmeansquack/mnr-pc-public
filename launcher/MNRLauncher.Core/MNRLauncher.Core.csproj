@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The launcher's logic for Windows and Linux, with no UI framework in it (see launcher/PORTING_LAUNCHER.md).
+       Platform-specific work goes through Platform.Current (IPlatform): WindowsPlatform or LinuxPlatform. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>   <!-- [LibraryImport] marshalling (SDL3, winmm, crypt32) -->
+    <RootNamespace>MNRLauncher.Core</RootNamespace>
+    <AssemblyName>MNRLauncher.Core</AssemblyName>
+    <IsTrimmable>false</IsTrimmable>
+  </PropertyGroup>
+
+  <!-- dotnet build -p:Edition=Public: the public edition (Edition.cs) -->
+  <PropertyGroup Condition="'$(Edition)' == 'Public'">
+    <DefineConstants>$(DefineConstants);PUBLIC_EDITION</DefineConstants>
+    <IntermediateOutputPath>obj\Public\$(Configuration)\</IntermediateOutputPath>
+    <OutputPath>bin\Public\$(Configuration)\</OutputPath>
+  </PropertyGroup>
+
+  <!-- Step 5.2 adds here: the platform-neutral Core files of the WPF launcher, linked (not copied) while that launcher
+       still exists, e.g. <Compile Include="../MNRLauncher/Core/IsoReader.cs" Link="Core/IsoReader.cs" />, and the
+       ported copies of the files that had to change. The list is in PORTING_LAUNCHER.md, "Core files". -->
+
+</Project>
