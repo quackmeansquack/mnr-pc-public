@@ -633,6 +633,19 @@ int plat_utf8_to_utf16(const char *s, uint16_t *out, int cap) {
  *   A failed mprotect READ in collect leaves the pages dirty (reported again next time: still correct); a failed mprotect
  *   RW in the fault handler is not handled (the crash hook sees the fault).
  *
+ * Kernel write tracking (version 2, used when the kernel has it: Linux 6.7+, userfaultfd with UFFD_FEATURE_WP_ASYNC and
+ * the PAGEMAP_SCAN ioctl; MNR_WW_MPROTECT=1 forces version 1). A reservation is registered with a userfaultfd in
+ * write-protect mode with asynchronous resolution: a write to a write-protected page is resolved inside the kernel (it
+ * clears the page's uffd-wp bit, no signal, no mprotect, no TLB shootdown), and PAGEMAP_SCAN with PM_SCAN_WP_MATCHING
+ * reports the pages written since (uffd-wp clear) and write-protects them again, atomically per page table. Version 1
+ * cost the opening race ~4000 write faults and ~1000 mprotects per frame: the game's main thread spent about half its
+ * time in the kernel (25 fps where Wine, which tracks writes the same way as version 2, ran the Windows build at 30).
+ * In version 2 the hardware protection of a watched page is the user's protection (never READ for tracking); collect
+ * first ORs the kernel's written pages into the dirty bitmap, then reports and clears dirty bits as before without the
+ * mprotect step; protect(RW) does not mark pages dirty (the uffd-wp bit survives mprotect, so writes after it are seen;
+ * a commit still does); the fault handler never sees a tracking fault; external brackets need no mprotect (a kernel
+ * write into a write-protected page is resolved the same way).
+ *
  * Faults: one sigaction (SA_SIGINFO | SA_ONSTACK | SA_RESTART, no SA_NODEFER) for SIGSEGV, SIGBUS, SIGTRAP, SIGILL and
  * SIGFPE, with all five blocked while it runs: a fault inside a handler (or inside the crash hook) is then fatal at
  * once (the kernel forces the default action) instead of recursing. Not SIGABRT: Windows' unhandled-exception filter does
@@ -648,6 +661,9 @@ int plat_utf8_to_utf16(const char *s, uint16_t *out, int cap) {
 #include <dlfcn.h>
 #include <link.h>
 #include <ucontext.h>
+#include <sys/ioctl.h>
+#include <linux/fs.h>
+#include <linux/userfaultfd.h>
 
 #define WW_SHIFT 12
 #define WW_MAXRES 4
@@ -660,7 +676,9 @@ typedef struct {
     uint64_t *dirty, *commit, *rw, *extb, *track;
     uint32_t *lock;         /* one spin lock per bitmap word */
     uint16_t *ext;          /* per page: open external brackets */
+    int kern;               /* version 2: the kernel tracks writes (registered with ww_uffd) */
 } wwres_t;
+static int ww_uffd = -1, ww_pagemap = -1;   /* version 2's userfaultfd and /proc/self/pagemap (-1: version 1) */
 static wwres_t ww_res[WW_MAXRES];
 static int ww_nres;         /* entries [0, ww_nres) are complete (published with a seq_cst store) */
 static uint32_t ww_res_lock;
@@ -751,7 +769,7 @@ static int ww_set_prot(wwres_t *r, size_t p0, size_t p1, int prot, int commit) {
         for (size_t i = 0; i < nb; i++) {
             uint64_t m = wmask(w + i, p0, p1);
             if (commit) PLAT_ATOMIC_OR(&r->commit[w + i], m);
-            if (prot == PLAT_PROT_RW) { r->rw[w + i] |= m; PLAT_ATOMIC_OR(&r->dirty[w + i], m); }   /* dirty before writable */
+            if (prot == PLAT_PROT_RW) { r->rw[w + i] |= m; if (commit || !r->kern) PLAT_ATOMIC_OR(&r->dirty[w + i], m); }   /* dirty before writable (version 2: the kernel sees later writes) */
             else r->rw[w + i] &= ~m;
             r->track[w + i] = r->rw[w + i] & ~r->extb[w + i];
             hw[i] = m;
@@ -761,6 +779,53 @@ static int ww_set_prot(wwres_t *r, size_t p0, size_t p1, int prot, int commit) {
         w += nb;
     }
     return ok;
+}
+
+/* version 2 (see above): set up once, then register the reservation; 0 = version 1 for it */
+static int ww_kern_register(uintptr_t a, size_t size) {
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        const char *e = getenv("MNR_WW_MPROTECT");
+        if (e && *e == '1') return 0;
+        int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
+        if (fd < 0) return 0;
+        struct uffdio_api api = {UFFD_API, UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED, 0};
+        int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+        if (ioctl(fd, UFFDIO_API, &api) || !(api.features & UFFD_FEATURE_WP_ASYNC) || pm < 0) { close(fd); if (pm >= 0) close(pm); return 0; }
+        ww_uffd = fd; ww_pagemap = pm;
+    }
+    if (ww_uffd < 0) return 0;
+    struct uffdio_register reg = {{a, size}, UFFDIO_REGISTER_MODE_WP, 0};
+    if (ioctl(ww_uffd, UFFDIO_REGISTER, &reg)) return 0;
+    struct pm_scan_arg q;   /* the ioctl works on this range (an old kernel: version 1) */
+    memset(&q, 0, sizeof q); q.size = sizeof q; q.start = a; q.end = a + 4096; q.return_mask = PAGE_IS_WRITTEN; q.category_mask = PAGE_IS_WRITTEN;
+    struct page_region pr; q.vec = (uint64_t)(uintptr_t)&pr; q.vec_len = 1;
+    if (ioctl(ww_pagemap, PAGEMAP_SCAN, &q) < 0) { struct uffdio_range ur = {a, size}; ioctl(ww_uffd, UFFDIO_UNREGISTER, &ur); return 0; }
+    static int said; if (!said++) printf("[plat] write watch: kernel-tracked (userfaultfd async write-protect + PAGEMAP_SCAN)\n");
+    return 1;
+}
+/* version 2: the pages of [p0, p1) the kernel saw written since the last scan, into r->dirty (write-protecting them again) */
+static void ww_kern_scan(wwres_t *r, size_t p0, size_t p1) {
+    struct page_region v[256];
+    uint64_t at = r->base + ((uint64_t)p0 << WW_SHIFT), end = r->base + ((uint64_t)p1 << WW_SHIFT);
+    while (at < end) {
+        struct pm_scan_arg q;
+        memset(&q, 0, sizeof q);
+        q.size = sizeof q; q.flags = PM_SCAN_WP_MATCHING | PM_SCAN_CHECK_WPASYNC; q.start = at; q.end = end;
+        q.vec = (uint64_t)(uintptr_t)v; q.vec_len = 256; q.category_mask = PAGE_IS_WRITTEN; q.return_mask = PAGE_IS_WRITTEN;
+        int e = errno; long n = ioctl(ww_pagemap, PAGEMAP_SCAN, &q); errno = e;
+        if (n < 0) {   /* should not happen: report the whole rest as written (a superset is always safe) */
+            for (size_t pg = (at - r->base) >> WW_SHIFT; pg < p1; pg++) PLAT_ATOMIC_OR(&r->dirty[pg >> 6], (1ULL << (pg & 63)) & r->commit[pg >> 6]);
+            return;
+        }
+        for (long i = 0; i < n; i++) {
+            size_t a0 = (v[i].start - r->base) >> WW_SHIFT, a1 = (v[i].end - r->base) >> WW_SHIFT;
+            for (size_t w = a0 >> 6; a0 < a1 && w <= (a1 - 1) >> 6; w++) PLAT_ATOMIC_OR(&r->dirty[w], wmask(w, a0, a1));
+        }
+        if (q.walk_end <= at) break;
+        at = q.walk_end;
+    }
 }
 
 void *plat_mem_reserve(size_t size, unsigned flags) {
@@ -778,6 +843,7 @@ void *plat_mem_reserve(size_t size, unsigned flags) {
     int n = ww_nres;
     if (n >= WW_MAXRES) { spin_unlock(&ww_res_lock); munmap(m, meta); munmap(p, size); return NULL; }
     wwres_t *r = &ww_res[n];
+    r->kern = ww_kern_register((uintptr_t)p, size);
     r->base = (uintptr_t)p; r->end = r->base + size; r->npages = npages; r->nwords = nwords;
     r->dirty = (uint64_t *)m; r->commit = r->dirty + nwords; r->rw = r->commit + nwords;
     r->extb = r->rw + nwords; r->track = r->extb + nwords;
@@ -817,6 +883,7 @@ int plat_ww_collect(void *addr, size_t size, void **pages, size_t *count) {
     if (!r || a + size < a || a + size > r->end) return 0;   /* GetWriteWatch fails outside a write-watch region */
     if (!size || !cap) return 1;
     if (!ww_pages(r, a, size, &p0, &p1)) return 1;
+    if (r->kern) ww_kern_scan(r, p0, p1);
     size_t w = p0 >> 6, wl = (p1 - 1) >> 6;
     uint64_t take[WW_BATCH], prot[WW_BATCH], fail[WW_BATCH];
     while (w <= wl && n < cap) {
@@ -836,7 +903,7 @@ int plat_ww_collect(void *addr, size_t size, void **pages, size_t *count) {
             left -= c;
             take[i] = d; prot[i] = d & r->track[w + i]; fail[i] = 0;
         }
-        ww_apply(r, w, nb, prot, PROT_READ, fail);   /* 1: make them read-only ... */
+        if (!r->kern) ww_apply(r, w, nb, prot, PROT_READ, fail);   /* 1: make them read-only ... */
         for (size_t i = 0; i < nb; i++)              /* 2: ... then clear (a failed protect keeps the page dirty) */
             if (take[i] & ~fail[i]) PLAT_ATOMIC_AND(&r->dirty[w + i], ~(take[i] & ~fail[i]));
         unlock_words(r, w, nb);
@@ -873,7 +940,7 @@ void plat_ww_external_begin(void *addr, size_t size) {
             hw[i] = m & r->rw[w + i];   /* pages the user made READ / NONE stay so (the kernel write fails, as on Windows) */
             PLAT_ATOMIC_OR(&r->dirty[w + i], hw[i]);
         }
-        ww_apply(r, w, nb, hw, PROT_READ | PROT_WRITE, NULL);
+        if (!r->kern) ww_apply(r, w, nb, hw, PROT_READ | PROT_WRITE, NULL);
         unlock_words(r, w, nb);
         w += nb;
     }
