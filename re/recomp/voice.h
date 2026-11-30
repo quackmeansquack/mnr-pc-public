@@ -1,10 +1,10 @@
-/* cellVoice service (voice.c) and the CELP codec it uses (voice_celp.c). */
+/* cellVoice service (voice_core.c; microphone back-ends: voice.c waveIn on Windows, voice_sdl.c SDL3 elsewhere) and the CELP codec it uses (voice_celp.c). */
 #pragma once
 #include <stdint.h>
 
 extern void (*voice_notify)(uint64_t event, uint64_t data2);   /* set by host.c: to the queues the game registered */
 extern volatile long voice_talking, voice_mic_state, voice_active;
-extern volatile unsigned long voice_mic_changed;   /* GetTickCount of the last microphone change */
+extern volatile unsigned long voice_mic_changed;   /* plat_tick_ms32 (GetTickCount) of the last microphone change */
 extern volatile float voice_mic_level;             /* 0..1, the microphone's level this tick */
 extern volatile long voice_codec_missing;          /* no firmware library found (voice_celp.c) */
 const char *voice_mic_name(void);

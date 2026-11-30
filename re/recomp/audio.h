@@ -1,4 +1,4 @@
-/* cellAudio ports and waveOut output (audio.c). */
+/* cellAudio ports and the sound output (audio_core.c; output back-ends: audio.c waveOut on Windows, audio_sdl.c SDL3 elsewhere). */
 #pragma once
 #include <stdint.h>
 

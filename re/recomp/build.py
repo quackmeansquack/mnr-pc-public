@@ -37,7 +37,7 @@ GAMES = {
 }
 TOOLS = os.path.join(os.path.dirname(RE), 'tools')
 LLVM_MINGW_URL = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/'
-LINUX_LIBS = []   # SDL3 (-lSDL3), Vulkan (-lvulkan) and shaderc (-lshaderc_shared) get added here by later steps
+LINUX_LIBS = ['-lSDL3']   # SDL3 (audio_sdl.c, voice_sdl.c); Vulkan (-lvulkan) and shaderc (-lshaderc_shared) get added here by later steps
 # Per-target compiler, extra compile flags, link flags, libraries, default exe name and output-dir suffix.
 if sys.platform == 'win32':
     WIN_CC = os.path.join(TOOLS, 'llvm-mingw-20261006-ucrt-x86_64', 'bin', 'clang.exe')
@@ -54,7 +54,7 @@ TARGETS = {
                   libs=['-lm', '-ldl', *LINUX_LIBS], exe='mnr', suffix='_linux'),   # main stack: set up in C
 }
 # The runtime/host sources + headers copied next to the generated code (single source of truth for build and --host-only)
-HOST_FILES = ['plat.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_tex.h', 'rsx_d3d.h', 'rsx_d3d.c', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h', 'linux_stubs.c']
+HOST_FILES = ['plat.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio_core.h', 'audio_core.c', 'audio.c', 'audio_sdl.c', 'pcsettings.h', 'pcsettings.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_tex.h', 'rsx_d3d.h', 'rsx_d3d.c', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice_core.h', 'voice_core.c', 'voice.c', 'voice_sdl.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h', 'linux_stubs.c']
 CC = None          # the active target's compiler / extra compile flags (set in main)
 CFLAGS = []
 
