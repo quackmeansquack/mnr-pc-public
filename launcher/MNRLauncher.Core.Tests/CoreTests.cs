@@ -79,6 +79,7 @@ sealed class CoreTests(string tmp)
             BugReportTests(); Reset();
             LinkedFileTests(); Reset();
             UpdaterTests(); Reset();
+            UpdaterManifestTests(); Reset();
         }
         finally { Platform.Use(real); }
     }
@@ -763,5 +764,93 @@ sealed class CoreTests(string tmp)
         Eq(Updater.InstalledRelease(root), "2026.11.30.0000", "updater: release recorded");
         m.Packs[0].Files[0].Sha256 = "00";
         Eq(Updater.Compare(root, m).Packs.Count, 1, "updater: changed file needs its pack");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ Updater: manifest formats and platforms (5.2d)
+    const string OldManifest = """
+        { "version": "2026.10.01.0000", "notes": "old", "packs": [ { "name": "game", "release": "v1", "asset": "game.zip", "size": 10, "sha256": "aa",
+            "files": [ { "path": "re/x.txt", "size": 5, "sha256": "bb" } ] } ],
+          "launcher": { "release": "v1", "asset": "MNRLauncher.exe", "size": 7, "sha256": "CC" } }
+        """;
+    const string NewManifest = """
+        { "version": "2026.11.30.0000", "notes": "new", "packs": [
+            { "name": "game", "platforms": ["win-x64"], "release": "v2", "asset": "game-01.zip", "size": 10, "sha256": "aa", "files": [ { "path": "re/recomp/out_v111/mnr.exe", "size": 5, "sha256": "bb" } ] },
+            { "name": "runtime", "release": "v2", "asset": "runtime.zip", "size": 10, "sha256": "aa", "files": [ { "path": "re/x.txt", "size": 5, "sha256": "bb" } ] },
+            { "name": "linuxonly", "platforms": ["linux-x64"], "release": "v2", "asset": "l.zip", "size": 1, "sha256": "aa", "files": [ { "path": "re/l.txt", "size": 1, "sha256": "bb" } ] } ],
+          "launcher": { "release": "v2", "asset": "MNRLauncher.exe", "size": 7, "sha256": "cc" },
+          "launchers": { "win-x64": { "release": "v2", "asset": "MNRLauncher.exe", "size": 7, "sha256": "cc" },
+                         "linux-x64": { "release": "v2", "asset": "MNRLauncher-linux-x64.tar.gz", "size": 9, "sha256": "dd", "exeSha256": "ee", "futureField": [1, 2] } } }
+        """;
+
+    void UpdaterManifestTests()
+    {
+        // the old format (before the Linux port) still parses; its launcher is the Windows one
+        var old = System.Text.Json.JsonSerializer.Deserialize<Updater.Manifest>(OldManifest)!;
+        Check(old.Launchers == null, "manifest: old format has no launchers map");
+        Eq(old.LauncherFor("win-x64")?.Asset, "MNRLauncher.exe", "manifest: old launcher entry serves win-x64");
+        Check(old.LauncherFor("linux-x64") == null, "manifest: old launcher entry is not offered to Linux");
+        Check(old.Packs[0].Platforms == null && old.Packs[0].AppliesTo("linux-x64") && old.Packs[0].AppliesTo("win-x64"), "manifest: a pack without platforms is for every platform");
+        Eq(old.LauncherFor("win-x64")!.BinarySha256, "CC", "manifest: sha256 is the executable's when there is no exeSha256");
+        Check(!old.LauncherFor("win-x64")!.IsArchive, "manifest: .exe asset is not an archive");
+
+        // the new format: launchers map by platform, packs filtered by platform, unknown fields ignored
+        var m = System.Text.Json.JsonSerializer.Deserialize<Updater.Manifest>(NewManifest)!;
+        Eq(m.LauncherFor("win-x64")!.Asset, "MNRLauncher.exe", "manifest: win-x64 launcher");
+        var lx = m.LauncherFor("linux-x64")!;
+        Eq(lx.Asset, "MNRLauncher-linux-x64.tar.gz", "manifest: linux-x64 launcher");
+        Check(lx.IsArchive, "manifest: .tar.gz asset is an archive");
+        Eq(lx.BinarySha256, "ee", "manifest: an archive entry is compared by its exeSha256");
+        Eq(m.LauncherFor("LINUX-X64")?.Asset, lx.Asset, "manifest: platform key is case-insensitive");
+        Check(m.LauncherFor("osx-arm64") == null, "manifest: unknown platform has no launcher");
+        Eq(string.Join(",", m.PacksFor("win-x64").Select(p => p.Name)), "game,runtime", "manifest: Windows packs");
+        Eq(string.Join(",", m.PacksFor("linux-x64").Select(p => p.Name)), "runtime,linuxonly", "manifest: Linux skips Windows-only packs");
+        // a manifest with only the launchers map (no old entry): Windows still finds its launcher
+        var only = System.Text.Json.JsonSerializer.Deserialize<Updater.Manifest>("""{ "version": "1", "packs": [], "launchers": { "win-x64": { "release": "v", "asset": "MNRLauncher.exe", "size": 1, "sha256": "ab" } } }""")!;
+        Eq(only.LauncherFor("win-x64")?.Sha256, "ab", "manifest: launchers map without the old entry");
+        // what an old launcher reads: the old fields, unaffected by the new ones (System.Text.Json ignores unknown members)
+        Eq(m.Launcher!.Asset, "MNRLauncher.exe", "manifest: the old launcher entry stays the Windows one");
+
+        // Compare skips packs for the other OS
+        Write(Path.Combine(root, "re", "x.txt"), "hello");
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("hello"u8)).ToLowerInvariant();
+        var cm = new Updater.Manifest { Version = "2026.11.30.0001", Packs = [
+            new Updater.Pack { Name = "any", Files = [new Updater.FileEntry { Path = "re/x.txt", Size = 5, Sha256 = sha }] },
+            new Updater.Pack { Name = "win", Platforms = ["win-x64"], Files = [new Updater.FileEntry { Path = "re/missing_win.exe", Size = 5, Sha256 = sha }] },
+            new Updater.Pack { Name = "lin", Platforms = ["linux-x64"], Files = [new Updater.FileEntry { Path = "re/missing_lin", Size = 5, Sha256 = sha }] }] };
+        Eq(string.Join(",", Updater.Compare(root, cm, null, "linux-x64").Packs.Select(p => p.Name)), "lin", "compare: Linux needs its own pack only");
+        Eq(string.Join(",", Updater.Compare(root, cm, null, "win-x64").Packs.Select(p => p.Name)), "win", "compare: Windows needs its own pack only");
+        Check(Updater.Compare(root, cm, null, "osx-arm64").UpToDate, "compare: a platform with no packs of its own is up to date");
+        Eq(Updater.InstalledRelease(root), "2026.11.30.0001", "compare: release recorded once the platform's packs match");
+
+        // the running launcher against the entry (no hashing of this test process)
+        Check(!Updater.LauncherOutdated(lx, "EE"), "outdated: same executable (case-insensitive)");
+        Check(Updater.LauncherOutdated(lx, "ff"), "outdated: different executable");
+        Check(!Updater.LauncherOutdated(new Updater.LauncherEntry(), "ff"), "outdated: an entry without a hash never triggers");
+
+        // the Linux tarball: the binary is taken out of it, the rest is left alone, and the swap keeps a runnable file
+        var dir = Path.Combine(tmp, "selfupdate"); Directory.CreateDirectory(dir);
+        var tgz = Path.Combine(dir, "MNRLauncher-linux-x64.tar.gz");
+        using (var fs = File.Create(tgz))
+        using (var gz = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionLevel.Optimal))
+        using (var tw = new System.Formats.Tar.TarWriter(gz))
+        {
+            void Add(string name, string content) => tw.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, name) { DataStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(content)) });
+            Add("MNRLauncher/MNRLauncher.desktop", "[Desktop Entry]");
+            Add("MNRLauncher/README.txt", "hi");
+            Add("MNRLauncher/MNRLauncher", "NEW BINARY");
+        }
+        var fresh = Path.Combine(dir, "MNRLauncher.new");
+        Updater.ExtractLauncher(tgz, "MNRLauncher", fresh).GetAwaiter().GetResult();
+        Eq(File.ReadAllText(fresh), "NEW BINARY", "tarball: the launcher is extracted, not the .desktop file");
+        bool threw = false;
+        try { Updater.ExtractLauncher(tgz, "NoSuchFile", Path.Combine(dir, "x")).GetAwaiter().GetResult(); } catch (IOException) { threw = true; }
+        Check(threw, "tarball: a missing launcher is an error");
+        var exe = Path.Combine(dir, "MNRLauncher"); File.WriteAllText(exe, "OLD BINARY");
+        Updater.SwapLauncher(exe, fresh);
+        Eq(File.ReadAllText(exe), "NEW BINARY", "swap: new launcher in place");
+        Eq(File.ReadAllText(exe + ".old"), "OLD BINARY", "swap: old launcher kept as .old for the next start");
+        Check(!File.Exists(fresh), "swap: .new consumed");
+        if (!OperatingSystem.IsWindows())
+            Check((File.GetUnixFileMode(exe) & UnixFileMode.UserExecute) != 0, "swap: new launcher is executable");
     }
 }

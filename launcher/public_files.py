@@ -20,16 +20,25 @@ def runtime_files():
             sys.exit(f'Missing: {p}')
     return out
 
+# the launcher's source projects (under launcher/): the WPF launcher until the cut-over, the shared Core, the Avalonia
+# launcher (Windows and Linux), Core's tests, the command-line setup tool, and the Linux package's files (.desktop, icon...)
+LAUNCHER_DIRS = ['MNRLauncher', 'MNRLauncher.Core', 'MNRLauncher.Avalonia', 'MNRLauncher.Core.Tests', 'MNRSetupCli', 'linux']
+SKIP_DIRS = ('bin', 'obj', '.vs')   # build output
+SKIP_SUFFIXES = ('.user', '.suo')
+
 # the repository's source tree adds the launcher's source and these scripts (not the bin/obj build folders)
 def source_files():
     out = list(runtime_files())
-    src = os.path.join(ROOT, 'launcher', 'MNRLauncher')
-    for d, dirs, fs in os.walk(src):
-        dirs[:] = sorted(x for x in dirs if x not in ('bin', 'obj', '.vs'))
-        for f in sorted(fs):
-            if f.endswith(('.user', '.suo')):
-                continue
-            out.append(os.path.relpath(os.path.join(d, f), ROOT).replace('\\', '/'))
+    for name in LAUNCHER_DIRS:
+        src = os.path.join(ROOT, 'launcher', name)
+        if not os.path.isdir(src):
+            sys.exit(f'Missing: launcher/{name}')
+        for d, dirs, fs in os.walk(src):
+            dirs[:] = sorted(x for x in dirs if x not in SKIP_DIRS)
+            for f in sorted(fs):
+                if f.endswith(SKIP_SUFFIXES):
+                    continue
+                out.append(os.path.relpath(os.path.join(d, f), ROOT).replace('\\', '/'))
     out += ['launcher/public_files.py', 'launcher/publish_public.py', 'launcher/publish_release.py']   # (publish_public imports publish_release's upload code)
     return out
 
