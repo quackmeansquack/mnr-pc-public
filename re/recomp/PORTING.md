@@ -124,7 +124,7 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
   `flush_range`, `reload_range`, `lazy_service`, `present`, `read_display`. The header gives each one's thread and what
   must hold on return (e.g. `flush_range`: guest memory over the range holds the GPU's results; callable from any thread).
 - **Common** (`rsx_gpu_common.c`, both targets, plat.h only): `rsx_use_gpu` / `rsx_gpu_select()` (GPU unless
-  `MNR_RSX=sw`; Linux stays 0 until rsx_vk.c sets it to -1), every stats counter (`rsx_gpu_*`, read by rsx.c and
+  `MNR_RSX=sw`, both targets), every stats counter (`rsx_gpu_*`, read by rsx.c and
   host.c), `rsx_gpu_lazy_req`, `rsx_gpu_res_scaled`, and the occlusion reports `rsx_gpu_zpass_*` over the backend's
   query ops (`rsxc_zq_register`).
 - **Services for backends** (`rsxc_*`): hashing; RSX surface formats and guest<->host pixel conversion (`rsxc_surf_read`
@@ -137,8 +137,18 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
 - **Stays in the backend**: device, swap chain, the surface cache itself (surf_t with its API objects, find/get,
   write-back ordering, the lazy write-back page protection and fault handler), texture/cube/3D caches, vertex/index
   rings, state objects, presentation and overlays (text entry, HUD), GPU timing, debug dumps.
-- On Linux `rsx_gpu_common.c` has weak no-op versions of the backend entry points, so the build links before rsx_vk.c
-  exists; rsx_vk.c's definitions replace them. Env switches keep their `MNR_D3D_*` names (shared by both backends).
+- On Linux `rsx_gpu_common.c` has weak no-op versions of the backend entry points; rsx_vk.c's definitions replace
+  them. Env switches keep their `MNR_D3D_*` names (shared by both backends).
+- **Vulkan** (`rsx_vk.c` the RSX side, `rsx_vk_dev.c` device/memory/submission/rings/SPIR-V/swap chain, `rsx_vk.h`):
+  present_sdl.c picks `PRESENT_SDL_VULKAN` when `rsx_gpu_select()` says GPU, creates the window with
+  `SDL_WINDOW_VULKAN` and calls `rsx_gpu_init(window)` on the RSX thread at the first flip (software renderer if that
+  fails). Vulkan 1.3 (or 1.2 + dynamic rendering + extended dynamic state) with VK_KHR_push_descriptor. Every image
+  stays in `VK_IMAGE_LAYOUT_GENERAL`; one global barrier separates a pass or transfer that wrote from what follows.
+  Lazy write-back (as D3D, `MNR_D3D_LAZY=0` off) with a signal-safe fault handler: other threads post the page and
+  sleep on a futex until the RSX thread wrote the surface back; the RSX thread itself only unprotects (its read sees
+  memory as it was) and writes the surface back at its next draw/clear/blit/sync. `MNR_VK_DEVICE`, `MNR_VK_VALIDATE=1`,
+  `MNR_VK_STATS=1` (per-300-frame GPU time, waits, passes, write-backs). Caches: `shadercache/<hash>.spv`,
+  `shadercache/vk_pipelines.bin` (relative to the working directory, like programs.bin and the D3D .cso files).
 
 ## plat_posix.c notes (implementer)
 - `plat_cond_t` is a futex sequence: wait = read seq, unlock, `futex_wait(&seq, v, timeout)`, relock; signal/broadcast = seq++, wake 1 / all. Works for both `plat_mutex_t` and `plat_rwlock_t` waits.

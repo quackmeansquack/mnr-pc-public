@@ -16,11 +16,7 @@
 #define REG(m) rsx_reg(0, (m))
 
 /* ------------------------------------------------------------------ selection */
-#ifdef _WIN32
-int rsx_use_gpu = -1;   /* Direct3D 11 unless MNR_RSX=sw */
-#else
-int rsx_use_gpu = 0;    /* software renderer only until rsx_vk.c exists (it makes this -1) */
-#endif
+int rsx_use_gpu = -1;   /* Direct3D 11 (Windows) / Vulkan (Linux) unless MNR_RSX=sw */
 int rsx_gpu_select(void) {
     if (rsx_use_gpu < 0) { const char *e = getenv("MNR_RSX"); rsx_use_gpu = !(e && !strcmp(e, "sw")); }
     return rsx_use_gpu;
