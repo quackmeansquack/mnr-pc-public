@@ -2,8 +2,6 @@
  * rsx_d3d.c / rsx_hlsl*.c, whose symbols nothing else references on Linux) are compiled out on Linux until their
  * replacements land, but the rest of the runtime calls into them. This file defines exactly the symbols the Linux host
  * objects leave undefined from those files (found with nm -u / nm --defined-only), with headless behaviour:
- *   - present   : no window (rsx_window stays NULL); rsx_present only counts frames and feeds the [perf] lines.
- *                 Replaced by step 3.1 (SDL window, present_sdl.c) and 4.x (Vulkan backend).
  *   - audio     : no sound output, but cellAudio's clock runs: a thread advances every started port's read index at the
  *                 console's rate (48 kHz, 256-sample blocks) and clears the block it "played" like audio.c does, so a game
  *                 that waits for the index (or mixes with cellAudioAddData, which adds to the buffer) keeps running.
@@ -19,23 +17,8 @@
 #include "plat.h"
 #include "host.h"
 #include "rsx.h"
-#include "present.h"
 #include "audio.h"
 #include "voice.h"
-
-/* ---------------------------------------------------------------------------------------------- present (step 3.1) */
-void *rsx_window;   /* present.h: the window handle; never set while headless */
-
-void rsx_present(uint32_t buffer) {
-    static volatile long frames;
-    (void)buffer;
-    PLAT_ATOMIC_INC(&frames);
-    if (pad_script_shot) {   /* MNR_PAD_SCRIPT "shot" step: nothing to save without a window */
-        pad_script_shot = 0;
-        printf("[rsx] screenshot requested at flip %ld: not available while headless (no present backend yet)\n", rsx_flips);
-    }
-    perf_frame();   /* [perf] lines (host.c), as the Windows present does once per flip */
-}
 
 /* ----------------------------------------------------------------------------------------------- audio (step 3.2) */
 /* The clock of audio.c without the mixing, the output device and the waiting for a late game: each started port gets
