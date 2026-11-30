@@ -1406,7 +1406,8 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
     {   /* guest threads by name (the job workers share one), busiest first */
         struct { const char *name; double pct; int n; } g[32]; int ng = 0;
         for (long t = 0; t < treg_count && t < 128; t++) {
-            double p = (double)(thr_cpu(tregs[t].h) - w->thr[t]) / (secs * 1e5);   /* 100 ns units -> % of one core */
+            uint64_t c = thr_cpu(tregs[t].h);   /* 0 once the thread has exited (Linux): no share, not a wrapped one */
+            double p = c > w->thr[t] ? (double)(c - w->thr[t]) / (secs * 1e5) : 0;   /* 100 ns units -> % of one core */
             const char *nm = tregs[t].name ? tregs[t].name : "?"; int k = 0;
             while (k < ng && strcmp(g[k].name, nm)) k++;
             if (k == ng) { if (ng == 32) continue; g[ng].name = nm; g[ng].pct = 0; g[ng].n = 0; ng++; }
@@ -5082,6 +5083,7 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     return guest_main(argc, argv);
 #else
+    setenv("SDL_NO_SIGNAL_HANDLERS", "1", 0);   /* SDL would turn Ctrl+C/SIGTERM into a quit event nothing reads headless */
     guest_argc = argc; guest_argv = argv;
     plat_thread_t *t = NULL;
     if (!plat_thread_create(&t, guest_thread, NULL, 0, 0)) { fprintf(stderr, "cannot start the guest main thread\n"); return 1; }
