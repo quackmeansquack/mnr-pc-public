@@ -429,6 +429,31 @@ static int would_block(plat_sock_t s, int write) {
     return select((int)s + 1, write ? NULL : &f, write ? &f : NULL, NULL, &tv) == 0;
 }
 static int host_flags(int f) { return (f & 2 ? MSG_PEEK : 0) | (f & 1 ? MSG_OOB : 0) | (f & 0x40 ? MSG_WAITALL : 0); }
+#ifndef _WIN32
+/* recv / recvfrom into guest memory. Once the renderer has collected a range, its guest pages are read-only in hardware
+ * (plat.h, write watch), and a syscall that writes into a read-only page fails with EFAULT instead of faulting. The data
+ * therefore goes through a per-thread buffer and is copied in by user-mode code (a fault there is handled and the page
+ * is reported as written). A receive can block for as long as it likes, so no plat_ww_external_begin bracket is held
+ * across it. A request above the buffer (rare: a bulk TCP read) is bracketed instead, and marked over the whole
+ * request, not just the r bytes that arrived (a smaller mark may leave pages of the bracket writable but unreported). */
+#define NET_BOUNCE 65536
+static int guest_recv(plat_sock_t s, uint32_t dst, uint32_t len, int flags, struct sockaddr *from, socklen_t *fromlen) {
+    static __thread uint8_t *bounce;
+    int r;
+    if (len <= NET_BOUNCE) {
+        if (!bounce && !(bounce = malloc(NET_BOUNCE))) { errno = ENOMEM; return PLAT_SOCK_ERROR; }
+        r = from ? RETRY_EINTR(recvfrom(s, (char *)bounce, (int)len, flags, from, fromlen)) : RETRY_EINTR(recv(s, (char *)bounce, (int)len, flags));
+        if (r > 0) memcpy(gp(dst), bounce, (size_t)r);
+        return r;
+    }
+    plat_ww_external_begin(gp(dst), len);
+    r = from ? RETRY_EINTR(recvfrom(s, (char *)gp(dst), (int)len, flags, from, fromlen)) : RETRY_EINTR(recv(s, (char *)gp(dst), (int)len, flags));
+    int e = errno;
+    plat_ww_mark(gp(dst), len);
+    errno = e;
+    return r;
+}
+#endif
 
 static void dump_data(const char *what, int fd, const uint8_t *p, int n) {   /* MNR_NET_LOG=2 */
     printf("[net] %s(%d) data:\n", what, fd);
@@ -486,8 +511,12 @@ void net_recv(ctx_t *c) {   /* (s, buf, len, flags) */
     int fd = ARGS(0), fl = ARGS(3); plat_sock_t s = sock_of(fd);
     if (s == PLAT_SOCK_INVALID) { fail(c, E_BADF); return; }
     if ((fl & 0x80) && !socks[fd].nbio && would_block(s, 0)) { fail(c, E_WOULDBLOCK); return; }
+#ifdef _WIN32
     int r = RETRY_EINTR(recv(s, (char *)gp(ARG32(1)), (int)ARG32(2), host_flags(fl)));
     if (r > 0) for (uint64_t a = ARG32(1) & ~0xFFFu; a < (uint64_t)ARG32(1) + r; a += 0x1000) { volatile uint8_t *b = gp(a < ARG32(1) ? ARG32(1) : (uint32_t)a); *b = *b; }   /* kernel writes: marked for the renderer (as fread in host.c) */
+#else
+    int r = guest_recv(s, ARG32(1), ARG32(2), host_flags(fl), NULL, NULL);   /* (not written by the kernel directly: see guest_recv) */
+#endif
     xfer_result(c, fd, "recv", r, ARG32(2));
 }
 void net_recvfrom(ctx_t *c) {   /* (s, buf, len, flags, addr, paddrlen) */
@@ -507,9 +536,14 @@ void net_recvfrom(ctx_t *c) {   /* (s, buf, len, flags, addr, paddrlen) */
         if (net_log > 1) printf("[net] recvfrom(%d) = %d from %s vport %u (P2P)\n", fd, len, fmt_addr(&a), b[6] << 8 | b[7]);
         RET(len); return;
     }
+#ifdef _WIN32
     int r = RETRY_EINTR(recvfrom(s, (char *)gp(ARG32(1)), (int)ARG32(2), host_flags(fl) & ~MSG_WAITALL, (struct sockaddr *)&a, &l));
     if (r != PLAT_SOCK_ERROR) addr_out(ARG32(4), ARG32(5), &a);
     if (r > 0) for (uint64_t p = ARG32(1) & ~0xFFFu; p < (uint64_t)ARG32(1) + r; p += 0x1000) { volatile uint8_t *b = gp(p < ARG32(1) ? ARG32(1) : (uint32_t)p); *b = *b; }   /* kernel writes (as in net_recv) */
+#else
+    int r = guest_recv(s, ARG32(1), ARG32(2), host_flags(fl) & ~MSG_WAITALL, (struct sockaddr *)&a, &l);
+    if (r != PLAT_SOCK_ERROR) addr_out(ARG32(4), ARG32(5), &a);
+#endif
     xfer_result(c, fd, "recvfrom", r, ARG32(2));
 }
 

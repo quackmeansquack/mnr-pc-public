@@ -59,6 +59,73 @@ static char *fs_last_sep(const char *s) {
     const char *a = strrchr(s, '/'), *b = strrchr(s, '\\');
     return (char *)(a && b ? (a > b ? a : b) : a ? a : b);
 }
+/* ---- fs_sort begin: directory listings in NTFS order (the sort test extracts this region) ---------------------------
+ * FindFirstFile on NTFS returns "." and "..", then the names in case-insensitive order (compared upper-cased, bytes
+ * beyond ASCII as they are). plat_dir_open on Linux returns the raw readdir order, which differs from run to run and
+ * between file systems; the game sees the order (cellFsReaddir, the save-data file list), so on Linux the whole listing
+ * is read at open time and sorted the same way: "." then "..", then by upper-cased name, ties (names that differ only
+ * in case) by their exact bytes. Where the order is not observable (delete-all, directory caches) plat_dir_* is used.
+ * Windows: fs_dir_* are plat_dir_* (the OS order is already this one). */
+#ifdef _WIN32
+typedef plat_dir_t fs_dir_t;
+#define fs_dir_open(path, pat) plat_dir_open((path), (pat))
+#define fs_dir_next(d, e)      plat_dir_next((d), (e))
+#define fs_dir_close(d)        plat_dir_close(d)
+#else
+typedef struct { char *name; uint64_t size; int64_t mtime; uint8_t is_dir, readonly; } fs_dent_t;
+typedef struct { fs_dent_t *e; size_t n, pos; } fs_dir_t;
+static int fs_dots(const char *s) { return s[0] == '.' ? (!s[1] ? 1 : s[1] == '.' && !s[2] ? 2 : 0) : 0; }   /* 1 ".", 2 "..", else 0 */
+static int fs_name_cmp(const char *a, const char *b) {
+    int da = fs_dots(a), db = fs_dots(b);
+    if (da || db) return da && db ? da - db : da ? -1 : 1;   /* "." < ".." < everything else */
+    const char *p = a, *q = b;
+    for (; *p && *q; p++, q++) {
+        int x = (uint8_t)*p, y = (uint8_t)*q;
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return x - y;
+    }
+    if (*p != *q) return (uint8_t)*p - (uint8_t)*q;   /* one is a prefix of the other: the shorter first */
+    return strcmp(a, b);                              /* equal but for case: exact bytes */
+}
+static int fs_dent_cmp(const void *a, const void *b) { return fs_name_cmp(((const fs_dent_t *)a)->name, ((const fs_dent_t *)b)->name); }
+static fs_dir_t *fs_dir_open(const char *path, const char *pat) {   /* NULL when plat_dir_open fails */
+    plat_dir_t *h = plat_dir_open(path, pat);
+    if (!h) return NULL;
+    fs_dir_t *d = calloc(1, sizeof *d);
+    plat_dirent_t *de = malloc(sizeof *de);
+    size_t cap = 0;
+    if (!d || !de) { plat_dir_close(h); free(d); free(de); return NULL; }
+    while (plat_dir_next(h, de)) {
+        if (d->n == cap) {
+            cap = cap ? cap * 2 : 32;
+            fs_dent_t *ne = realloc(d->e, cap * sizeof *ne);
+            if (!ne) break;
+            d->e = ne;
+        }
+        char *nm = strdup(de->name);
+        if (!nm) break;
+        d->e[d->n].name = nm; d->e[d->n].size = de->size; d->e[d->n].mtime = de->mtime;
+        d->e[d->n].is_dir = (uint8_t)(de->is_dir != 0); d->e[d->n].readonly = (uint8_t)(de->readonly != 0); d->n++;
+    }
+    plat_dir_close(h); free(de);
+    if (d->n > 1) qsort(d->e, d->n, sizeof *d->e, fs_dent_cmp);
+    return d;
+}
+static int fs_dir_next(fs_dir_t *d, plat_dirent_t *e) {
+    if (!d || d->pos >= d->n) return 0;
+    const fs_dent_t *s = &d->e[d->pos++];
+    snprintf(e->name, sizeof e->name, "%s", s->name);
+    e->is_dir = s->is_dir; e->readonly = s->readonly; e->size = s->size; e->mtime = s->mtime;
+    return 1;
+}
+static void fs_dir_close(fs_dir_t *d) {
+    if (!d) return;
+    for (size_t i = 0; i < d->n; i++) free(d->e[i].name);
+    free(d->e); free(d);
+}
+#endif
+/* ---- fs_sort end ---------------------------------------------------------------------------------------------- */
 /* ---- fs_ci begin: case-insensitive host path lookup (the resolver test extracts this region) -------------------
  * Windows filesystems ignore case, Linux ones do not, and the game asks for files in whatever case it likes while the
  * disc's files are mostly UPPERCASE. fs_ci_resolve(path, cap) rewrites the existing components of a host path to the
@@ -2495,14 +2562,18 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
     memcpy(gp(sget + 8 + 24), gp(dir_name), strnlen((const char *)gp(dir_name), 31));
     snprintf(hp, sizeof hp, "%s" PSEP "PARAM.BIN", hdir); fs_ci_resolve(hp, sizeof hp);
     FILE *pf = fopen(hp, "rb");
-    if (pf) { fread(gp(sget + 64), 1, SD_PARAM_SIZE, pf); fclose(pf); }
+    if (pf) {   /* (a read of this size goes from the kernel straight into guest memory: bracketed, see cell_fs_read) */
+        plat_ww_external_begin(gp(sget + 64), SD_PARAM_SIZE);
+        size_t got = fread(gp(sget + 64), 1, SD_PARAM_SIZE, pf); fclose(pf);
+        plat_ww_mark(gp(sget + 64), got);
+    }
     uint32_t list_max = setbuf ? ld_u32(setbuf + 4) : 0, list = setbuf ? ld_u32(setbuf + 36) : 0, nfiles = 0, nlist = 0;
     uint64_t total = 0;
     if (exists) {
         plat_dirent_t fd;
-        plat_dir_t *h = plat_dir_open(hdir, NULL);
+        fs_dir_t *h = fs_dir_open(hdir, NULL);   /* (the order shows in the file list the game gets) */
         if (h) {
-            while (plat_dir_next(h, &fd)) {
+            while (fs_dir_next(h, &fd)) {
                 if (fd.is_dir || !plat_stricmp(fd.name, "PARAM.BIN")) continue;
                 nfiles++; total += (uint32_t)fd.size;   /* nFileSizeLow */
                 if (list && nlist < list_max && strlen(fd.name) < 13) {   /* CellSaveDataFileStat {type, pad, u64 size, 3 times, name[13]} = 56 bytes */
@@ -2512,7 +2583,7 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
                     memcpy(gp(e + 40), fd.name, strlen(fd.name));
                 }
             }
-            plat_dir_close(h);
+            fs_dir_close(h);
         }
     }
     st_u32(sget + 1620, (uint32_t)((total + 1023) / 1024));
@@ -3791,7 +3862,7 @@ static void composites_reset_once(void) {
     FILE *m = fopen(mark, "w"); if (m) { fputs("paint jobs composed with the 2026-11-01 shader fix\n", m); fclose(m); }
     printf("[composites] %d cached paint jobs cleared (composed again with the shader fix)\n", n);
 }
-typedef struct { FILE *f; plat_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; } fsh_t;
+typedef struct { FILE *f; fs_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; } fsh_t;
 static fsh_t *fs_handles[256];
 static plat_rwlock_t fs_lock = PLAT_RWLOCK_INIT;
 
@@ -3863,7 +3934,7 @@ static int fs_creation_fallback(char *out, size_t cap) {
     fs_name_key(file + 9, want, sizeof want);
     snprintf(dir, sizeof dir, "%.*s", (int)(file - out) - 1, out);
     snprintf(pat, sizeof pat, "%.8s_*", file);
-    plat_dir_t *h = plat_dir_open(dir, pat);
+    fs_dir_t *h = fs_dir_open(dir, pat);   /* sorted: the first of several candidates is the same on every OS */
     if (!h) return 0;
     plat_dirent_t fd;
     int found = 0;
@@ -3873,14 +3944,14 @@ static int fs_creation_fallback(char *out, size_t cap) {
     const char *ext = strrchr(file, '.'); if (!ext) ext = file + strlen(file);
     int small = ext - file >= 6 && !plat_strnicmp(ext - 6, "_SMALL", 6), nkind = 0;
     char kind[PLAT_PATH_MAX] = "";
-    while (plat_dir_next(h, &fd)) {
+    while (fs_dir_next(h, &fd)) {
         fs_name_key(fd.name + 9, key, sizeof key);
         if (!strcmp(key, want)) { snprintf(file, cap - (size_t)(file - out), "%s", fd.name); found = 1; break; }
         const char *e2 = strrchr(fd.name, '.'); if (!e2) e2 = fd.name + strlen(fd.name);
         int s2 = e2 - fd.name >= 6 && !plat_strnicmp(e2 - 6, "_SMALL", 6);
         if (!plat_stricmp(e2, ext) && s2 == small) { nkind++; snprintf(kind, sizeof kind, "%s", fd.name); }
     }
-    plat_dir_close(h);
+    fs_dir_close(h);
     if (!found && nkind == 1) { snprintf(file, cap - (size_t)(file - out), "%s", kind); found = 1; }
     if (found) { static int nlog; if (nlog++ < 50) printf("[fs] creation file found as %s\n", out); }
     return found;
@@ -4018,7 +4089,7 @@ static void cell_fs_close(ctx_t *c) {
     if (!h) { RET(CELL_FS_EBADF); return; }
     if (h->f) fclose(h->f);
     if (h->movie) PLAT_ATOMIC_DEC(&fs_movies_open);
-    if (h->dir) plat_dir_close(h->dir);
+    if (h->dir) fs_dir_close(h->dir);
     plat_rwlock_lock(&fs_lock); fs_handles[ARG32(0)] = NULL; plat_rwlock_unlock(&fs_lock);
     free(h);
     RET(0);
@@ -4063,19 +4134,19 @@ static void cell_fs_opendir(ctx_t *c) {   /* (path, *fd) */
     char hp[PLAT_PATH_MAX];
     if (!fs_host_path(g, hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
     fsh_t *h = calloc(1, sizeof *h);
-    h->dir = plat_dir_open(hp, NULL);
+    h->dir = fs_dir_open(hp, NULL);
     if (fs_log) printf("[fs] opendir %s -> %s\n", g, h->dir ? "ok" : "ENOENT");
     if (!h->dir) { free(h); RET(CELL_FS_ENOENT); return; }
     snprintf(h->path, sizeof h->path, "%s", hp);
     int fd = fs_alloc(h);
-    if (fd < 0) { plat_dir_close(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
+    if (fd < 0) { fs_dir_close(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
     st_u32(ARG32(1), (uint32_t)fd);
     RET(0);
 }
 static void cell_fs_readdir(ctx_t *c) {   /* (fd, CellFsDirent *, u64 *nread) */
     fsh_t *h = fs_get(ARG32(0));
     if (!h || !h->dir) { RET(CELL_FS_EBADF); return; }
-    int have = plat_dir_next(h->dir, &h->ent);   /* the first call returns the first entry (".") */
+    int have = fs_dir_next(h->dir, &h->ent);   /* the first call returns the first entry (".") */
     if (!have) { if (ARG32(2)) st_u64(ARG32(2), 0); RET(0); return; }
     uint32_t d = ARG32(1);
     size_t n = strlen(h->ent.name);
