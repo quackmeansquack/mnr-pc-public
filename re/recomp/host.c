@@ -25,14 +25,9 @@
 #include "present.h"
 #include "net.h"
 #include "rsx.h"
-#ifdef _WIN32
-#include "rsx_d3d.h"   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
-#define RSX_LAZY_SERVICE()    do { if (rsx_lazy_req) rsx_d3d_lazy_service(); } while (0)   /* another thread touched a surface the GPU owns */
-#define RSX_FLUSH(from, a, n) do { rsx_d3d_flush_from = (from); rsx_d3d_flush_range((a), (n)); } while (0)   /* write the GPU's surfaces back to guest memory */
-#else
-#define RSX_LAZY_SERVICE()    ((void)0)   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
-#define RSX_FLUSH(from, a, n) ((void)0)
-#endif
+#include "rsx_gpu.h"
+#define RSX_LAZY_SERVICE()    do { if (rsx_gpu_lazy_req) rsx_gpu_lazy_service(); } while (0)   /* another thread touched a surface the GPU owns */
+#define RSX_FLUSH(from, a, n) do { rsx_gpu_flush_from = (from); rsx_gpu_flush_range((a), (n)); } while (0)   /* write the GPU's surfaces back to guest memory */
 #include "spu.h"
 
 uint8_t *guest_mem;
@@ -1387,10 +1382,8 @@ static uint64_t proc_cpu(void) { return plat_process_cpu_100ns(); }
 static void perf_start(perf_win_t *w, double now) {
     memset(w->hist, 0, sizeof w->hist); w->frames = 0; w->t0 = now;
     w->proc = proc_cpu();
-#ifdef _WIN32   /* TODO(linux): rsx_gpu.h backend (step 4.1): GPU time, Present time and shader compile counters */
-    w->gpu = rsx_d3d_gpu_ms; w->gpuf = rsx_d3d_gpu_frames; w->pres = rsx_d3d_present_ms;
-    w->shc = rsx_d3d_sh_compiles; w->shus = rsx_d3d_sh_compile_us; w->shskip = rsx_d3d_sh_skipped; w->shwait = rsx_d3d_sh_waited;
-#endif
+    w->gpu = rsx_gpu_gpu_ms; w->gpuf = rsx_gpu_gpu_frames; w->pres = rsx_gpu_present_ms;   /* GPU time, Present time and shader compile counters */
+    w->shc = rsx_gpu_sh_compiles; w->shus = rsx_gpu_sh_compile_us; w->shskip = rsx_gpu_sh_skipped; w->shwait = rsx_gpu_sh_waited;
     for (long t = 0; t < treg_count && t < 128; t++) w->thr[t] = thr_cpu(tregs[t].h);
 }
 static double perf_pct_ms(const perf_win_t *w, double frac) {   /* frame time (ms) that frac of the frames stay under */
@@ -1422,11 +1415,7 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
             g[b] = g[--ng];
         }
     }
-#ifdef _WIN32
-    double pres_ms = (rsx_d3d_present_ms - w->pres) / w->frames;
-#else
-    double pres_ms = 0;   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
-#endif
+    double pres_ms = (rsx_gpu_present_ms - w->pres) / w->frames;
     printf("[perf] %s %.0f s: %.1f fps (1%% low %.1f), %ld frames over 50 ms | Present %.1f ms/frame | "
            "CPU %.0f%% of %d cores | busiest: %s\n",
            what, secs, w->frames / secs, 1000.0 / perf_pct_ms(w, 0.99), slow,
@@ -1434,11 +1423,7 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
            (double)(proc_cpu() - w->proc) / (secs * 1e5 * ncpu),
            ncpu, bn ? busy : "-");
     {   /* shader compiles (not disk-cache hits) in the window, and the draws they skipped or held up */
-#ifdef _WIN32
-        long n = rsx_d3d_sh_compiles - w->shc, us = rsx_d3d_sh_compile_us - w->shus, sk = rsx_d3d_sh_skipped - w->shskip, wt = rsx_d3d_sh_waited - w->shwait;
-#else
-        long n = 0, us = 0, sk = 0, wt = 0;   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
-#endif
+        long n = rsx_gpu_sh_compiles - w->shc, us = rsx_gpu_sh_compile_us - w->shus, sk = rsx_gpu_sh_skipped - w->shskip, wt = rsx_gpu_sh_waited - w->shwait;
         static long w0; static int64_t q0;
         if (gcm_wraps != w0) printf("[perf]   command ring: %ld segment switches, CPU waited %.0f ms for the GPU\n", gcm_wraps - w0, (gcm_wrap_qpc - q0) * 1000.0 / plat_ticks_freq());
         if (!strcmp(what, "last")) { w0 = gcm_wraps; q0 = gcm_wrap_qpc; }

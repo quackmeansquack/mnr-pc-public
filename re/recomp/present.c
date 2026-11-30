@@ -12,7 +12,7 @@
 #include "audio.h"
 #include "voice.h"
 #include "rsx.h"
-#include "rsx_d3d.h"
+#include "rsx_gpu.h"
 #include "present.h"
 
 static HWND wnd;
@@ -25,7 +25,7 @@ static void toggle_fullscreen(HWND h);
 static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: {
-        if (rsx_use_d3d == 1) { ValidateRect(h, NULL); return 0; }
+        if (rsx_use_gpu == 1) { ValidateRect(h, NULL); return 0; }
         PAINTSTRUCT ps; HDC dc = BeginPaint(h, &ps);
         RECT rc; GetClientRect(h, &rc);
         AcquireSRWLockShared(&px_lock);
@@ -130,14 +130,14 @@ static int want_shot(long n) {
 
 void rsx_present(uint32_t buffer) {
     static int headless = -1;
-    if (rsx_use_d3d < 0) { const char *e = getenv("MNR_RSX"); rsx_use_d3d = !(e && !strcmp(e, "sw")); }
+    rsx_gpu_select();   /* (rsx_use_gpu: Direct3D 11 unless MNR_RSX=sw) */
     if (headless < 0) {
         const char *e = getenv("MNR_HEADLESS");
         headless = e && *e == '1';
-        if (!headless || rsx_use_d3d == 1) CreateThread(NULL, 1 << 20, window_thread, (void *)(intptr_t)headless, 0, NULL);
-        if (rsx_use_d3d == 1) {   /* the D3D device presents into the window (hidden when headless) */
+        if (!headless || rsx_use_gpu == 1) CreateThread(NULL, 1 << 20, window_thread, (void *)(intptr_t)headless, 0, NULL);
+        if (rsx_use_gpu == 1) {   /* the D3D device presents into the window (hidden when headless) */
             for (int i = 0; i < 500 && !rsx_window; i++) Sleep(10);
-            if (rsx_window) rsx_d3d_init(rsx_window);
+            if (rsx_window) rsx_gpu_init(rsx_window);
         }
     }
     long n = rsx_flips;
@@ -161,10 +161,10 @@ void rsx_present(uint32_t buffer) {
         if (e && rsx_heavy_started == 1 && rsx_heavy_flip && n > rsx_heavy_flip + 1 && (n - rsx_heavy_flip) % atol(e) == 0) shot = 1;
     }
     {   perf_frame(); }   /* [perf] lines (host.c) */
-    if (rsx_use_d3d == 1) {
-        rsx_d3d_present(buffer);
+    if (rsx_use_gpu == 1) {
+        rsx_gpu_present(buffer);
         if (!shot) return;
-        rsx_d3d_read_display(buffer, NULL, 0, 0);   /* write the display surface back for the screenshot */
+        rsx_gpu_read_display(buffer, NULL, 0, 0);   /* write the display surface back for the screenshot */
     }
     if (headless && !shot) return;
     rsx_display_t d = rsx_display[buffer & 7];

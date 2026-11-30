@@ -110,12 +110,35 @@ and for `PLAT_FAULT_ACCESS` `f->addr` / `f->is_write`. Return nothing (the proce
 
 ## Not converted (wrap in `#ifdef _WIN32`, stub the `#else` minimally)
 - Window, input, audio, D3D, GDI, XInput (`LoadLibraryA("xinput..")`), DirectInput, clipboard, console window (`GetConsoleWindow`, `GetForegroundWindow`, `GetAsyncKeyState`, `GetKeyState`): their own backends.
-  Files present.c, input.c, audio.c, voice.c (waveIn, `GetPrivateProfile*`), rsx_d3d.c, rsx_hlsl*.c stay Windows-only.
+  Files present.c, input.c, audio.c, voice.c (waveIn, `GetPrivateProfile*`), rsx_d3d.c, rsx_hlsl*.c stay Windows-only (the GPU split: "GPU backends" below).
 - Debug profilers and thread dumps: `SuspendThread` / `ResumeThread` / `GetThreadContext` / `RtlLookupFunctionEntry` / `RtlVirtualUnwind` / `GetModuleHandleExA` / `GetModuleFileNameA(module)` (host.c spu_sample_thread, profiler_thread, the thread stacks in dump_to_file and log_state). Use `plat_thread_native(t)` for the HANDLE inside the `#ifdef`.
 - The fopen-failed `CreateFileA` probe (host.c cell_fs_open diagnostics).
 - The async log (host.c `log_async_setup`, `log_pump`, `log_writer`, `log_drain`, `log_state`, `run_log_open`'s `CreateFileA`): Win32 pipes and handles, kept as is under `#ifdef _WIN32`. POSIX for now: `log_async_setup` = `setvbuf(stdout, NULL, _IOLBF, 0)`, `log_drain` = fflush both, `log_state` prints nothing; a pipe()/dup2() version is a later step.
 - BCrypt AES in fwextract.c: replaced by a vendored AES in a later step.
 - rsx_d3d.c's own VEH (`lazy_fault`, `VirtualQuery`) and Interlocked calls: D3D-only file.
+
+## GPU backends (rsx_gpu.h)
+`rsx_gpu.h` is the interface between the RSX front end (rsx.c, rsx_render.c, host.c, present*.c) and one GPU backend
+per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, steps 4.3-4.5). Frozen with step 4.1.
+- **Front end -> backend** (each backend defines these): `rsx_gpu_init(window)`, `draw`, `clear`, `blit`, `sync`,
+  `flush_range`, `reload_range`, `lazy_service`, `present`, `read_display`. The header gives each one's thread and what
+  must hold on return (e.g. `flush_range`: guest memory over the range holds the GPU's results; callable from any thread).
+- **Common** (`rsx_gpu_common.c`, both targets, plat.h only): `rsx_use_gpu` / `rsx_gpu_select()` (GPU unless
+  `MNR_RSX=sw`; Linux stays 0 until rsx_vk.c sets it to -1), every stats counter (`rsx_gpu_*`, read by rsx.c and
+  host.c), `rsx_gpu_lazy_req`, `rsx_gpu_res_scaled`, and the occlusion reports `rsx_gpu_zpass_*` over the backend's
+  query ops (`rsxc_zq_register`).
+- **Services for backends** (`rsxc_*`): hashing; RSX surface formats and guest<->host pixel conversion (`rsxc_surf_read`
+  / `rsxc_surf_write`: swizzle, byte order, Z24S8, R5G6B5, res-scale resampling); render-target decode
+  (`rsxc_targets`); blend/depth/stencil/raster decode (`rsxc_state`, raw RSX enums: the backend maps them); primitive
+  expansion to lists (`rsxc_to_list`); the fragment-program decode cache; vertex staging layout and the shaders'
+  constant-buffer layouts (`rsx_gpu_draw_cb_t`, `rsx_gpu_fpd_cb_t`); the texture-cache sample hash; the shader cache
+  (slots keyed by RSX program + state, emitter-neutral), its background compile queue and the shader list
+  (shadercache/programs.bin), plugged with `rsxc_sh_backend_t` (emitter + disk cache + object creation).
+- **Stays in the backend**: device, swap chain, the surface cache itself (surf_t with its API objects, find/get,
+  write-back ordering, the lazy write-back page protection and fault handler), texture/cube/3D caches, vertex/index
+  rings, state objects, presentation and overlays (text entry, HUD), GPU timing, debug dumps.
+- On Linux `rsx_gpu_common.c` has weak no-op versions of the backend entry points, so the build links before rsx_vk.c
+  exists; rsx_vk.c's definitions replace them. Env switches keep their `MNR_D3D_*` names (shared by both backends).
 
 ## plat_posix.c notes (implementer)
 - `plat_cond_t` is a futex sequence: wait = read seq, unlock, `futex_wait(&seq, v, timeout)`, relock; signal/broadcast = seq++, wake 1 / all. Works for both `plat_mutex_t` and `plat_rwlock_t` waits.

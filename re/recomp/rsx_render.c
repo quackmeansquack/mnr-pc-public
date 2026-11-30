@@ -13,11 +13,7 @@
 #include "host.h"
 #include "rsx.h"
 #include "rsx_shader.h"
-#ifdef _WIN32
-#include "rsx_d3d.h"   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
-#else
-extern int rsx_use_d3d;   /* always 0 here: software renderer */
-#endif
+#include "rsx_gpu.h"
 
 static int ww_nregions;                 /* the memory the per-frame scan covers (ww_scan_all_locked) */
 static uint32_t ww_regions[65][2];
@@ -235,7 +231,7 @@ static void tex_setup(int u, tex_t *t) {
     uint32_t filt = REG(base + 0x14);
     t->mag_linear = ((filt >> 24) & 7) == 2;
     t->min_linear = ((filt >> 16) & 0xFF) != 1;
-    t->cache = (t->addr && rsx_use_d3d != 1) ? tcache_get(t) : NULL;
+    t->cache = (t->addr && rsx_use_gpu != 1) ? tcache_get(t) : NULL;
 }
 
 static inline void unpack_565(uint16_t c, float *r, float *g, float *b) {
@@ -954,17 +950,10 @@ static void raster_tri(const draw_ctx_t *D, const rv_t *a, const rv_t *b, const 
 /* ------------------------------------------------------------------ draw call */
 static uint32_t *elems; static uint32_t nelems, cap_elems;
 static unsigned cur_prim;
-#ifdef _WIN32
-int rsx_use_d3d = -1;   /* MNR_RSX=d3d */
-#else
-int rsx_use_d3d = 0;    /* software renderer only until the rsx_gpu.h backend exists */
-#endif
 static int nodraw = -1;
 static long draw_from = -1;
 static int skip_draw(void) {   /* MNR_RSX_NODRAW=1: never draw; MNR_RSX_DRAW_FROM=<flip>: start drawing at that flip */
-#ifdef _WIN32
-    if (rsx_use_d3d < 0) { const char *e = getenv("MNR_RSX"); rsx_use_d3d = !(e && !strcmp(e, "sw")); }   /* D3D11 unless MNR_RSX=sw */
-#endif
+    rsx_gpu_select();   /* (rsx_use_gpu: the GPU backend unless MNR_RSX=sw) */
     if (nodraw < 0) {
         const char *e = getenv("MNR_RSX_NODRAW"); nodraw = e && *e == '1';
         e = getenv("MNR_RSX_DRAW_FROM"); draw_from = e ? atol(e) : 0;
@@ -1094,9 +1083,7 @@ static void draw_flush(void) {
 }
 static void draw_flush_inner(void) {
     if (skip_draw() || nelems < 1) { nelems = 0; return; }
-#ifdef _WIN32
-    if (rsx_use_d3d == 1) { rsx_d3d_draw(cur_prim, elems, nelems); nelems = 0; return; }
-#endif
+    if (rsx_use_gpu == 1) { rsx_gpu_draw(cur_prim, elems, nelems); nelems = 0; return; }
     if (nelems < 3) { nelems = 0; return; }
     if (!vcache) vcache = calloc(MAXV, sizeof *vcache);
     for (uint32_t i = 0; i < MAXV; i++) vcache[i].valid = 0;
@@ -1187,9 +1174,7 @@ void rsx_draw_index_array(uint32_t arg) {
 /* CLEAR_SURFACE: bits 0 Z, 1 stencil, 4..7 R G B A */
 void rsx_clear(uint32_t mask) {
     if (skip_draw()) return;
-#ifdef _WIN32
-    if (rsx_use_d3d == 1) { rsx_d3d_clear(mask); return; }
-#endif
+    if (rsx_use_gpu == 1) { rsx_gpu_clear(mask); return; }
     om_t o; om_setup(&o);
     uint32_t ch = REG(0x0200), cv = REG(0x0204);
     int x0 = ch & 0xFFFF, x1 = x0 + (int)(ch >> 16), y0 = cv & 0xFFFF, y1 = y0 + (int)(cv >> 16);
