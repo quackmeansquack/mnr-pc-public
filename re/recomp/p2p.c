@@ -16,14 +16,12 @@
  *    packets to that player, to open the way through both routers.
  * The RPCN session details come from the launcher's helper (MNR_NP_HELPER): GET /rpcn/info -> "<user id> <rpcn ipv4>",
  * GET /rpcn/events -> lines "helper <npid> <ipv4> <port>". MNR_P2P_LOG=1 logs the traffic. */
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include "plat.h"
+#include "plat_sock.h"
 #include "p2p.h"
 #include "net.h"
 
@@ -36,11 +34,11 @@ enum { SIG_PING, SIG_PONG, SIG_CONNECT, SIG_CONNECT_ACK, SIG_CONFIRM, SIG_FINISH
 #define MAX_PEERS 64
 #define MAX_BOUND 16
 
-static SOCKET real = INVALID_SOCKET;   /* the shared P2P port */
+static plat_sock_t real = PLAT_SOCK_INVALID;   /* the shared P2P port */
 static uint16_t real_port;
-static SRWLOCK lock = SRWLOCK_INIT;
+static plat_rwlock_t lock = PLAT_RWLOCK_INIT;
 static int logon = -1;
-static struct { uint16_t vport; SOCKET loop; struct sockaddr_in loop_addr; } bound[MAX_BOUND];
+static struct { uint16_t vport; plat_sock_t loop; struct sockaddr_in loop_addr; } bound[MAX_BOUND];
 static int nbound;
 static char self_npid[17];
 static int64_t rpcn_user_id; static uint32_t rpcn_ip;   /* network order */
@@ -57,8 +55,8 @@ typedef struct {
 } peer_t;
 static peer_t peers[MAX_PEERS];        /* conn_id = index + 1 */
 
-static uint64_t now_ms(void) { return GetTickCount64(); }
-static uint64_t now_us(void) { LARGE_INTEGER f, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return (uint64_t)((double)t.QuadPart * 1e6 / (double)f.QuadPart); }
+static uint64_t now_ms(void) { return plat_tick_ms64(); }
+static uint64_t now_us(void) { return (uint64_t)((double)plat_ticks() * 1e6 / (double)plat_ticks_freq()); }
 static void wr16le(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void wr32le(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
 static void wr64le(uint8_t *p, uint64_t v) { for (int i = 0; i < 8; i++) p[i] = (uint8_t)(v >> (8 * i)); }
@@ -69,7 +67,7 @@ static const char *ipstr(uint32_t a) { static __thread char b[4][24]; static __t
 
 static void send_to(const uint8_t *data, int len, uint32_t addr, uint16_t port) {
     struct sockaddr_in d = {0}; d.sin_family = AF_INET; d.sin_addr.s_addr = addr; d.sin_port = htons(port);
-    sendto(real, (const char *)data, len, 0, (struct sockaddr *)&d, sizeof d);
+    sendto(real, (const char *)data, len, 0, (struct sockaddr *)&d, sizeof d);   /* UDP: no SIGPIPE */
 }
 
 /* ------------------------------------------------------------------ signaling */
@@ -191,10 +189,10 @@ static void rpcn_events(void) {
             char kind[16], npid[32], ip[64]; unsigned port;
             if (sscanf(line, "%15s %31s %63s %u", kind, npid, ip, &port) != 4 || strcmp(kind, "helper")) continue;
             struct in_addr a; if (inet_pton(AF_INET, ip, &a) != 1) continue;
-            AcquireSRWLockExclusive(&lock);
+            plat_rwlock_lock(&lock);
             peer_t *pe = peer_get(npid, 1);   /* a player is connecting to us: send it info packets (10, every 200 ms) */
             if (pe) { pe->addr = a.s_addr; pe->port = (uint16_t)port; pe->info_left = 10; pe->next_info = 0; pe->last_recv = now_ms(); }
-            ReleaseSRWLockExclusive(&lock);
+            plat_rwlock_unlock(&lock);
             if (logon) printf("[p2p] RPCN: %s is connecting from %s:%u\n", npid, ip, port);
         }
         free(s);
@@ -221,15 +219,15 @@ static void p2p_dispatch(const uint8_t *b, int n, const struct sockaddr_in *from
             if (logon && (a != pub_addr || pt != pub_port)) printf("[p2p] RPCN sees us at %s:%u\n", ipstr(a), pt);
             pub_addr = a; pub_port = pt;
         } else if (b[2] == 1) {
-            AcquireSRWLockExclusive(&lock);
+            plat_rwlock_lock(&lock);
             sig_receive(b + 3, n - 3, from->sin_addr.s_addr, ntohs(from->sin_port));
-            ReleaseSRWLockExclusive(&lock);
+            plat_rwlock_unlock(&lock);
         }
         return;
     }
     if (n < 6 || !(rd16le(b + 4) & 1)) return;   /* P2P flag (stream P2P is not used by the game) */
     uint16_t src = rd16le(b + 2);
-    AcquireSRWLockShared(&lock);
+    plat_rwlock_lock_shared(&lock);
     for (int i = 0; i < nbound; i++) {
         if (bound[i].vport != dst) continue;
         uint8_t *f = malloc(n - 6 + 8);   /* to the game's loopback socket: {addr (raw), port (be), src vport (be)} + data */
@@ -238,18 +236,20 @@ static void p2p_dispatch(const uint8_t *b, int n, const struct sockaddr_in *from
         sendto(bound[i].loop, (const char *)f, n - 6 + 8, 0, (struct sockaddr *)&bound[i].loop_addr, sizeof bound[i].loop_addr);
         free(f);
     }
-    ReleaseSRWLockShared(&lock);
+    plat_rwlock_unlock_shared(&lock);
 }
-static DWORD WINAPI port_thread(void *arg) {
+static int port_thread(void *arg) {
     (void)arg;
     static uint8_t buf[65536];
     uint64_t next_ping = 0, last_pong_seen = 0, next_events = 0; uint32_t seen_addr = 0;
     for (;;) {
         fd_set rd; FD_ZERO(&rd); FD_SET(real, &rd);
         struct timeval tv = {0, 50000};
-        if (select(0, &rd, NULL, NULL, &tv) > 0) {
-            struct sockaddr_in from; int fl = sizeof from;
+        if (select((int)real + 1, &rd, NULL, NULL, &tv) > 0) {   /* Winsock ignores nfds */
+            struct sockaddr_in from; socklen_t fl = sizeof from;
             int n = recvfrom(real, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
+            /* n < 0 is ignored: an ICMP port-unreachable from an earlier send (ECONNREFUSED / ECONNRESET on some stacks) is not
+             * this socket's death, and reading it clears it, so the next select doesn't fire for it again */
             if (n > 0) p2p_dispatch(buf, n, &from);
         }
         uint64_t t = now_ms();
@@ -261,72 +261,75 @@ static DWORD WINAPI port_thread(void *arg) {
             if (t >= next_events) { rpcn_events(); next_events = t + 1000; }
         }
         (void)last_pong_seen;
-        AcquireSRWLockExclusive(&lock); sig_timers(); ReleaseSRWLockExclusive(&lock);
+        plat_rwlock_lock(&lock); sig_timers(); plat_rwlock_unlock(&lock);
     }
     return 0;
 }
 
 /* ------------------------------------------------------------------ the game's side */
-int p2p_bind(uint16_t port, uint16_t vport, SOCKET game_sock) {
+int p2p_bind(uint16_t port, uint16_t vport, plat_sock_t game_sock) {
     if (logon < 0) logon = getenv("MNR_P2P_LOG") != NULL;
-    AcquireSRWLockExclusive(&lock);
-    if (real == INVALID_SOCKET) {
+    plat_rwlock_lock(&lock);
+    if (real == PLAT_SOCK_INVALID) {
         const char *id = getenv("MNR_NP_ID"); snprintf(self_npid, sizeof self_npid, "%s", id ? id : "");
         real = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-        BOOL off = FALSE; DWORD br = 0; WSAIoctl(real, _WSAIOW(IOC_VENDOR, 12), &off, sizeof off, NULL, 0, &br, NULL, NULL);   /* SIO_UDP_CONNRESET off */
+        if (real != PLAT_SOCK_INVALID && !SOCK_SELECTABLE(real)) { plat_sock_close(real); real = PLAT_SOCK_INVALID; plat_rwlock_unlock(&lock); printf("[p2p] can't use UDP port %u (no free descriptor)\n", port); return -24; }   /* EMFILE */
+        if (real != PLAT_SOCK_INVALID) plat_sock_udp_noreset(real);   /* an ICMP port-unreachable must not fail the next recvfrom */
         int rcv = 131072; setsockopt(real, SOL_SOCKET, SO_RCVBUF, (char *)&rcv, sizeof rcv);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(port);
-        if (bind(real, (struct sockaddr *)&a, sizeof a) != 0) {
-            int e = WSAGetLastError(); closesocket(real); real = INVALID_SOCKET; ReleaseSRWLockExclusive(&lock);
+        if (real == PLAT_SOCK_INVALID || bind(real, (struct sockaddr *)&a, sizeof a) != 0) {
+            int e = plat_sock_err_bsd(); if (e <= 0) e = e < 0 ? 22 : 48;   /* no BSD number: EINVAL (as net.c's sock_errno) */
+            if (real != PLAT_SOCK_INVALID) plat_sock_close(real);
+            real = PLAT_SOCK_INVALID; plat_rwlock_unlock(&lock);
             printf("[p2p] can't use UDP port %u (error %d)\n", port, e);
-            return -1;
+            return -e;
         }
         real_port = port;
-        CloseHandle(CreateThread(NULL, 1 << 18, port_thread, NULL, 0, NULL));
+        plat_thread_create(NULL, port_thread, NULL, 1 << 18, 0);
         printf("[p2p] P2P port %u open (signaling as %s)\n", port, self_npid);
     }
     if (nbound < MAX_BOUND) {
         bound[nbound].vport = vport; bound[nbound].loop = game_sock;
-        int l = sizeof bound[nbound].loop_addr; getsockname(game_sock, (struct sockaddr *)&bound[nbound].loop_addr, &l);
+        socklen_t l = sizeof bound[nbound].loop_addr; getsockname(game_sock, (struct sockaddr *)&bound[nbound].loop_addr, &l);
         nbound++;
     }
-    ReleaseSRWLockExclusive(&lock);
+    plat_rwlock_unlock(&lock);
     if (logon) printf("[p2p] vport %u bound\n", vport);
     return 0;
 }
-void p2p_unbind(SOCKET game_sock) {
-    AcquireSRWLockExclusive(&lock);
+void p2p_unbind(plat_sock_t game_sock) {
+    plat_rwlock_lock(&lock);
     for (int i = 0; i < nbound; i++) if (bound[i].loop == game_sock) { bound[i] = bound[--nbound]; break; }
-    ReleaseSRWLockExclusive(&lock);
+    plat_rwlock_unlock(&lock);
 }
 int p2p_sendto(uint16_t src_vport, const uint8_t *data, int len, uint32_t addr, uint16_t port, uint16_t dst_vport) {
-    if (real == INVALID_SOCKET || len < 0 || len > 65535 - 6) return -1;
+    if (real == PLAT_SOCK_INVALID || len < 0 || len > 65535 - 6) return -1;
     uint8_t *b = malloc(len + 6);
     wr16le(b, dst_vport); wr16le(b + 2, src_vport); wr16le(b + 4, 1);
     memcpy(b + 6, data, len);
     struct sockaddr_in d = {0}; d.sin_family = AF_INET; d.sin_addr.s_addr = addr; d.sin_port = htons(port);
     int r = sendto(real, (const char *)b, len + 6, 0, (struct sockaddr *)&d, sizeof d);
     free(b);
-    if (logon > 0) { static volatile long n; if (InterlockedIncrement(&n) <= 40) printf("[p2p] send %d bytes to %s:%u vport %u\n", len, ipstr(addr), port, dst_vport); }
+    if (logon > 0) { static volatile long n; if (PLAT_ATOMIC_INC(&n) <= 40) printf("[p2p] send %d bytes to %s:%u vport %u\n", len, ipstr(addr), port, dst_vport); }
     return r < 0 ? -1 : r - 6;
 }
 
 /* sceNpSignaling: connection ids are peer slots + 1 */
 int p2p_conn_status(uint32_t conn_id, uint32_t *addr, uint16_t *port) {
-    AcquireSRWLockShared(&lock);
+    plat_rwlock_lock_shared(&lock);
     int st = -1;
     if (conn_id >= 1 && conn_id <= MAX_PEERS && peers[conn_id - 1].npid[0]) {
         peer_t *pe = &peers[conn_id - 1]; st = pe->status; if (addr) *addr = pe->addr; if (port) *port = pe->port;
     }
-    ReleaseSRWLockShared(&lock);
+    plat_rwlock_unlock_shared(&lock);
     return st;
 }
 void p2p_terminate(uint32_t conn_id) {
-    AcquireSRWLockExclusive(&lock);
+    plat_rwlock_lock(&lock);
     if (conn_id >= 1 && conn_id <= MAX_PEERS && peers[conn_id - 1].npid[0] && peers[conn_id - 1].status && peers[conn_id - 1].addr) {
         peer_t *pe = &peers[conn_id - 1]; uint8_t out[SIG_PACKET_SIZE];
         sig_build(out, SIG_FINISHED, 0, 0, pe->addr, pe->port); sig_send(out, pe->addr, pe->port);
         pe->status = 0; pe->next_ack = pe->next_ping = 0;
     }
-    ReleaseSRWLockExclusive(&lock);
+    plat_rwlock_unlock(&lock);
 }
