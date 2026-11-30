@@ -3,28 +3,27 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <wchar.h>
-#include <windows.h>
+#include "plat.h"
 
 const char *mnr_root_dir(void);
 const char *mnr_settings_path(void);
-int mnr_key_down(int vk);
+int mnr_key_down(int vk);   /* vk: a Win32 virtual-key code (the input backends map it) */
 void mnr_request_dump(void);
-int osk_overlay(WCHAR *title, size_t tcap, WCHAR *text, size_t xcap);
+int osk_overlay(uint16_t *title, size_t tcap, uint16_t *text, size_t xcap);   /* UTF-16 text (Windows WCHAR layout) */
 int osk_key(unsigned msg, unsigned wp);
-int np_notices(wchar_t out[][96], int max);
+int np_notices(uint16_t out[][96], int max);
 int gcm_io_regions(uint32_t *ea, uint32_t *size, int max);
 void career_unlock_tracks(uint32_t mgr);
 void gcm_flip_presented(void);
 void perf_frame(void);
 void log_state(FILE *f);
 void mnr_print_thread_states(FILE *o);   /* one line per guest thread: the call it waits in, or running */
-void tl_rec(const char *what, LONGLONG t0, LONGLONG t1, uint32_t lr, uint32_t arg);   /* MNR_TIMELINE (debug) */
+void tl_rec(const char *what, int64_t t0, int64_t t1, uint32_t lr, uint32_t arg);   /* MNR_TIMELINE (debug); t0/t1: plat_ticks() */
 
 extern volatile int gcm_frame_ticked;
 extern volatile int race_began, race_track_opened;
 extern volatile long fs_movies_open;
-extern volatile LONGLONG fs_movie_read_qpc;
-extern volatile ULONGLONG pad_script_t0;
+extern volatile int64_t fs_movie_read_qpc;   /* plat_ticks() of the last read from an open movie */
+extern volatile uint64_t pad_script_t0;
 extern volatile int pad_script_shot;
-extern volatile long spu_async_launched, spu_async_done;
+extern volatile int32_t spu_async_launched, spu_async_done;   /* 32-bit: waited on with plat_wait32 */
