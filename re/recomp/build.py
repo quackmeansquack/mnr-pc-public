@@ -54,7 +54,7 @@ TARGETS = {
                   libs=['-lm', '-ldl', *LINUX_LIBS], exe='mnr', suffix='_linux'),   # main stack: set up in C
 }
 # The runtime/host sources + headers copied next to the generated code (single source of truth for build and --host-only)
-HOST_FILES = ['plat.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_tex.h', 'rsx_d3d.h', 'rsx_d3d.c', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h']
+HOST_FILES = ['plat.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_tex.h', 'rsx_d3d.h', 'rsx_d3d.c', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h', 'linux_stubs.c']
 CC = None          # the active target's compiler / extra compile flags (set in main)
 CFLAGS = []
 
