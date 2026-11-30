@@ -13,44 +13,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include <windows.h>
-#include <bcrypt.h>
+#include "plat.h"
+#include "fwaes.h"
 #include "png.h"
 #include "fwkeys.h"
 
 static uint64_t be64(const uint8_t *p) { uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | p[i]; return v; }
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 
-/* ---- AES through Windows CNG */
-static BCRYPT_KEY_HANDLE aes_key(const uint8_t *key, ULONG bits, const wchar_t *mode) {
-    static BCRYPT_ALG_HANDLE cbc, ecb;
-    BCRYPT_ALG_HANDLE *a = wcscmp(mode, BCRYPT_CHAIN_MODE_CBC) ? &ecb : &cbc;
-    if (!*a) {
-        if (BCryptOpenAlgorithmProvider(a, BCRYPT_AES_ALGORITHM, NULL, 0)) return NULL;
-        BCryptSetProperty(*a, BCRYPT_CHAINING_MODE, (PUCHAR)mode, (ULONG)(wcslen(mode) + 1) * 2, 0);
-    }
-    BCRYPT_KEY_HANDLE k = NULL;
-    if (BCryptGenerateSymmetricKey(*a, &k, NULL, 0, (PUCHAR)key, bits / 8, 0)) return NULL;
-    return k;
-}
-static int aes_cbc_dec(const uint8_t key[32], const uint8_t iv_in[16], uint8_t *d, ULONG n) {   /* AES-256 */
-    BCRYPT_KEY_HANDLE k = aes_key(key, 256, BCRYPT_CHAIN_MODE_CBC); if (!k) return -1;
-    uint8_t iv[16]; memcpy(iv, iv_in, 16); ULONG got;
-    NTSTATUS r = BCryptDecrypt(k, d, n, NULL, iv, 16, d, n, &got, 0);
-    BCryptDestroyKey(k); return r ? -1 : 0;
+/* ---- AES (fwaes.c) */
+static int aes_cbc_dec(const uint8_t key[32], const uint8_t iv_in[16], uint8_t *d, uint32_t n) {   /* AES-256 */
+    return fw_aes_cbc_decrypt(key, 256, iv_in, d, n) ? -1 : 0;
 }
 static int aes_ctr(const uint8_t key[16], const uint8_t iv_in[16], uint8_t *d, size_t n) {   /* AES-128, counter = iv */
-    BCRYPT_KEY_HANDLE k = aes_key(key, 128, BCRYPT_CHAIN_MODE_ECB); if (!k) return -1;
-    uint8_t ctr[16]; memcpy(ctr, iv_in, 16);
-    enum { CH = 4096 };   /* counter blocks encrypted a page at a time */
-    uint8_t *blk = malloc(CH * 16); ULONG got;
-    for (size_t off = 0; off < n; off += CH * 16) {
-        size_t nb = (n - off + 15) / 16; if (nb > CH) nb = CH;
-        for (size_t b = 0; b < nb; b++) { memcpy(blk + 16 * b, ctr, 16); for (int i = 15; i >= 0 && !++ctr[i]; i--) {} }
-        if (BCryptEncrypt(k, blk, (ULONG)(nb * 16), NULL, NULL, 0, blk, (ULONG)(nb * 16), &got, 0)) { free(blk); BCryptDestroyKey(k); return -1; }
-        for (size_t i = 0; i < nb * 16 && off + i < n; i++) d[off + i] ^= blk[i];
-    }
-    free(blk); BCryptDestroyKey(k); return 0;
+    return fw_aes_ctr(key, 128, iv_in, d, n) ? -1 : 0;
 }
 static void hex(const char *s, uint8_t *out, int n) { for (int i = 0; i < n; i++) { unsigned v; sscanf(s + 2 * i, "%2x", &v); out[i] = (uint8_t)v; } }
 
@@ -122,7 +98,7 @@ int fw_extract_voice(const char *pup_path, const char *out_dir) {
     }
     if (!tar_len) { fclose(fp); return -1; }
     uint8_t *tar = malloc((size_t)tar_len);
-    _fseeki64(fp, (long long)tar_off, SEEK_SET);
+    plat_fseek64(fp, tar_off, SEEK_SET);
     size_t got = fread(tar, 1, (size_t)tar_len, fp); fclose(fp);
     if (got != tar_len) { free(tar); return -1; }
     static const char *want[2] = {"dev_flash/sys/external/libcelpenc.sprx", "dev_flash/sys/external/libcelpdec.sprx"};
@@ -142,14 +118,14 @@ int fw_extract_voice(const char *pup_path, const char *out_dir) {
                     if (!self) continue;
                     sce_out_t el; int r = sce_decrypt(self, sl, 1, &el);
                     if (r) { printf("[voice] %s: could not decrypt (%d)\n", want[w], r); continue; }
-                    char path[MAX_PATH], tmp[MAX_PATH + 32]; snprintf(path, sizeof path, "%s\\%s", out_dir, outn[w]);
-                    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, GetCurrentProcessId());   /* two games extracting at once */
-                    CreateDirectoryA(out_dir, NULL);
+                    char path[PLAT_PATH_MAX], tmp[PLAT_PATH_MAX + 32]; snprintf(path, sizeof path, "%s" PLAT_SEP_STR "%s", out_dir, outn[w]);
+                    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, plat_process_id());   /* two games extracting at once */
+                    plat_mkdir(out_dir);
                     FILE *o = fopen(tmp, "wb");
                     if (o) {
                         int wr = fwrite(el.data, 1, el.len, o) == el.len; fclose(o);
-                        if (wr && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING)) { done |= 1 << w; printf("[voice] %s extracted from the system update (%zu bytes)\n", outn[w], el.len); }
-                        else DeleteFileA(tmp);
+                        if (wr && plat_rename(tmp, path)) { done |= 1 << w; printf("[voice] %s extracted from the system update (%zu bytes)\n", outn[w], el.len); }
+                        else plat_remove(tmp);
                     }
                     free(el.data);
                 }

@@ -2,7 +2,7 @@
 #include "spu_core.h"
 typedef struct { uint32_t elf; void (*fn)(spu_t *); uint32_t lo, hi; } spu_prog_t;   /* lo..hi: its instructions' LS addresses */
 extern const spu_prog_t spu_progs[]; extern const int spu_nprogs;
-#include <windows.h>
+#include "plat.h"
 #include "rsx.h"
 #include "spu.h"
 double spu_seconds; uint64_t spu_steps;
@@ -28,8 +28,8 @@ static void prog_call(const spu_prog_t *p, spu_t *s) {
     static struct { uint32_t elf; volatile long runs, kind[6]; } per[64]; static const char *kinds[6] = {"pc/stop", "stores/events", "registers", "local store", "reads", ""};
     int kind = s->pc != c->pc || s->stopped != c->stopped || s->stop_code != c->stop_code ? 0 : n1 != spu_vn || h1 != spu_vhash ? 1
              : memcmp(s->r, c->r, sizeof s->r) ? 2 : memcmp(s->ls, c->ls, LS_SIZE) ? 3 : -1;
-    int pi = (int)(p - spu_progs) & 63; per[pi].elf = p->elf; InterlockedIncrement(&per[pi].runs);
-    if (kind >= 0) { InterlockedIncrement(&per[pi].kind[kind]); InterlockedIncrement(&bad); }
+    int pi = (int)(p - spu_progs) & 63; per[pi].elf = p->elf; PLAT_ATOMIC_INC(&per[pi].runs);
+    if (kind >= 0) { PLAT_ATOMIC_INC(&per[pi].kind[kind]); PLAT_ATOMIC_INC(&bad); }
     if (kind >= 0 && bad <= 40) {
         int nr = 0, fr = -1; for (int k = 0; k < 128; k++) if (memcmp(&s->r[k], &c->r[k], 16)) { nr++; if (fr < 0) fr = k; }
         int fl = -1, nl = 0; for (int k = 0; k < LS_SIZE; k += 16) if (memcmp(s->ls + k, c->ls + k, 16)) { nl++; if (fl < 0) fl = k; }
@@ -37,17 +37,17 @@ static void prog_call(const spu_prog_t *p, spu_t *s) {
                p->elf, kinds[kind], s->pc, c->pc, spu_vn, n1, nr, fr, nl, fl, (unsigned long long)nsteps);
         printf("[spu verify]   channel writes compiled/interpreted:"); for (int k = 0; k < 32; k++) if (spu_vch[k] || ch1[k]) printf(" ch%d %u/%u", k, spu_vch[k], ch1[k]); printf("\n");
     }
-    if (InterlockedIncrement(&runs) % 50000 == 0) {
+    if (PLAT_ATOMIC_INC(&runs) % 50000 == 0) {
         printf("[spu verify] %ld runs checked, %ld differed:\n", runs, bad);
         for (int i = 0; i < 64; i++) if (per[i].runs)
             printf("[spu verify]   0x%08x: %ld runs; pc/stop %ld, stores %ld, registers %ld, local store %ld, reads %ld\n", per[i].elf, per[i].runs, per[i].kind[0], per[i].kind[1], per[i].kind[2], per[i].kind[3], per[i].kind[4]);
     }
 }
 int spu_run_task(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg, uint64_t max_steps) {
-    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1;
     int r = spu_run_task_inner(elf, arg, taskset_arg, max_steps);
-    QueryPerformanceCounter(&t1);
-    spu_seconds += (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    t1 = plat_ticks();
+    spu_seconds += (double)(t1 - t0) / f;
     return r;
 }
 volatile long spu_dma_count[4];
@@ -69,18 +69,18 @@ void spu_func_dma(spu_t *s, uint32_t op, uint32_t ea, uint32_t lsa, uint32_t siz
  * calls; spu_occ_dump (called on a dark frame) writes them as 128x128 PGMs (depth >> 8) to the working folder */
 #define OCC_SLOTS 6
 static struct { long flip; uint32_t frame, map; uint8_t m[0x10000], b[4][0x10000], fd[0x60]; } *occ_ring;
-static volatile long occ_pos; static SRWLOCK occ_lock = SRWLOCK_INIT;
+static volatile long occ_pos; static plat_rwlock_t occ_lock = PLAT_RWLOCK_INIT;
 static void spu_occ_note(const uint32_t regs[6]) {
     static int on = -1; if (on < 0) on = getenv("MNR_OCC_RING") != NULL;
     if (!on) return;
-    AcquireSRWLockExclusive(&occ_lock);
+    plat_rwlock_lock(&occ_lock);
     if (!occ_ring) occ_ring = calloc(OCC_SLOTS, sizeof *occ_ring);
     long k = occ_pos++ % OCC_SLOTS;
     occ_ring[k].flip = rsx_flips; occ_ring[k].frame = regs[2]; occ_ring[k].map = regs[3] - 0x10100;
     memcpy(occ_ring[k].m, gp(regs[3] - 0x10100), 0x10000);
     for (int i = 0; i < 4; i++) memcpy(occ_ring[k].b[i], gp(0x33981d00u + i * 0x10180u), 0x10000);
     memcpy(occ_ring[k].fd, gp(regs[2]), 0x60);
-    ReleaseSRWLockExclusive(&occ_lock);
+    plat_rwlock_unlock(&occ_lock);
 }
 static void occ_pgm(const char *name, const uint8_t *p) {   /* 16384 big-endian u32 words, depth in the low 16 bits */
     FILE *f = fopen(name, "wb"); if (!f) return;
@@ -92,7 +92,7 @@ void spu_cull_dump(long flip);
 void spu_occ_dump(long flip) {
     spu_cull_dump(flip);
     if (!occ_ring) return;
-    AcquireSRWLockExclusive(&occ_lock);
+    plat_rwlock_lock(&occ_lock);
     for (long j = occ_pos - OCC_SLOTS; j < occ_pos; j++) {
         if (j < 0) continue;
         long k = j % OCC_SLOTS; char n[96];
@@ -102,13 +102,13 @@ void spu_occ_dump(long flip) {
         for (int w = 0; w < 24; w++) { const uint8_t *q = occ_ring[k].fd + 4 * w; printf(" %08x", (uint32_t)q[0] << 24 | q[1] << 16 | q[2] << 8 | q[3]); }
         printf("\n");
     }
-    ReleaseSRWLockExclusive(&occ_lock);
+    plat_rwlock_unlock(&occ_lock);
 }
 #define CULL_SLOTS 96
 static struct { long flip, nodes, items, big, puts, gets; uint32_t r2, r3, r4; } cull_ring[CULL_SLOTS];
 static volatile long cull_pos;
 static void cull_note(const uint32_t regs[6]) {
-    long k = InterlockedIncrement(&cull_pos) - 1;
+    long k = PLAT_ATOMIC_INC(&cull_pos) - 1;
     k %= CULL_SLOTS;
     cull_ring[k].flip = rsx_flips; cull_ring[k].nodes = cull_acc.nodes; cull_ring[k].items = cull_acc.items; cull_ring[k].big = cull_acc.big;
     cull_ring[k].puts = cull_acc.puts; cull_ring[k].gets = cull_acc.gets; cull_ring[k].r2 = regs[2]; cull_ring[k].r3 = regs[3]; cull_ring[k].r4 = regs[4];
@@ -116,23 +116,23 @@ static void cull_note(const uint32_t regs[6]) {
 /* per flip, calls of each SPU function (MNR_OCC_RING): printed for the flips before a dark frame */
 #define FC_FLIPS 8
 static struct { long flip; uint32_t entry[24]; long n[24]; } fc_ring[FC_FLIPS];
-static SRWLOCK fc_lock = SRWLOCK_INIT;
+static plat_rwlock_t fc_lock = PLAT_RWLOCK_INIT;
 static void fc_note(uint32_t entry) {
-    AcquireSRWLockExclusive(&fc_lock);
+    plat_rwlock_lock(&fc_lock);
     long f = rsx_flips; int k = (int)(f % FC_FLIPS);
     if (fc_ring[k].flip != f) { memset(&fc_ring[k], 0, sizeof fc_ring[k]); fc_ring[k].flip = f; }
     for (int i = 0; i < 24; i++) { if (fc_ring[k].entry[i] == entry) { fc_ring[k].n[i]++; break; } if (!fc_ring[k].entry[i]) { fc_ring[k].entry[i] = entry; fc_ring[k].n[i] = 1; break; } }
-    ReleaseSRWLockExclusive(&fc_lock);
+    plat_rwlock_unlock(&fc_lock);
 }
 static void fc_dump(long flip) {
-    AcquireSRWLockExclusive(&fc_lock);
+    plat_rwlock_lock(&fc_lock);
     for (long f = flip - FC_FLIPS + 1; f <= flip; f++) {
         int k = (int)(f % FC_FLIPS); if (fc_ring[k].flip != f) continue;
         printf("[fcount] dark %ld: flip %ld", flip, f);
         for (int i = 0; i < 24 && fc_ring[k].entry[i]; i++) printf(" %x:%ld", fc_ring[k].entry[i], fc_ring[k].n[i]);
         printf("\n");
     }
-    ReleaseSRWLockExclusive(&fc_lock);
+    plat_rwlock_unlock(&fc_lock);
 }
 void spu_cull_dump(long flip) {
     fc_dump(flip);
@@ -143,13 +143,13 @@ void spu_cull_dump(long flip) {
                cull_ring[k].r2, cull_ring[k].r3, cull_ring[k].r4, cull_ring[k].nodes, cull_ring[k].items, cull_ring[k].big, cull_ring[k].puts, cull_ring[k].gets);
     }
 }
-static SRWLOCK spu_atomic_srw = SRWLOCK_INIT;
+static plat_rwlock_t spu_atomic_srw = PLAT_RWLOCK_INIT;
 __thread uint32_t spu_guard_lo, spu_guard_hi;
 void spu_guard_report(spu_t *s, uint32_t op, uint32_t ea, uint32_t size) {
     static volatile long n;
-    if (InterlockedIncrement(&n) <= 30) printf("[spu] guarded program at pc %05x: DMA store op 0x%02x to 0x%08x (0x%x bytes) outside its memory, dropped\n", s->pc, op, ea, size);
+    if (PLAT_ATOMIC_INC(&n) <= 30) printf("[spu] guarded program at pc %05x: DMA store op 0x%02x to 0x%08x (0x%x bytes) outside its memory, dropped\n", s->pc, op, ea, size);
 }
-void spu_atomic_lock(int on) { if (on) AcquireSRWLockExclusive(&spu_atomic_srw); else ReleaseSRWLockExclusive(&spu_atomic_srw); }
+void spu_atomic_lock(int on) { if (on) plat_rwlock_lock(&spu_atomic_srw); else plat_rwlock_unlock(&spu_atomic_srw); }
 
 static int spu_load_elf(spu_t *s, uint32_t elf) {
     memset(s->ls, 0, LS_SIZE);
@@ -171,8 +171,8 @@ static int spu_load_elf(spu_t *s, uint32_t elf) {
 static void spu_interp_note(uint32_t elf, uint64_t steps) {
     static struct { uint32_t elf; volatile long long steps, reported; } t[64]; static volatile long n;
     int i = 0; while (i < n && t[i].elf != elf) i++;
-    if (i == n) { if (n >= 64) return; i = (int)InterlockedIncrement(&n) - 1; if (i >= 64) return; t[i].elf = elf; }
-    long long v = InterlockedAdd64(&t[i].steps, (long long)steps);
+    if (i == n) { if (n >= 64) return; i = (int)PLAT_ATOMIC_INC(&n) - 1; if (i >= 64) return; t[i].elf = elf; }
+    long long v = PLAT_ATOMIC_ADD(&t[i].steps, (long long)steps);
     if (v - t[i].reported >= 200000000) { t[i].reported = v; printf("[spu] interpreted program 0x%08x: %lld M instructions so far\n", elf, v / 1000000); }
 }
 static int spu_run_from(spu_t *s, uint32_t elf, uint32_t pc, uint64_t max_steps) {   /* until it returns to 0 or stops */
@@ -204,14 +204,14 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
     static __thread int spu_num = -1;
     static volatile long next_num;
     if (!s) s = malloc(sizeof *s);
-    if (spu_num < 0) { long k = InterlockedIncrement(&next_num) - 1; spu_num = (int)(k % 6); if (getenv("MNR_SPUNUM_LOG")) printf("[spunum] host thread %lu gets SPU number %d (caller #%ld)\n", GetCurrentThreadId(), spu_num, k); }
-    static int serial = -1; static SRWLOCK serial_lock = SRWLOCK_INIT;   /* MNR_SPU_SERIAL=1: one SPU function at a time (debug) */
+    if (spu_num < 0) { long k = PLAT_ATOMIC_INC(&next_num) - 1; spu_num = (int)(k % 6); if (getenv("MNR_SPUNUM_LOG")) printf("[spunum] host thread %lu gets SPU number %d (caller #%ld)\n", plat_thread_id(), spu_num, k); }
+    static int serial = -1; static plat_rwlock_t serial_lock = PLAT_RWLOCK_INIT;   /* MNR_SPU_SERIAL=1: one SPU function at a time (debug) */
     if (serial < 0) serial = getenv("MNR_SPU_SERIAL") && *getenv("MNR_SPU_SERIAL") == '1';
-    if (serial) AcquireSRWLockExclusive(&serial_lock);
-    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    if (serial) plat_rwlock_lock(&serial_lock);
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1;
     {   /* MNR_SPU_DELAY_US=<us>[,<entry hex>]: sleep before the function (default entry 0x5a10, CullBucket) - timing test */
         static long us = -1, only; if (us < 0) { const char *e = getenv("MNR_SPU_DELAY_US"); us = e ? atol(e) : 0; only = e && strchr(e, ',') ? (long)strtoul(strchr(e, ',') + 1, NULL, 16) : 0x5a10; }
-        if (us && (!only || entry == (uint32_t)only)) { LARGE_INTEGER a, b, fq; QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&a); do { SwitchToThread(); QueryPerformanceCounter(&b); } while ((b.QuadPart - a.QuadPart) * 1000000 / fq.QuadPart < us); }
+        if (us && (!only || entry == (uint32_t)only)) { int64_t fq = plat_ticks_freq(), a = plat_ticks(), b; do { plat_yield(); b = plat_ticks(); } while ((b - a) * 1000000 / fq < us); }
     }
     int r = spu_load_elf(s, elf);
     wr32(s, 0x1C8, (uint32_t)spu_num); wr32(s, 0x1CC, 31 - spu_num);   /* SpursKernelContext.spuNum, dmaTagId */
@@ -227,7 +227,7 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
           spu_func_trace = tr && (!only || (uint32_t)only == entry) && ntr++ < tr;
           static long from = -2; if (from == -2) { const char *e = getenv("MNR_SPUFUNC_DMA_FROM"); from = e ? atol(e) : -1; }   /* every call of the occlusion functions from flip <n> on */
           if (from >= 0 && rsx_flips >= from && (entry == 0x5a10 || entry == 0x7fc0 || entry == 0x74f8)) spu_func_trace = 1;
-          if (spu_func_trace) printf("[spucall] flip %ld thread %lu entry 0x%x regs %08x %08x %08x %08x %08x %08x\n", (long)rsx_flips, GetCurrentThreadId(), entry, regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]); }
+          if (spu_func_trace) printf("[spucall] flip %ld thread %lu entry 0x%x regs %08x %08x %08x %08x %08x %08x\n", (long)rsx_flips, plat_thread_id(), entry, regs[0], regs[1], regs[2], regs[3], regs[4], regs[5]); }
         { static int on = -1; if (on < 0) on = getenv("MNR_OCC_RING") != NULL;
           if (on && !spu_func_trace && entry == 0x5a10) { spu_func_trace = 2; memset(&cull_acc, 0, sizeof cull_acc); } }
         long d0 = spu_dma_count[0], d1 = spu_dma_count[1], d2 = spu_dma_count[2], d3 = spu_dma_count[3];
@@ -240,8 +240,8 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
         static struct { uint32_t elf, entry; volatile long n; } per[64];   /* first 8 calls of each function */
         long nth = 0;
         for (int i = 0; i < 64; i++) {
-            if (per[i].elf == elf && per[i].entry == entry) { nth = InterlockedIncrement(&per[i].n); break; }
-            if (!per[i].elf) { per[i].elf = elf; per[i].entry = entry; nth = InterlockedIncrement(&per[i].n); break; }
+            if (per[i].elf == elf && per[i].entry == entry) { nth = PLAT_ATOMIC_INC(&per[i].n); break; }
+            if (!per[i].elf) { per[i].elf = elf; per[i].entry = entry; nth = PLAT_ATOMIC_INC(&per[i].n); break; }
         }
         if (lg && nth <= 8)
             printf("[spufunc] 0x%x(%08x %08x %08x %08x %08x %08x) -> %d, %llu steps, pc 0x%x, dma get %ld put %ld list %ld atomic %ld\n", entry,
@@ -250,28 +250,28 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
         spu_func_trace = 0;
         if (r) {   /* halt / stop / step limit: where, with the registers the condition usually tests */
             static volatile long nfail;
-            if (InterlockedIncrement(&nfail) <= 8)
+            if (PLAT_ATOMIC_INC(&nfail) <= 8)
                 printf("[spufunc] 0x%x of ELF 0x%08x stopped at pc 0x%x (%d, stop code 0x%x): r2 %08x r3 %08x r4 %08x r5 %08x lr %08x sp %08x\n",
                        entry, elf, s->pc, r, s->stop_code, s->r[2].w[0], s->r[3].w[0], s->r[4].w[0], s->r[5].w[0], s->r[0].w[0], s->r[1].w[0]);
         }
     }
-    QueryPerformanceCounter(&t1);
-    spu_seconds += (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    t1 = plat_ticks();
+    spu_seconds += (double)(t1 - t0) / f;
     {   /* MNR_SPUFUNC_TIME=1 (debug): time per SPU function, every 10 s */
         static int on = -1; if (on < 0) on = getenv("MNR_SPUFUNC_TIME") != NULL;
-        static struct { uint32_t elf, entry; double s, mx; long n; } t[64]; static int nt; static double last; static SRWLOCK l = SRWLOCK_INIT;
+        static struct { uint32_t elf, entry; double s, mx; long n; } t[64]; static int nt; static double last; static plat_rwlock_t l = PLAT_RWLOCK_INIT;
         if (on) {
-            double dt = (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart, now = (double)t1.QuadPart / f.QuadPart;
-            AcquireSRWLockExclusive(&l);
+            double dt = (double)(t1 - t0) / f, now = (double)t1 / f;
+            plat_rwlock_lock(&l);
             int i = 0; while (i < nt && !(t[i].elf == elf && t[i].entry == entry)) i++;
             if (i == nt && nt < 64) { t[nt].elf = elf; t[nt].entry = entry; nt++; }
             if (i < 64) { t[i].s += dt; t[i].n++; if (dt > t[i].mx) t[i].mx = dt; }
             if (now - last > 10) { if (last) for (int k = 0; k < nt; k++) if (t[k].n) printf("[spufunctime] elf %08x entry 0x%x: %.2f s over %ld calls (max %.2f ms)\n", t[k].elf, t[k].entry, t[k].s, t[k].n, t[k].mx * 1000);
                 for (int k = 0; k < nt; k++) { t[k].s = t[k].mx = 0; t[k].n = 0; } last = now; }
-            ReleaseSRWLockExclusive(&l);
+            plat_rwlock_unlock(&l);
         }
     }
-    if (serial) ReleaseSRWLockExclusive(&serial_lock);
+    if (serial) plat_rwlock_unlock(&serial_lock);
     return r;
 }
 
@@ -300,7 +300,7 @@ int spu_run_task_inner(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg
     s->pc = entry;
     {   /* MNR_TASK_DMA=<elf hex>: print the DMA of that task's first 3 runs (debug) */
         static long want = -2; static volatile long runs; if (want == -2) { const char *e = getenv("MNR_TASK_DMA"); want = e ? (long)strtoul(e, NULL, 16) : -1; }
-        spu_func_trace = want >= 0 && elf == (uint32_t)want && InterlockedIncrement(&runs) <= 3;
+        spu_func_trace = want >= 0 && elf == (uint32_t)want && PLAT_ATOMIC_INC(&runs) <= 3;
         if (spu_func_trace) printf("[spudma] task 0x%08x args %08x %08x %08x %08x\n", elf, arg[0], arg[1], arg[2], arg[3]);
     }
     for (int i = 0; i < spu_nprogs; i++)
@@ -359,7 +359,7 @@ void spu_dma_trace(spu_t *s, uint32_t ea, uint32_t lsa, uint32_t size) {   /* PU
         printf("[jobdma] bin 0x%08x PUT 0x%08x <- LS 0x%05x, %u bytes, max |float| %g%s\n", cur_job_bin, ea, lsa, size, mx, nan ? " (NaN)" : "");
 }
 int spu_run_job(uint32_t job, uint32_t desc_size) {
-    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1;
     static __thread spu_t *s;
     if (!s) s = malloc(sizeof *s);
     memset(s->ls, 0, LS_SIZE);
@@ -423,7 +423,7 @@ int spu_run_job(uint32_t job, uint32_t desc_size) {
             for (int r = 0; r < 48; r++) fprintf(stderr, "  r%-2d %08x %08x %08x %08x%s", r, s->r[r].w[0], s->r[r].w[1], s->r[r].w[2], s->r[r].w[3], r % 2 ? "\n" : "");
         }
     }
-    QueryPerformanceCounter(&t1);
-    spu_job_seconds += (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    t1 = plat_ticks();
+    spu_job_seconds += (double)(t1 - t0) / f;
     return s->stopped == 1 ? 0 : s->stopped ? -10 - s->stopped : -9;
 }

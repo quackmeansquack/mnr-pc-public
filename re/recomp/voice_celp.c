@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+#include "plat.h"
 #include "spu_core.h"
 #include "voice.h"
 #include "host.h"
@@ -36,7 +36,7 @@ typedef struct {   /* one firmware SPU program and where its queue calls are */
 } fw_t;
 static fw_t fw_enc = {"libcelpenc.prx"};   /* 4.93: pop 0x10028 / 0x104b8, push 0xf810 / 0xfca0; 3.21: 0xff18 / 0x103a8, 0xf770 / 0xfc00 */
 static fw_t fw_dec = {"libcelpdec.prx"};   /* 4.93: 0x7660 / 0x7af0, 0x6e48 / 0x72d8; 3.21: 0x7638 / 0x7ac8, 0x6e90 / 0x7320 */
-static SRWLOCK fw_lock = SRWLOCK_INIT;
+static plat_rwlock_t fw_lock = PLAT_RWLOCK_INIT;
 
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static void load_ls(spu_t *s, const fw_t *f) {
@@ -93,19 +93,23 @@ static int find_queue_calls(const spu_t *s, uint32_t end, fw_t *f) {
     return f->pop && f->popend && f->push && f->pushend;
 }
 static const struct { const char *fmt; int home; } pup_sources[] = {
-    { "%s\\extracted\\PS3_UPDATE\\PS3UPDAT.PUP", 0 },
-    { "%s\\PS3UPDAT.PUP", 0 },
-    { "%s\\firmware\\PS3UPDAT.PUP", 0 },
-    { "%s\\Downloads\\PS3UPDAT.PUP", 1 },
+    { "%s" PLAT_SEP_STR "extracted" PLAT_SEP_STR "PS3_UPDATE" PLAT_SEP_STR "PS3UPDAT.PUP", 0 },
+    { "%s" PLAT_SEP_STR "PS3UPDAT.PUP", 0 },
+    { "%s" PLAT_SEP_STR "firmware" PLAT_SEP_STR "PS3UPDAT.PUP", 0 },
+    { "%s" PLAT_SEP_STR "Downloads" PLAT_SEP_STR "PS3UPDAT.PUP", 1 },
 };
 static FILE *open_firmware_from_pup(const char *path, const char *dir) {
+#ifdef _WIN32
     const char *home = getenv("USERPROFILE");
-    char pup[MAX_PATH];
+#else
+    const char *home = getenv("HOME");
+#endif
+    char pup[PLAT_PATH_MAX];
     for (size_t i = 0; i < sizeof pup_sources / sizeof pup_sources[0]; i++) {
         const char *base = pup_sources[i].home ? home : mnr_root_dir();
         if (!base) continue;
         snprintf(pup, sizeof pup, pup_sources[i].fmt, base);
-        if (GetFileAttributesA(pup) == INVALID_FILE_ATTRIBUTES) continue;
+        if (!plat_stat(pup, NULL)) continue;
         fw_extract_voice(pup, dir);
         FILE *fp = fopen(path, "rb");
         if (fp) return fp;
@@ -113,15 +117,15 @@ static FILE *open_firmware_from_pup(const char *path, const char *dir) {
     return NULL;
 }
 static int fw_load(fw_t *f) {
-    AcquireSRWLockExclusive(&fw_lock);
+    plat_rwlock_lock(&fw_lock);
     if (!f->tried) {
         f->tried = 1;
-        char path[MAX_PATH];
-        snprintf(path, sizeof path, "%s\\firmware\\%s", mnr_root_dir(), f->file);
+        char path[PLAT_PATH_MAX];
+        snprintf(path, sizeof path, "%s" PLAT_SEP_STR "firmware" PLAT_SEP_STR "%s", mnr_root_dir(), f->file);
         FILE *fp = fopen(path, "rb");
         if (!fp) {   /* first use: from a PS3 system update: the disc's, or one the player downloaded (playstation.com) */
-            char dir[MAX_PATH];
-            snprintf(dir, sizeof dir, "%s\\firmware", mnr_root_dir());
+            char dir[PLAT_PATH_MAX];
+            snprintf(dir, sizeof dir, "%s" PLAT_SEP_STR "firmware", mnr_root_dir());
             fp = open_firmware_from_pup(path, dir);
         }
         uint8_t *d = NULL; long n = 0;
@@ -139,7 +143,7 @@ static int fw_load(fw_t *f) {
         else printf("[voice] %s: %s\n", f->file, !d ? "not found: voice chat needs a PS3 system update file. Download PS3UPDAT.PUP from playstation.com and put it in the MNR folder (or Downloads)" : !f->elf ? "no SPU program in it" : "unknown firmware version");
     }
     int ok = f->ok;
-    ReleaseSRWLockExclusive(&fw_lock);
+    plat_rwlock_unlock(&fw_lock);
     return ok;
 }
 
