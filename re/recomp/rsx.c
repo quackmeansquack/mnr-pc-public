@@ -430,7 +430,7 @@ static void wait_vblank(void) {
         if (left <= 0) break;
         uint32_t ms = (uint32_t)(left * 1000 / freq);
         { if (rsx_gpu_lazy_req) rsx_gpu_lazy_service(); }
-        if (ms > 1) plat_sleep_ms(1); else plat_yield();   /* (1 ms steps: lazy write-back requests are served while waiting) */
+        if (ms > 1) plat_sleep_ms(1); else host_pace_step(left, freq);   /* (1 ms steps: lazy write-back requests are served while waiting) */
     }
     next += period;
 }

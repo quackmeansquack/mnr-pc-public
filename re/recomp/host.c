@@ -1129,6 +1129,15 @@ static void gcm_map(uint32_t ea, uint32_t io, uint32_t size) {
 }
 
 static uint32_t gcm_ea_to_io(uint32_t ea) { uint32_t io; return gcm_ea_to_io_fast(ea, &io) ? io : 0xFFFFFFFF; }
+/* The last millisecond before a pacing deadline (frame lock, flip cap, vblank): sleep most of it when this OS's short
+ * sleeps are precise (measured once: Linux hrtimers wake ~60 us late), yielding only the final 200 us; otherwise yield
+ * as before. Yielding through the whole millisecond cost the command processor ~10% of a core per 60 fps. */
+void host_pace_step(int64_t left, int64_t f) {
+    static int precise = -1;
+    if (precise < 0) { int64_t a = plat_ticks(); for (int i = 0; i < 5; i++) plat_sleep_us(50); precise = (plat_ticks() - a) * 1000000 / f < 5 * 150; }
+    int64_t us = left * 1000000 / f;
+    if (precise && us > 250) plat_sleep_us((uint32_t)(us - 200)); else plat_yield();
+}
 volatile int gcm_frame_ticked;   /* the game's frame lock (label 68) was paced here since the last flip */
 static volatile int64_t gcm_wrap_qpc; static volatile long gcm_wraps;   /* time the CPU waited in ring wraps */
 #define GCM_SEG 0x40000u
@@ -1229,7 +1238,7 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
                 t = plat_ticks(); if (t >= next) break;
                 RSX_LAZY_SERVICE();
                 rsx_cp_state = "semaphore acquire (30 Hz tick)";
-                if ((next - t) * 1000 / f > 1) plat_sleep_ms(1); else plat_yield();
+                if ((next - t) * 1000 / f > 1) plat_sleep_ms(1); else host_pace_step(next - t, f);
             }
             next += tick; gcm_frame_ticked = 1;   /* (rsx.c wait_vblank: this frame is paced already) */
             st_u32(GCM_LABELS + *sem_off, arg);
@@ -1411,7 +1420,7 @@ static int vblank_thread(void *p) {
     for (;;) {
         next += period;
         for (;;) { now = plat_ticks(); int64_t left = next - now; if (left <= 0) break;
-                   if (left * 1000 / f > 1) plat_sleep_ms(1); else plat_yield(); }
+                   if (left * 1000 / f > 1) plat_sleep_ms(1); else host_pace_step(left, f); }
         if (now - next > 4 * period) next = now;   /* fell far behind (debugger, load): don't burst */
         long done = gcm_flips_done;
         static int flip_cb = -1; if (flip_cb < 0) flip_cb = getenv("MNR_FLIP_HANDLER") != NULL;   /* normally done at the flip in host code (gcm_flip_presented) */
@@ -2111,6 +2120,7 @@ static void ksys_eflag_set(ctx_t *c) {
     kflag_t *f = kobj_get(ARG32(0));
     if (!f) { RET(CELL_ESRCH); return; }
     plat_mutex_lock(&f->cs); f->bits |= ARG(1); plat_cond_broadcast(&f->cv); plat_mutex_unlock(&f->cs);
+    tl_mark("event flag set", ARG32(0));   /* (MNR_TIMELINE: who releases the waits) */
     RET(0);
 }
 static void ksys_eflag_clear(ctx_t *c) {   /* (id, bitptn): bits &= bitptn */
