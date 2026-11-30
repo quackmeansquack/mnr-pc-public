@@ -11,6 +11,7 @@ int mnr_key_down(int vk);   /* vk: a Win32 virtual-key code (the input backends 
 void mnr_request_dump(void);
 int osk_overlay(uint16_t *title, size_t tcap, uint16_t *text, size_t xcap);   /* UTF-16 text (Windows WCHAR layout) */
 int osk_key(unsigned msg, unsigned wp);
+int osk_active(void);   /* 1 while the text entry accepts keys (the window backend then wants text input events) */
 int np_notices(uint16_t out[][96], int max);
 int gcm_io_regions(uint32_t *ea, uint32_t *size, int max);
 void career_unlock_tracks(uint32_t mgr);
