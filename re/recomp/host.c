@@ -719,8 +719,8 @@ static int profiler_thread(void *p) {
 /* Linux: each registered thread gets a CPU-time timer (1 kHz of its own CPU time, SIGPROF to that thread); the
  * handler records the interrupted pc and its call stack into a ring. Every <seconds> the profiler appends the new
  * samples to mnr_profile.bin (records: u32 thread index, u32 depth, depth x u64 pc) and writes the thread names to
- * mnr_profile_threads.txt and the process maps to mnr_profile_maps.txt; tools/... or llvm-symbolizer turn them into
- * per-thread flat and inclusive profiles (the exe is not position independent: pcs are its own addresses). */
+ * mnr_profile_threads.txt and the process maps to mnr_profile_maps.txt; prof_report.py turns them into per-thread flat
+ * and inclusive profiles (the exe is not position independent: pcs are its own addresses). */
 #include <execinfo.h>
 #include <time.h>
 #include <sys/syscall.h>
