@@ -10,16 +10,20 @@
  * Differences from the D3D backend: every image stays in VK_IMAGE_LAYOUT_GENERAL (one global barrier between passes
  * that wrote and whatever follows); render passes (dynamic rendering) last until the targets change or a transfer is
  * needed; texture uploads and write-backs happen before the draw's render pass begins. The lazy write-back's fault
- * handler is a signal handler (it hands the work to the RSX thread, below); surfaces written back eagerly at a sync are
- * batched into one GPU round trip; depth surfaces are read back by a compute shader (rb_record). MNR_RESOLUTION /
+ * handler is a signal handler (it hands the work to the RSX thread, below), so the RSX thread writes protected surfaces
+ * back before it touches their pages itself (lazy_touch) instead of faulting; surfaces written back eagerly at a sync
+ * are batched into one GPU round trip; depth surfaces are read back by a compute shader (rb_record); pipelines the
+ * pipeline cache doesn't have are created on worker threads (pipe_get); the colour-grading LUT is copied into its 3D
+ * texture on the GPU by image copies plus a swizzled view rather than a compute shader (tex3d_gpu). MNR_RESOLUTION /
  * MNR_RES_SCALE as in D3D: the main scene's 1280x720 / 2560x720 targets get larger images (pw x ph), viewports, scissors
  * and clears are scaled, fragment programs reading WPOS get wps, loads are stretched (surf_update) and write-backs
  * resampled to the game's size (rsxc_surf_write). Presentation, FXAA and the text-entry and HUD overlays:
- * rsx_vk_present.c. Not yet: the LUT compute copy (the CPU path is used). */
+ * rsx_vk_present.c. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <execinfo.h>
 #include "plat.h"
 #include "runtime.h"
 #include "host.h"
@@ -240,8 +244,10 @@ static void surf_update(surf_t *s, uint32_t y0, uint32_t y1, const void *buf, ui
     free(o); free(xs);
 }
 static void surf_unprotect(surf_t *s);
+static int lazy_touch(uint32_t addr, uint32_t size);
 static void surf_load_rows(surf_t *s, uint32_t y0, uint32_t y1) {
     surf_unprotect(s);
+    lazy_touch(s->addr, surf_bytes(s));   /* (protected surfaces sharing its pages) */
     s->guest_gen = rsx_range_gen_now(s->addr, surf_bytes(s));   /* (before the read: a later write is seen as newer) */
     uint32_t n = s->w * (y1 - y0);
     rsx_gpu_ld_count[surf_load_why]++; rsx_gpu_ld_pixels += n;
@@ -364,14 +370,21 @@ static void dpack_init(void) {
  * are made no-access instead, and the first access writes the surface back. The fault handler is a signal handler on
  * Linux, so it does no work itself: another thread posts the page in rsx_gpu_lazy_req and sleeps on a futex until the
  * RSX thread (rsx_gpu_lazy_service, between commands and while it waits) has written the surface back and unprotected
- * the page (3 s at most, then the page is simply unprotected). The RSX thread itself only unprotects the page in the
- * handler (its read sees memory as it was) and writes the surface back at its next draw, clear, blit or sync. */
+ * the page (3 s at most, then the page is simply unprotected). The RSX thread can't wait for itself: before its own
+ * reads and writes of guest memory it writes back the protected surfaces on those pages (lazy_touch), so it doesn't
+ * fault. Should it still fault (an access not covered), the handler only unprotects the page (the access sees memory
+ * as it was) and the surface is written back at its next draw, clear, blit or sync (lazy_fixup; logged, and with
+ * MNR_LAZY_LOG=1 with the call stack). */
 static void surf_writeback(surf_t *s);
 static uint8_t *prot_page;                        /* per guest page: 1 covered by a protected surface, 3 the RSX thread unprotected it */
 static __thread int on_rsx_thread;
 static volatile uint32_t lz_lock, lz_seq;         /* futex words: one request at a time; + 1 per request served */
 static volatile uint32_t rsx_faults; static uint32_t rsx_faults_seen;
 static volatile uint32_t lazy_addr, lazy_size;
+/* MNR_LAZY_LOG=1 (debug, as rsx_d3d.c's): the RSX thread's own faults with their call stacks, printed at the fixup */
+#define RF_LOG 16
+static struct { uint32_t addr; int write, nbt; void *pc, *bt[10]; } rf_log[RF_LOG];
+static volatile uint32_t rf_n; static int rf_log_on;
 static int lazy_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_D3D_LAZY"); on = !(e && *e == '0'); } return on; }
 static void surf_pages(const surf_t *s, uint32_t *p0, uint32_t *p1) { *p0 = s->addr >> 12; *p1 = (uint32_t)(((uint64_t)s->addr + surf_bytes(s) + 4095) >> 12); }
 static void surf_protect(surf_t *s) {
@@ -428,12 +441,41 @@ static void lazy_service_page(uint32_t page) {
     for (int i = 0, k = wb_sort(v, n); i < k; i++) { v[i]->lazy_hits++; wb_why = 2; surf_writeback(v[i]); }
     if (prot_page[page]) { unprotect_pages(page, page + 1); prot_page[page] = 0; }
 }
+/* Before the RSX thread itself reads or writes guest memory (texture and surface loads, vertex data, the display buffer,
+ * the CPU side of blits and transfers): protected surfaces on those pages are written back first, so its access never
+ * faults. rsx_d3d.c writes them back in the fault handler itself; here the handler is a signal handler on the faulting
+ * thread, which can't record commands or wait for the GPU (it may have interrupted the very code doing that), so it
+ * would only unprotect and the access would read the bytes as they were (lazy_fixup writes the surface back after).
+ * How many surfaces it wrote back. MNR_VK_NO_PRETOUCH=1 (debug) leaves it to the fault handler. */
+static int lazy_touch(uint32_t addr, uint32_t size) {
+    if (!prot_page || !size || ENVFLAG("MNR_VK_NO_PRETOUCH")) return 0;
+    uint32_t p0 = addr >> 12, p1 = (uint32_t)(((uint64_t)addr + size + 4095) >> 12), p;
+    for (p = p0; p < p1 && !prot_page[p]; p++) {}
+    if (p == p1) return 0;
+    surf_t *v[NSURF]; int n = 0;
+    for (int i = 0; i < NSURF; i++) {
+        surf_t *o = &surfs[i]; uint32_t q0, q1;
+        if (!o->im.img || !o->prot) continue;
+        surf_pages(o, &q0, &q1);
+        if (q0 < p1 && p0 < q1) v[n++] = o;
+    }
+    for (int i = 0, k = wb_sort(v, n); i < k; i++) { v[i]->lazy_hits++; wb_why = 2; surf_writeback(v[i]); }
+    return n;
+}
 /* pages the RSX thread unprotected in the fault handler: their surfaces are written back now (before anything compares
  * write generations, which the unprotect bumped) */
 static void lazy_fixup(void) {
     if (rsx_faults == rsx_faults_seen) return;
     rsx_faults_seen = rsx_faults;
     static int nl; if (nl++ < 5) printf("[vk] the RSX thread read a protected surface page\n");
+    for (uint32_t i = 0; i < rf_n; i++) {   /* MNR_LAZY_LOG: where (addr2line -e mnr <pcs>) and whether it read the surface's own bytes */
+        const char *in = "page only";
+        for (int k = 0; k < NSURF; k++) { surf_t *o = &surfs[k]; if (o->im.img && o->prot && rf_log[i].addr - o->addr < surf_bytes(o)) { in = o->gpu_dirty && rf_log[i].addr - o->addr < surf_dirty_bytes(o) ? "STALE surface bytes" : "surface bytes not drawn"; break; } }
+        printf("[lazy] flip %ld RSX thread %s 0x%08x (%s) at", rsx_flips, rf_log[i].write ? "wrote" : "read", rf_log[i].addr, in);
+        for (int k = 0; k < rf_log[i].nbt; k++) printf(" 0x%llx", (unsigned long long)plat_pc_to_exe_addr(rf_log[i].bt[k]));
+        printf("\n");
+    }
+    rf_n = 0;
     for (int i = 0; i < NSURF; i++) {
         surf_t *o = &surfs[i]; uint32_t q0, q1;
         if (!o->im.img || !o->prot) continue;
@@ -455,6 +497,8 @@ static int lazy_fault(plat_fault_t *f) {   /* signal handler: futex waits, atomi
         return PLAT_FAULT_HANDLED;
     }
     if (on_rsx_thread) {   /* our own code reading guest memory: let it read; the surface is written back after */
+        if (rf_log_on) { uint32_t i = rf_n; if (i < RF_LOG) { rf_log[i].addr = (uint32_t)(a - guest_mem); rf_log[i].write = f->is_write; rf_log[i].pc = f->pc;
+            rf_log[i].nbt = backtrace(rf_log[i].bt, 10); rf_n = i + 1; } }
         plat_mem_protect(gp(page << 12), 4096, PLAT_PROT_RW);
         prot_page[page] = 3; PLAT_ATOMIC_INC(&rsx_faults);
         return PLAT_FAULT_HANDLED;
@@ -513,6 +557,7 @@ static void surf_writeback(surf_t *s) {
     int why = wb_why; wb_why = 0;
     surf_unprotect(s);   /* we are about to write its pages (and the CPU will read them) */
     if (!s->gpu_dirty) return;
+    lazy_touch(s->addr, surf_bytes(s));   /* (protected surfaces sharing its pages: before its read-back below) */
     rsx_gpu_wb_count++; rsx_gpu_wb_pixels += (uint64_t)s->w * s->h;
     rsx_gpu_wb_why[why]++; rsx_gpu_wb_why_px[why] += (uint64_t)s->w * s->h;
     if (why == 6) { rsx_gpu_last_flush[0] = s->addr; rsx_gpu_last_flush[1] = s->w; rsx_gpu_last_flush[2] = s->h; rsx_gpu_last_flush[3] = s->rsx_fmt; rsx_gpu_last_flush[4] = rsx_gpu_flush_from; }
@@ -552,6 +597,7 @@ static void surf_writeback(surf_t *s) {
                 o->gpu_dirty = 1; o->dirty_h = rows < o->h ? rows : o->h;
             }
             surf_unprotect(o);
+            lazy_touch(o->addr, surf_bytes(o));
             surf_writeback_body(o);
         }
     }
@@ -674,6 +720,7 @@ void rsx_gpu_flush_range(uint32_t addr, uint32_t size) {
     }
     lazy_fixup();
     flush_range_count(addr, size);
+    lazy_touch(addr, size);   /* (the caller reads or writes the range next: rsx.c's transfers) */
 }
 void rsx_gpu_lazy_service(void) {   /* (RSX thread, between commands and while it waits) */
     long r = rsx_gpu_lazy_req;
@@ -763,13 +810,41 @@ static void upload_levels(const vkimg_t *im, int u, uint32_t levels, uint32_t la
 }
 /* 3D textures (the colour-grading LUT): written back from any GPU surface over that memory, decoded on the CPU; or,
  * for the table the game draws every frame into a 32x1024 target, copied slice by slice on the GPU (rsx_d3d.c does it
- * with a compute shader): texel (x, y, z) = target (x, z * h + y), seen through a view that puts the channels where
- * the CPU decode would (A, R, G, B in R, G, B, A; X8 targets: 1 for A). MNR_D3D_LUT_CPU=1 turns it off. */
+ * with a compute shader; here one vkCmdCopyImage of 32 regions does, no shader needed): texel (x, y, z) = target
+ * (x, z * h + y), seen through a view that puts the channels where the CPU decode would (A, R, G, B in R, G, B, A; X8
+ * targets: 1 for A). Bit-identical to the CPU path (MNR_VK_LUT_CHECK=1 compares them). Targets drawn at a higher
+ * resolution (MNR_RESOLUTION) take the CPU path. MNR_D3D_LUT_CPU=1 turns it off. */
 static struct { uint32_t addr, w, h, d; uint64_t gen; vkimg_t im; int gpu; uint32_t ver, opaque; } t3[16];
-static const vkimg_t *tex3d_gpu(const rsx_texinfo_t *ti) {
+static long lut_gpu_copies, lut_checks, lut_bad;   /* MNR_VK_STATS / MNR_VK_LUT_CHECK */
+/* MNR_VK_LUT_CHECK=1 (debug): every 60th GPU copy is read back and compared with what the CPU path makes of the same
+ * table (the target written back to guest memory, then rsx_tex_decode_3d), texel for texel as sampled through the view */
+static void lut_check(int u, const rsx_texinfo_t *ti, const vkimg_t *im, uint32_t opaque) {
+    size_t n = (size_t)ti->w * ti->h * ti->depth * 4;
+    VkBuffer b; uint8_t *rb = vk_readback_buf(0, n, &b);
+    if (!rb) return;
+    VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {ti->w, ti->h, ti->depth}};
+    vk_xfer(); vkCmdCopyImageToBuffer(vk_cb, im->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r); rb_host_barrier(); vk_wrote();
+    vk_submit(1); vk_readback_invalidate(0);
+    uint8_t *gpu = malloc(n), *cpu = malloc(n);
+    if (!gpu || !cpu) { free(gpu); free(cpu); return; }
+    for (size_t i = 0; i < n; i += 4) {   /* the view's swizzle: (A or 1, R, G, B) */
+        gpu[i] = opaque ? 255 : rb[i + 3]; gpu[i + 1] = rb[i]; gpu[i + 2] = rb[i + 1]; gpu[i + 3] = rb[i + 2];
+    }
+    flush_range_count(ti->addr, ti->bytes);
+    rsx_tex_decode_3d(u, ti->depth, cpu);
+    size_t bad = 0, first = n;
+    for (size_t i = 0; i < n; i++) if (gpu[i] != cpu[i]) { if (first == n) first = i; bad++; }
+    lut_checks++; if (bad) lut_bad++;
+    printf("[vk] LUT check 0x%08x %ux%ux%u%s: %s", ti->addr, ti->w, ti->h, ti->depth, opaque ? " (opaque)" : "", bad ? "DIFFERS" : "bit-identical to the CPU path");
+    if (bad) printf(" (%zu of %zu bytes, first at texel %zu: gpu %02x%02x%02x%02x cpu %02x%02x%02x%02x)", bad, n, first / 4,
+                    gpu[first & ~3], gpu[(first & ~3) + 1], gpu[(first & ~3) + 2], gpu[(first & ~3) + 3], cpu[first & ~3], cpu[(first & ~3) + 1], cpu[(first & ~3) + 2], cpu[(first & ~3) + 3]);
+    printf("\n");
+    free(gpu); free(cpu);
+}
+static const vkimg_t *tex3d_gpu(int u, const rsx_texinfo_t *ti) {
     surf_t *o = ENVFLAG("MNR_D3D_LUT_CPU") ? NULL : surf_find(ti->addr, 0);
     if (!o || !o->gpu_dirty || o->swizzled || o->pw != o->w || o->aa_x != 1 || o->aa_y != 1 || !o->rgba8 || !(o->rsx_fmt == 8 || o->rsx_fmt == 4 || o->rsx_fmt == 5) ||
-        !(ti->fmt == 0x85 || ti->fmt == 0x9E) || o->w != ti->w || o->h < ti->h * ti->depth || o->pitch != ti->w * 4 || ti->depth < 2) return NULL;
+        !(ti->fmt == 0x85 || ti->fmt == 0x9E) || o->w != ti->w || o->h < ti->h * ti->depth || o->pitch != ti->w * 4 || ti->depth < 2 || ti->depth > 64) return NULL;
     uint32_t opaque = o->rsx_fmt == 4 || o->rsx_fmt == 5;
     int slot = -1;
     for (int i = 0; i < 16; i++) if (t3[i].im.img && t3[i].gpu && t3[i].addr == ti->addr && t3[i].w == ti->w && t3[i].h == ti->h && t3[i].d == ti->depth && t3[i].opaque == opaque) { slot = i; break; }
@@ -784,17 +859,19 @@ static const vkimg_t *tex3d_gpu(const rsx_texinfo_t *ti) {
         vkCreateImageView(vk.dev, &vi, NULL, &t3[slot].im.view); t3[slot].im.att = t3[slot].im.view;
         t3[slot].addr = ti->addr; t3[slot].w = ti->w; t3[slot].h = ti->h; t3[slot].d = ti->depth; t3[slot].gpu = 1; t3[slot].opaque = opaque;
     }
-    VkImageCopy r[64]; uint32_t n = ti->depth < 64 ? ti->depth : 64;
+    VkImageCopy r[64]; uint32_t n = ti->depth;
     for (uint32_t z = 0; z < n; z++)
         r[z] = (VkImageCopy){{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)(z * ti->h), 0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, (int32_t)z}, {ti->w, ti->h, 1}};
     vk_xfer();
     vkCmdCopyImage(vk_cb, o->im.img, VK_IMAGE_LAYOUT_GENERAL, t3[slot].im.img, VK_IMAGE_LAYOUT_GENERAL, n, r);
     vk_wrote();
     t3[slot].ver = o->ver;
+    if (ENVFLAG("MNR_VK_LUT_CHECK") && lut_gpu_copies % 60 == 0) lut_check(u, ti, &t3[slot].im, opaque);
+    lut_gpu_copies++;
     return &t3[slot].im;
 }
 static const vkimg_t *tex3d_img(int u, const rsx_texinfo_t *ti) {
-    const vkimg_t *gim = tex3d_gpu(ti);
+    const vkimg_t *gim = tex3d_gpu(u, ti);
     if (gim) return gim;
     uint64_t g = flush_range_count(ti->addr, ti->bytes) ? rsx_range_gen_now(ti->addr, ti->bytes) : rsx_range_gen(ti->addr, ti->bytes);
     int slot = -1;
@@ -809,6 +886,7 @@ static const vkimg_t *tex3d_img(int u, const rsx_texinfo_t *ti) {
     }
     size_t n = (size_t)ti->w * ti->h * (ti->depth ? ti->depth : 1) * 4;
     stage_t st; if (n > 0xFFFFFFFFu || !stage((uint32_t)n, &st)) return NULL;
+    if (lazy_touch(ti->addr, ti->bytes)) g = rsx_range_gen_now(ti->addr, ti->bytes);
     uint8_t *buf = malloc(n);
     rsx_tex_decode_3d(u, ti->depth, buf);
     memcpy(st.p, buf, n); free(buf);
@@ -834,6 +912,7 @@ static const vkimg_t *cube_img(int u, const rsx_texinfo_t *ti) {
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return NULL;
         tcube[slot].addr = ti->addr; tcube[slot].w = ti->w; tcube[slot].fmt = ti->fmt; tcube[slot].levels = levels;
     }
+    if (lazy_touch(ti->addr, face * 6)) g = rsx_range_gen_now(ti->addr, face * 6);
     upload_levels(&tcube[slot].im, u, levels, 6, face, ti->is_float ? 16 : 4);
     tcube[slot].gen = g; rsx_gpu_uploads++;
     return &tcube[slot].im;
@@ -924,6 +1003,7 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
         if (!ti->w || !ti->h || !vki_create(&hit->im, ti->is_float ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM, ti->w, ti->h, 1, lv, 1,
                                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) { memset(hit, 0, sizeof *hit); return NULL; }
     }
+    if (lazy_touch(ti->addr, ti->bytes)) g = rsx_range_gen_now(ti->addr, ti->bytes);
     double t0 = plat_seconds(); rsx_gpu_uploads++;
     upload_levels(&hit->im, u, hit->im.levels, 1, 0, ti->is_float ? 16 : 4);
     hit->gen = g; hit->last_use = ++use_clock; hit->hash = sample; hit->sample_flip = rsx_flips;
@@ -939,10 +1019,11 @@ typedef struct {
     uint32_t nslot; VkFormat cfmt[4], dfmt, sfmt;
 } pkey_t;
 #define NPIPE 8192
-static struct { pkey_t k; VkPipeline p; int used; } pipes[NPIPE];
+/* (p: written by a pipeline worker while pending; the table itself only by the RSX thread) */
+static struct { pkey_t k; VkPipeline p; int used; volatile uint32_t pending; } pipes[NPIPE];
 static int npipes;
 static VkShaderModule int_vs, int_fs_tex, int_fs_col;   /* internal blits */
-static VkPipeline pipe_create(const pkey_t *k) {
+static VkResult pipe_create(const pkey_t *k, VkPipelineCreateFlags flags, VkPipelineCache cache, VkPipeline *out) {   /* (any thread) */
     VkPipelineShaderStageCreateInfo st[2] = {{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_VERTEX_BIT, (VkShaderModule)k->vs, "main"},
                                              {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, NULL, 0, VK_SHADER_STAGE_FRAGMENT_BIT, (VkShaderModule)k->fs, "main"}};
     VkPipelineVertexInputStateCreateInfo vin = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -969,26 +1050,132 @@ static VkPipeline pipe_create(const pkey_t *k) {
         VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP};
     VkPipelineDynamicStateCreateInfo dyn = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, NULL, 0, k->kind == PK_RSX ? 14 : 2, dyn_rsx};
     VkPipelineRenderingCreateInfo ri = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, NULL, 0, k->nslot, k->cfmt, k->dfmt, k->sfmt};
-    VkGraphicsPipelineCreateInfo gp = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vin, &ia, NULL, &vps, &rs, &ms, &ds, &cbs, &dyn,
+    VkGraphicsPipelineCreateInfo gp = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, flags, 2, st, &vin, &ia, NULL, &vps, &rs, &ms, &ds, &cbs, &dyn,
                                        k->kind == PK_RSX ? vk.pl : vk.pl1};
-    VkPipeline p = VK_NULL_HANDLE;
-    double t0 = plat_seconds();
-    if (vkCreateGraphicsPipelines(vk.dev, vk.pcache, 1, &gp, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
-    rsx_gpu_compile_s += plat_seconds() - t0;
-    return p;
+    *out = VK_NULL_HANDLE;
+    VkResult r = vkCreateGraphicsPipelines(vk.dev, cache, 1, &gp, NULL, out);
+    if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
+    return r;
+}
+/* Background pipeline creation (as the shader cache's background compiles, rsx_gpu_common.c). Creating a pipeline the
+ * pipeline cache doesn't have costs the driver a compile (milliseconds to tens of ms each; a first visit to a scene
+ * makes hundreds), which made first-time scenes hitch. A new RSX pipeline is first tried from the cache alone
+ * (VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, Vulkan 1.3's pipelineCreationCacheControl: cheap); if the
+ * driver would have to compile, a worker thread creates it, and meanwhile the policy for shaders still compiling
+ * applies: draws into the main scene are skipped, draws into other targets wait for it (rsxc_sh_wait_pending).
+ * Each worker creates into a pipeline cache of its own, merged into the main one (saved as shadercache/vk_pipelines.bin)
+ * every few seconds when that worker is idle: the driver (NVIDIA's at least) holds a cache's lock for the whole compile,
+ * so with one shared cache the RSX thread's cache-only tries and the cache saves waited for the workers' compiles (a
+ * cold first race load ran at 7 fps instead of 14 with the synchronous creation).
+ * MNR_D3D_SYNC_SHADERS=1 (as for shaders) or MNR_VK_SYNC_PIPELINES=1 creates them in the draw. */
+#define PJ_MAX 3
+typedef struct pjob { struct pjob *next; int slot; } pjob_t;
+static pjob_t *pj_head, *pj_tail; static plat_rwlock_t pj_lock = PLAT_RWLOCK_INIT; static plat_cond_t pj_cv = PLAT_COND_INIT;
+static int pj_async = -1;
+static volatile long pj_made, pj_us, pj_skipped, pj_waited;   /* MNR_VK_STATS */
+static double pj_rsx_s, pj_rsx_max, pj_try_s, pj_try_max, pj_wait_s;   /* MNR_VK_STATS: the RSX thread creating pipelines (and the longest), trying the cache, waiting for workers */
+static struct { VkPipelineCache cache; plat_mutex_t lock; volatile long made; long merged; } pjw[PJ_MAX];
+static int pj_nw;
+static int pipe_worker(void *arg) {
+    int w = (int)(intptr_t)arg;
+    for (;;) {
+        plat_rwlock_lock(&pj_lock);
+        while (!pj_head) plat_cond_wait_rw(&pj_cv, &pj_lock, PLAT_INFINITE);
+        pjob_t *j = pj_head; pj_head = j->next; if (!pj_head) pj_tail = NULL;
+        plat_rwlock_unlock(&pj_lock);
+        double t0 = plat_seconds();
+        VkPipeline p;
+        plat_mutex_lock(&pjw[w].lock);
+        pipe_create(&pipes[j->slot].k, 0, pjw[w].cache, &p);
+        pjw[w].made++;
+        plat_mutex_unlock(&pjw[w].lock);
+        PLAT_ATOMIC_ADD(&pj_us, (long)((plat_seconds() - t0) * 1e6)); PLAT_ATOMIC_INC(&pj_made);
+        pipes[j->slot].p = p;
+        PLAT_FENCE();
+        PLAT_ATOMIC_STORE(&pipes[j->slot].pending, 0);
+        free(j);
+    }
+    return 0;
+}
+static int pipe_async(void) {
+    if (pj_async < 0) {
+        pj_async = !getenv("MNR_D3D_SYNC_SHADERS") && !getenv("MNR_VK_SYNC_PIPELINES") && vk.cache_ctl;
+        if (pj_async) {
+            int n = plat_cpu_count() >= 8 ? 3 : 2;   /* (as the shader workers) */
+            for (int i = 0; i < n; i++) {
+                VkPipelineCacheCreateInfo ci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+                if (vkCreatePipelineCache(vk.dev, &ci, NULL, &pjw[pj_nw].cache) != VK_SUCCESS) break;
+                plat_mutex_init(&pjw[pj_nw].lock);
+                plat_thread_t *h;
+                if (!plat_thread_create(&h, pipe_worker, (void *)(intptr_t)pj_nw, 0, 0)) { vkDestroyPipelineCache(vk.dev, pjw[pj_nw].cache, NULL); break; }
+                plat_thread_set_priority(h, PLAT_PRIO_BELOW_NORMAL); plat_thread_release(h); pj_nw++;
+            }
+            if (!pj_nw) pj_async = 0;
+        }
+    }
+    return pj_async;
+}
+#define PIPE_PENDING ((VkPipeline)(uintptr_t)1)   /* pipe_get: still being created; the draw is skipped */
+static VkPipeline pipe_ready(int i) {
+    if (!pipes[i].pending) return pipes[i].p;
+    if (!rsxc_sh_wait_pending) { PLAT_ATOMIC_INC(&pj_skipped); return PIPE_PENDING; }
+    PLAT_ATOMIC_INC(&pj_waited);
+    pjob_t *mine = NULL;   /* still queued (behind others): taken out and created here */
+    plat_rwlock_lock(&pj_lock);
+    for (pjob_t **pp = &pj_head, *prev = NULL; *pp; prev = *pp, pp = &(*pp)->next)
+        if ((*pp)->slot == i) { mine = *pp; *pp = mine->next; if (pj_tail == mine) pj_tail = prev; break; }
+    plat_rwlock_unlock(&pj_lock);
+    if (mine) {
+        double t0 = plat_seconds();
+        pipe_create(&pipes[i].k, 0, vk.pcache, &pipes[i].p);
+        double dt = plat_seconds() - t0; rsx_gpu_compile_s += dt; pj_rsx_s += dt; if (dt > pj_rsx_max) pj_rsx_max = dt;
+        pipes[i].pending = 0; free(mine);
+    }
+    { double t0 = plat_seconds(); while (PLAT_ATOMIC_LOAD(&pipes[i].pending)) plat_sleep_ms(0); pj_wait_s += plat_seconds() - t0; }
+    return pipes[i].p;
 }
 static VkPipeline pipe_get(const pkey_t *k) {
     uint64_t h = rsxc_hash64(k, sizeof *k, 29);
     for (unsigned i = (unsigned)(h % NPIPE), n = 0; n < NPIPE; n++, i = (i + 1) % NPIPE) {
-        if (pipes[i].used && !memcmp(&pipes[i].k, k, sizeof *k)) return pipes[i].p;
+        if (pipes[i].used && !memcmp(&pipes[i].k, k, sizeof *k)) return pipe_ready((int)i);
         if (!pipes[i].used) {
             if (npipes > NPIPE - 64) return VK_NULL_HANDLE;
-            pipes[i].k = *k; pipes[i].p = pipe_create(k); pipes[i].used = 1; npipes++;
+            pipes[i].k = *k; pipes[i].used = 1; npipes++;
             static int said; if (npipes % 500 == 0 && said < 20) { said++; printf("[vk] %d pipelines\n", npipes); }
+            double t0 = plat_seconds();
+            if (k->kind == PK_RSX && pipe_async()) {
+                VkPipeline p;
+                VkResult r = pipe_create(k, VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT, vk.pcache, &p);   /* in the cache: here */
+                double dt = plat_seconds() - t0; rsx_gpu_compile_s += dt; pj_try_s += dt; if (dt > pj_try_max) pj_try_max = dt;
+                if (r != VK_PIPELINE_COMPILE_REQUIRED) { pipes[i].p = p; return p; }   /* (or it failed, as a synchronous create would) */
+                pjob_t *j = malloc(sizeof *j);
+                if (j) {
+                    j->slot = (int)i; j->next = NULL;
+                    pipes[i].pending = 1;
+                    plat_rwlock_lock(&pj_lock);
+                    if (pj_tail) pj_tail->next = j; else pj_head = j;
+                    pj_tail = j;
+                    plat_rwlock_unlock(&pj_lock);
+                    plat_cond_signal(&pj_cv);
+                    return pipe_ready((int)i);
+                }
+            }
+            pipe_create(k, 0, vk.pcache, &pipes[i].p);
+            double dt = plat_seconds() - t0; rsx_gpu_compile_s += dt; pj_rsx_s += dt; if (dt > pj_rsx_max) pj_rsx_max = dt;
             return pipes[i].p;
         }
     }
     return VK_NULL_HANDLE;
+}
+static void pipe_merge(void) {   /* (RSX thread, at presents) the workers' new pipelines into the main cache */
+    static double last; double now = plat_seconds();
+    if (now - last < 5) return;
+    last = now;
+    for (int w = 0; w < pj_nw; w++) {
+        if (pjw[w].made == pjw[w].merged || !plat_mutex_trylock(&pjw[w].lock)) continue;   /* (busy compiling: next time) */
+        if (vkMergePipelineCaches(vk.dev, vk.pcache, 1, &pjw[w].cache) == VK_SUCCESS) pjw[w].merged = pjw[w].made;
+        plat_mutex_unlock(&pjw[w].lock);
+    }
 }
 static VkBlendFactor blend_factor(uint32_t f, int alpha) {   /* (rsx_d3d.c's mapping) */
     switch (f) {
@@ -1254,6 +1441,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
                 surf_t *o = dl[i];
                 if (o->gpu_dirty && o->addr < span[a].addr + span[a].size && span[a].addr < o->addr + surf_dirty_bytes(o)) { wb_why = 8; surf_writeback(o); wrote_back = 1; }
             }
+        for (int k = 0; k < ngrp; k++) if (grp[k].size && lazy_touch(grp[k].addr, grp[k].size)) wrote_back = 1;   /* (copied below) */
     }
     { rsx_gpu_vbytes += vl.total; for (int k = 0; k < ngrp; k++) if (grp[k].size >= 16384) rsx_gpu_vbig += grp[k].size; }
     /* vertex cache (rsx_d3d.c): a run already in the ring, unchanged since and not yet overwritten, is used from there */
@@ -1332,6 +1520,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     for (int i = 0; i < rt.nslot; i++) k.cfmt[i] = rt.slot[i] ? rt.slot[i]->im.fmt : VK_FORMAT_UNDEFINED;
     if (rt.depth) { k.dfmt = rt.depth->im.fmt; k.sfmt = depth_has_stencil(rt.depth) ? rt.depth->im.fmt : VK_FORMAT_UNDEFINED; }
     VkPipeline pipe = pipe_get(&k);
+    if (pipe == PIPE_PENDING) { PLAT_ATOMIC_INC(&rsx_gpu_sh_skipped); return 1; }   /* (counted with the shaders' skips, [perf]) */
     if (!pipe) { droplog("pipeline", prim, nelems, 0); return 1; }
 
     rt_begin(&rt);
@@ -1436,10 +1625,8 @@ void rsx_gpu_reload_range(uint32_t addr, uint32_t size) {
 }
 
 /* ------------------------------------------------------------------ 2D engine (NV3089 scaled image) */
-int rsx_gpu_blit(uint32_t src, uint32_t spitch, uint32_t sfmt, uint32_t sw, uint32_t sh, float u0, float v0, float dsdx, float dtdy,
-                 uint32_t dst, uint32_t dpitch, uint32_t dfmt, int ox, int oy, int ow, int oh, int cx, int cy, int cw, int ch, uint32_t interp) {
-    if (!gpu_ok()) return 0;
-    lazy_fixup();
+static int blit_gpu(uint32_t src, uint32_t spitch, uint32_t sfmt, uint32_t sw, uint32_t sh, float u0, float v0, float dsdx, float dtdy,
+                    uint32_t dst, uint32_t dpitch, uint32_t dfmt, int ox, int oy, int ow, int oh, int cx, int cy, int cw, int ch, uint32_t interp) {
     surf_t *s = surf_find(src, 0);
     if (!s || s->depth || sfmt == 7 || dfmt == 4) return 0;   /* only 32-bit colour surfaces on the GPU path */
     if (ENVFLAG("MNR_D3D_CPUBLIT")) return 0;
@@ -1468,6 +1655,16 @@ int rsx_gpu_blit(uint32_t src, uint32_t spitch, uint32_t sfmt, uint32_t sw, uint
     return 1;
 }
 
+int rsx_gpu_blit(uint32_t src, uint32_t spitch, uint32_t sfmt, uint32_t sw, uint32_t sh, float u0, float v0, float dsdx, float dtdy,
+                 uint32_t dst, uint32_t dpitch, uint32_t dfmt, int ox, int oy, int ow, int oh, int cx, int cy, int cw, int ch, uint32_t interp) {
+    if (!gpu_ok()) return 0;
+    lazy_fixup();
+    if (blit_gpu(src, spitch, sfmt, sw, sh, u0, v0, dsdx, dtdy, dst, dpitch, dfmt, ox, oy, ow, oh, cx, cy, cw, ch, interp)) return 1;
+    /* rsx.c does it on the CPU: flushes the source (rsx_gpu_flush_range), writes the destination, reloads it */
+    if (oy + oh > 0) lazy_touch(dst, dpitch * (uint32_t)(oy + oh));
+    return 0;
+}
+
 /* ------------------------------------------------------------------ presentation */
 static vkimg_t upl; static uint32_t upl_w, upl_h;
 void rsx_gpu_present(uint32_t buffer) {
@@ -1490,7 +1687,7 @@ void rsx_gpu_present(uint32_t buffer) {
         if (upl_w) {
             stage_t st;
             if (stage(d.width * d.height * 4, &st)) {
-                flush_range_count(addr, d.pitch * d.height);   /* (unprotects what it reads) */
+                flush_range_count(addr, d.pitch * d.height); lazy_touch(addr, d.pitch * d.height);
                 uint8_t *buf = rsxc_display_rgba(addr, &d);
                 memcpy(st.p, buf, (size_t)d.width * d.height * 4); free(buf);
                 VkBufferImageCopy r = {st.off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {d.width, d.height, 1}};
@@ -1503,6 +1700,7 @@ void rsx_gpu_present(uint32_t buffer) {
     rsx_gpu_gpu_frames++;
     vkp_present(src, sw, sh, &ms);   /* (rsx_vk_present.c: composed with the overlays; presented, or at least submitted) */
     rsx_gpu_present_ms += ms;
+    pipe_merge();
     vk_pcache_save(0);
     if (ENVFLAG("MNR_VK_STATS") && rsx_flips % 300 == 0) {   /* debug: per frame over the last 300 */
         static long ls, lw, lp; static double lwm, lwb, lt, lg; static uint64_t lwc;
@@ -1528,6 +1726,17 @@ void rsx_gpu_present(uint32_t buffer) {
         printf("[vkstats] per frame: %.1f submits, %.1f waits (%.2f ms), %.1f render passes, %.1f write-backs (%.2f ms); %.1f ms/frame, %d pipelines\n",
                (vk_st_submits - ls) / 300.0, (vk_st_waits - lw) / 300.0, (vk_st_wait_ms - lwm) / 300, (vk_st_passes - lp) / 300.0,
                (double)(rsx_gpu_wb_count - lwc) / 300, (rsx_gpu_wb_s - lwb) * 1000 / 300, (now - lt) * 1000 / 300, npipes);
+        {   static long lm, lu, lsk, lwt;
+            if (pj_made != lm || pj_skipped != lsk || pj_waited != lwt || pj_rsx_s + pj_try_s + pj_wait_s > 0.001)
+                printf("[vkstats]   pipelines: %ld created in the background (%.0f ms), %ld draws skipped, %ld waited for one (%.0f ms); RSX thread: "
+                       "cache tries %.0f ms (longest %.1f), created %.0f ms (longest %.1f)\n",
+                       pj_made - lm, (pj_us - lu) / 1000.0, pj_skipped - lsk, pj_waited - lwt, pj_wait_s * 1000, pj_try_s * 1000, pj_try_max * 1000, pj_rsx_s * 1000, pj_rsx_max * 1000);
+            pj_rsx_s = pj_rsx_max = pj_try_s = pj_try_max = pj_wait_s = 0;
+            lm = pj_made; lu = pj_us; lsk = pj_skipped; lwt = pj_waited; }
+        {   static long ll;
+            if (lut_gpu_copies != ll) printf("[vkstats]   LUT: %.1f GPU copies/frame%s", (lut_gpu_copies - ll) / 300.0, lut_checks ? "" : "\n");
+            if (lut_gpu_copies != ll && lut_checks) printf(", %ld checked so far, %ld differed\n", lut_checks, lut_bad);
+            ll = lut_gpu_copies; }
         static uint64_t lwhy[10]; printf("[vkstats]   write-backs by cause:"); for (int i = 0; i < 10; i++) { if (rsx_gpu_wb_why[i] != lwhy[i]) printf(" %d: %.1f", i, (rsx_gpu_wb_why[i] - lwhy[i]) / 300.0); lwhy[i] = rsx_gpu_wb_why[i]; } printf("\n");
         if (ENVFLAG("MNR_VK_STATS_SURF")) for (int i = 0; i < NSURF; i++) if (surfs[i].im.img) printf("[vkstats]   surface 0x%08x %ux%u fmt %u%s\n", surfs[i].addr, surfs[i].w, surfs[i].h, surfs[i].rsx_fmt, surfs[i].depth ? " depth" : "");
         ls = vk_st_submits; lw = vk_st_waits; lp = vk_st_passes; lwm = vk_st_wait_ms; lwc = rsx_gpu_wb_count; lwb = rsx_gpu_wb_s; lt = now;
@@ -1586,6 +1795,7 @@ int rsx_gpu_init(void *window) {
     src_buf = malloc(1 << 20);
     on_rsx_thread = 1;
     if (lazy_on()) { prot_page = calloc(1u << 20, 1); if (prot_page) plat_fault_install(lazy_fault); }
+    if (getenv("MNR_LAZY_LOG")) { void *b[2]; backtrace(b, 2); rf_log_on = 1; }   /* (the first call loads the unwinder: not in the handler) */
     dpack_init();
     rsxc_zq_register(&vk_zq); rsxc_sh_register(&vk_sh);
     ready = 1;

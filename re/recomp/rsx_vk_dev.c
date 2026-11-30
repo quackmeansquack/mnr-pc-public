@@ -707,7 +707,7 @@ int vk_create(void *window, int headless) {
     VkPhysicalDeviceMaintenance5FeaturesKHR em5 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR, NULL, m5.maintenance5};
     VkPhysicalDeviceFeatures2 ef = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, NULL, en};
     tail = &ef.pNext; *tail = &e12; tail = &e12.pNext;
-    if (is13) { *tail = &e13; tail = &e13.pNext; vk.demote = f13.shaderDemoteToHelperInvocation; }
+    if (is13) { *tail = &e13; tail = &e13.pNext; vk.demote = f13.shaderDemoteToHelperInvocation; e13.pipelineCreationCacheControl = f13.pipelineCreationCacheControl; vk.cache_ctl = f13.pipelineCreationCacheControl; }
     else { *tail = &edr; tail = &edr.pNext; *tail = &eeds; tail = &eeds.pNext; if (dmext && dm.shaderDemoteToHelperInvocation) { *tail = &edm; tail = &edm.pNext; dext[ndext++] = VK_EXT_SHADER_DEMOTE_TO_HELPER_INVOCATION_EXTENSION_NAME; vk.demote = 1; } }
     if (m5ok && m5.maintenance5) { *tail = &em5; tail = &em5.pNext; dext[ndext++] = VK_KHR_MAINTENANCE_5_EXTENSION_NAME; vk.maint5 = 1; }
     free(de);

@@ -11,7 +11,7 @@ typedef struct {
     VkInstance inst; VkPhysicalDevice pd; VkDevice dev; VkQueue q; uint32_t qfam;
     VkPhysicalDeviceProperties props; VkPhysicalDeviceMemoryProperties mp;
     uint32_t api;                          /* the device's API version used (1.2 or 1.3) */
-    int demote, mirror_once, aniso, precise_occ, maint5, depth_clamp;   /* optional features enabled */
+    int demote, mirror_once, aniso, precise_occ, maint5, depth_clamp, cache_ctl;   /* optional features enabled (cache_ctl: pipelineCreationCacheControl) */
     VkFormat d24;                          /* Z24S8 surfaces: D24_UNORM_S8_UINT, else D32_SFLOAT_S8_UINT */
     VkPipelineCache pcache;
     VkDescriptorSetLayout dsl; VkPipelineLayout pl;     /* RSX programs: bindings 0..5, 16..31 (push descriptors) */
