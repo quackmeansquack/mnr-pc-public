@@ -206,6 +206,7 @@ def main():
     objs = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith(suffix) and (args.lto or not f.endswith('.lto.o')))
     print('[stage] linking (optimising across files)' if args.lto else '[stage] linking', flush=True)
     lto_link = ['-flto=thin', f'-{args.opt}', f'-Wl,--thinlto-jobs={args.jobs}'] if args.lto else []
+    if args.lto and args.target == 'linux': lto_link.insert(0, '-fuse-ld=lld')   # (the system default, GNU ld, has no ThinLTO options)
     exe = args.exe or tg['exe']
     subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), '-g', *tg['ldflags'], *objs, *tg['libs'], '-o', os.path.join(OUT, exe)], check=True)
     print(f'built {os.path.relpath(os.path.join(OUT, exe), HERE)} ({args.game}) from {len(sources)} sources in {time.time() - t0:.0f}s')
