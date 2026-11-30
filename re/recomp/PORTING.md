@@ -151,9 +151,14 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
   equivalent of rsx_d3d.c writing back in its handler); a fault it still takes only unprotects (the access sees memory
   as it was) and writes the surface back at its next draw/clear/blit/sync, logged as "[vk] the RSX thread read a
   protected surface page" (`MNR_LAZY_LOG=1`: with the call stack, for addr2line; `MNR_VK_NO_PRETOUCH=1`: no pre-touch,
-  debug). Pipelines: a new one is first created from the pipeline cache alone
-  (`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`, needs 1.3's pipelineCreationCacheControl); one the driver
-  would have to compile is created on a worker thread (3, or 2 under 8 CPUs), with the shader queue's policy meanwhile (main-scene
+  debug). Before it, a boot + race faulted ~900 times (texture uploads sharing a page with a protected target, each
+  re-uploaded every frame because the fix-up's write-back bumped the page; surface loads; write-backs of a neighbour).
+  Still uncovered: index-buffer reads in rsx_render.c's `rsx_draw_index_array` (before the backend sees the draw; seen
+  once in a race, reading bytes next to a surface, so correct). Pipelines: a new one is first created from the
+  pipeline cache alone (`VK_PIPELINE_CREATE_FAIL_ON_PIPELINE_COMPILE_REQUIRED_BIT`, needs 1.3's
+  pipelineCreationCacheControl; without it pipelines are created in the draw as before); one the driver would have to
+  compile is created on a worker thread (3, or 2 under 8 CPUs), each with its own VkPipelineCache merged into the main
+  one every 5 s (NVIDIA holds a cache's lock for a whole compile), with the shader queue's policy meanwhile (main-scene
   draws skipped and counted in [perf]'s "draws skipped while compiling", other targets wait, taking the job over if
   it is still queued). `MNR_VK_SYNC_PIPELINES=1` or `MNR_D3D_SYNC_SHADERS=1`: created in the draw. The colour-grading
   LUT the game draws into a 32x1024 target is copied into its 3D texture on the GPU (image copies + a swizzled view, no

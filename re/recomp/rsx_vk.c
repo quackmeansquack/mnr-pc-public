@@ -1117,7 +1117,7 @@ static int pipe_async(void) {
 }
 #define PIPE_PENDING ((VkPipeline)(uintptr_t)1)   /* pipe_get: still being created; the draw is skipped */
 static VkPipeline pipe_ready(int i) {
-    if (!pipes[i].pending) return pipes[i].p;
+    if (!PLAT_ATOMIC_LOAD(&pipes[i].pending)) return pipes[i].p;
     if (!rsxc_sh_wait_pending) { PLAT_ATOMIC_INC(&pj_skipped); return PIPE_PENDING; }
     PLAT_ATOMIC_INC(&pj_waited);
     pjob_t *mine = NULL;   /* still queued (behind others): taken out and created here */
