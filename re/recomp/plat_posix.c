@@ -286,11 +286,15 @@ static void thread_note_self(plat_thread_t *t) {
     if (pthread_getcpuclockid(pthread_self(), &clk) == 0) PLAT_ATOMIC_STORE(&t->clk, (int)clk);
     PLAT_ATOMIC_STORE(&t->tid, os_tid());
 }
+static void fault_thread_init(void);   /* per-thread alternate signal stack (faults section at the end) */
+static void fault_thread_fini(void);
 static void *thread_main(void *p) {
     plat_thread_t *t = p;
     tls_cur = t;
     thread_note_self(t);
+    fault_thread_init();
     if (_setjmp(t->jb) == 0) t->fn(t->arg);   /* plat_thread_exit longjmps back here */
+    fault_thread_fini();
     tls_cur = NULL;
     PLAT_ATOMIC_STORE(&t->done, 1);
     plat_wake32_all(&t->done);
@@ -576,48 +580,534 @@ int plat_utf8_to_utf16(const char *s, uint16_t *out, int cap) {
     return 0;
 }
 
-/* ---- step 2.2: memory, write watch, faults (placeholders) ----
- * Minimal stand-ins so the rest of the runtime links and runs on Linux. Step 2.2 replaces this whole section with the real
- * mprotect/SIGSEGV write watch and fault handling. Self-contained: nothing above depends on it. */
+/* ------------------------------------------------------------------ virtual memory, write watch, faults
+ *
+ * Memory: plat_mem_reserve = mmap(PROT_NONE, MAP_NORESERVE); commit / protect = mprotect (an untouched anonymous page
+ * reads as zero, a committed one keeps its contents). PLAT_MEM_WRITE_WATCH reservations (up to WW_MAXRES) also get
+ * per-page state, one bit per 4 KB page in 64-page bitmap words, each word with its own spin lock:
+ *   commit  committed (never cleared: there is no decommit)
+ *   rw      the protection the user asked for (plat_mem_commit / plat_mem_protect) is RW
+ *   extb    inside a plat_ww_external_begin .. plat_ww_mark bracket (ext[] counts the brackets per page)
+ *   track   rw && !extb: collect may make the page read-only to see the next write
+ *   dirty   written since the last collect that reported it
+ * The hardware protection of a watched committed page is derived from these: the user's protection when it is not RW;
+ * for rw pages RW when dirty or extb, else READ. Uncommitted pages stay PROT_NONE, so a fault on them is never taken for
+ * a write-watch fault: it goes to the plat_fault_fns / the crash hook like any other.
+ *
+ * Write watch protocol (version 1: mprotect + SIGSEGV). Invariant, for every committed rw page outside external brackets:
+ *     hardware RW  =>  dirty set.
+ *   - write fault on a READ page (SIGSEGV, SEGV_ACCERR, write, page committed and rw): lock the page's word, set dirty,
+ *     mprotect RW, unlock, retry the instruction. Dirty is set BEFORE the page becomes writable.
+ *   - plat_ww_collect, per batch of words: lock the words, mprotect READ every run of dirty tracked pages, THEN
+ *     read-and-clear their dirty bits and report them, unlock.
+ *   Why no write is lost (a write W to page P; C = the first collect whose clear of P comes after W):
+ *     W either faulted (then the handler set dirty before the retried W, and only a collect clears it) or ran on a page
+ *     that was already RW. RW comes only from the fault handler, commit, protect(RW) or external_begin, all of which set
+ *     dirty first, under the word lock. A collect clears dirty only after its mprotect READ returned, under the same
+ *     lock, and mprotect returns only once every CPU's TLB has dropped the writable mapping (the shootdown IPI also
+ *     drains the writer's store buffer on x86), so a store that executes after that point faults and must take the lock
+ *     we hold: it sets dirty again after our clear. So at C's clear, dirty is set for every W that completed before C's
+ *     mprotect, and every W after it re-faults. Doing it the other way (clear, then protect) loses a write that lands
+ *     between the two; doing either step without the lock loses the race "fault handler set dirty -> collect protects
+ *     and clears -> handler makes the page RW (clean but writable: later writes never reported)".
+ *   - Two threads faulting on the same page: the second finds it already RW (or makes it RW again): harmless.
+ *   - The fast path of collect skips words whose dirty bits (unlocked load) are zero: by the invariant those pages are
+ *     read-only, or a fault handler is about to set dirty (the write it guards has not happened yet).
+ *   - Collects run in ascending word order; fault handlers take a single word lock: no lock-order deadlock. Nothing holding
+ *     a word lock touches guest memory, so it cannot fault into itself. (An ASYNC signal handler that writes watched
+ *     memory on a thread inside collect/commit/protect could deadlock: none does.)
+ *   Commit vs. write (differs from Windows on purpose): GetWriteWatch reports only pages written after the commit; here
+ *   plat_mem_commit and plat_mem_protect(RW) mark their pages dirty and leave them writable, so the first collect over
+ *   them reports every committed page once (a superset: callers treat a report as "may have changed", which is always
+ *   safe), after which reports are exact. Benefits: memory that is never collected (everything outside the renderer's
+ *   ranges) is never made read-only, so it never costs a fault and the kernel can write into it without EFAULT; and the
+ *   MNR_WATCH protect(RW) + single-step needs no second fault.
+ *   Kernel writes: a syscall writing into a read-only page fails with EFAULT instead of faulting (read(), recv(), fread's
+ *   large-read path). plat_ww_external_begin makes the committed rw pages of the range writable and dirty and keeps them
+ *   out of collect's re-protection until plat_ww_mark (same thread, same start address: the begin is recorded per thread,
+ *   so mark may pass a smaller size, e.g. the bytes actually read); mark sets dirty over its range. A collect in between
+ *   reports and clears those pages but does not protect them; mark sets dirty again, so the kernel's writes are reported.
+ *   Every begin must be paired with a mark: a page left in a bracket is never re-protected, so writes to it after the
+ *   next collect would not be seen.
+ *   mprotect splits VMAs: alternating RW/READ pages cost VMAs (vm.max_map_count, 65530 by default, 1048576 on Fedora).
+ *   A failed mprotect READ in collect leaves the pages dirty (reported again next time: still correct); a failed mprotect
+ *   RW in the fault handler is not handled (the crash hook sees the fault).
+ *
+ * Faults: one sigaction (SA_SIGINFO | SA_ONSTACK | SA_RESTART, no SA_NODEFER) for SIGSEGV, SIGBUS, SIGTRAP, SIGILL and
+ * SIGFPE, with all five blocked while it runs: a fault inside a handler (or inside the crash hook) is then fatal at
+ * once (the kernel forces the default action) instead of recursing. Not SIGABRT: Windows' unhandled-exception filter does
+ * not see abort() either, and abort() from inside malloc would deadlock a stdio crash report.
+ * Order: (a) write watch (internal), (b) a fault within 64 KB of the stack pointer = stack overflow -> message + crash,
+ * (c) plat_fault_fns newest first, (d) the crash hook, then the default action (SIG_DFL + raise: delivered as the handler
+ * returns, before the instruction re-executes, so the core shows the faulting state). Without a crash hook an earlier
+ * handler of that signal (installed before ours) is chained to instead. Signals sent with kill() skip (a)-(c).
+ * Alternate signal stacks: 128 KB + guard, per thread: plat_thread_create threads in the trampoline (freed at exit), the
+ * thread that calls plat_fault_install / plat_crash_install / plat_mem_reserve(WRITE_WATCH) (normally the main thread).
+ * Other threads (SDL, drivers) have none and run the handler on their own stack, which is fine except for a stack
+ * overflow (the kernel then kills the process with SIGSEGV: no report, but no loop either). */
+#include <dlfcn.h>
+#include <link.h>
+#include <ucontext.h>
+
+#define WW_SHIFT 12
+#define WW_MAXRES 4
+#define WW_BATCH 32         /* bitmap words (32 x 64 pages = 8 MB) one collect step locks and protects together */
+#define ALT_STACK (128u << 10)
+
+typedef struct {
+    uintptr_t base, end;
+    size_t npages, nwords;
+    uint64_t *dirty, *commit, *rw, *extb, *track;
+    uint32_t *lock;         /* one spin lock per bitmap word */
+    uint16_t *ext;          /* per page: open external brackets */
+} wwres_t;
+static wwres_t ww_res[WW_MAXRES];
+static int ww_nres;         /* entries [0, ww_nres) are complete (published with a seq_cst store) */
+static uint32_t ww_res_lock;
+
+static void fault_setup(void);
+static int os_prot(int p) { return p == PLAT_PROT_RW ? PROT_READ | PROT_WRITE : p == PLAT_PROT_READ ? PROT_READ : PROT_NONE; }
+
+static void spin_lock(uint32_t *l) {
+    unsigned spins = 0;
+    while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(l, __ATOMIC_RELAXED)) {
+            if (++spins >= 64) { sched_yield(); spins = 0; }   /* sched_yield: a syscall, signal-safe */
+#if defined(__x86_64__) || defined(__i386__)
+            else __builtin_ia32_pause();
+#endif
+        }
+    }
+}
+static void spin_unlock(uint32_t *l) { __atomic_store_n(l, 0, __ATOMIC_RELEASE); }
+
+static wwres_t *ww_find(uintptr_t a) {   /* signal-safe */
+    int n = PLAT_ATOMIC_LOAD(&ww_nres);
+    for (int i = 0; i < n; i++) if (a >= ww_res[i].base && a < ww_res[i].end) return &ww_res[i];
+    return NULL;
+}
+/* bits of word w that are pages in [p0, p1) */
+static uint64_t wmask(size_t w, size_t p0, size_t p1) {
+    size_t lo = w * 64;
+    uint64_t m = ~0ULL;
+    if (p0 > lo) m &= ~0ULL << (p0 - lo);
+    if (p1 < lo + 64) m &= ~0ULL >> (64 - (p1 - lo));   /* p1 > lo for every word of the range */
+    return m;
+}
+static void bits_set(uint64_t *a, size_t from, size_t to) {   /* bits [from, to) of the bitmap a */
+    for (size_t b = from; b < to; b++) a[b >> 6] |= 1ULL << (b & 63);
+}
+static void lock_words(wwres_t *r, size_t w, size_t nb) { for (size_t i = 0; i < nb; i++) spin_lock(&r->lock[w + i]); }
+static void unlock_words(wwres_t *r, size_t w, size_t nb) { for (size_t i = nb; i-- > 0;) spin_unlock(&r->lock[w + i]); }
+
+static int ww_mprotect(wwres_t *r, size_t w0, size_t rs, size_t re, int prot, uint64_t *fail) {
+    int e = errno, ok = mprotect((void *)(r->base + (rs << WW_SHIFT)), (re - rs) << WW_SHIFT, prot) == 0;
+    errno = e;
+    if (!ok && fail) bits_set(fail, rs - w0 * 64, re - w0 * 64);
+    return ok;
+}
+/* mprotect each maximal run of set bits of m[0..nb) (bitmap words w0..w0+nb; runs may cross words): one call per run.
+ * Bits of failed runs are added to fail[] (may be NULL). 1 = all ok. */
+static int ww_apply(wwres_t *r, size_t w0, size_t nb, const uint64_t *m, int prot, uint64_t *fail) {
+    int ok = 1, have = 0;
+    size_t rs = 0, re = 0;
+    for (size_t i = 0; i < nb; i++)
+        for (uint64_t x = m[i]; x;) {
+            unsigned s = (unsigned)__builtin_ctzll(x);
+            uint64_t y = ~(x >> s);
+            unsigned len = y ? (unsigned)__builtin_ctzll(y) : 64 - s;
+            x = s + len >= 64 ? 0 : x & (~0ULL << (s + len));   /* bits below s are clear already */
+            size_t ps = (w0 + i) * 64 + s, pe = ps + len;
+            if (have && ps == re) { re = pe; continue; }
+            if (have) ok &= ww_mprotect(r, w0, rs, re, prot, fail);
+            rs = ps; re = pe; have = 1;
+        }
+    if (have) ok &= ww_mprotect(r, w0, rs, re, prot, fail);
+    return ok;
+}
+
+/* the part of [a, a+size) inside reservation r, as page indices; 0 if empty */
+static int ww_pages(const wwres_t *r, uintptr_t a, size_t size, size_t *p0, size_t *p1) {
+    uintptr_t lo = a < r->base ? r->base : a, hi = a + size < a || a + size > r->end ? r->end : a + size;
+    if (!size || lo >= hi) return 0;
+    *p0 = (lo - r->base) >> WW_SHIFT;
+    *p1 = (hi - r->base + PLAT_WW_PAGE - 1) >> WW_SHIFT;
+    return 1;
+}
+
+/* commit (commit = 1) or protect pages [p0, p1) of r. Signal-safe (spin locks, mprotect). */
+static int ww_set_prot(wwres_t *r, size_t p0, size_t p1, int prot, int commit) {
+    size_t wl = (p1 - 1) >> 6;
+    if (!commit)   /* VirtualProtect fails, changing nothing, if a page is not committed */
+        for (size_t w = p0 >> 6; w <= wl; w++) {
+            uint64_t m = wmask(w, p0, p1);
+            if ((PLAT_ATOMIC_LOAD(&r->commit[w]) & m) != m) return 0;
+        }
+    int ok = 1;
+    for (size_t w = p0 >> 6; w <= wl;) {
+        size_t nb = wl - w + 1 < WW_BATCH ? wl - w + 1 : WW_BATCH;
+        uint64_t hw[WW_BATCH];
+        lock_words(r, w, nb);
+        for (size_t i = 0; i < nb; i++) {
+            uint64_t m = wmask(w + i, p0, p1);
+            if (commit) PLAT_ATOMIC_OR(&r->commit[w + i], m);
+            if (prot == PLAT_PROT_RW) { r->rw[w + i] |= m; PLAT_ATOMIC_OR(&r->dirty[w + i], m); }   /* dirty before writable */
+            else r->rw[w + i] &= ~m;
+            r->track[w + i] = r->rw[w + i] & ~r->extb[w + i];
+            hw[i] = m;
+        }
+        if (!ww_apply(r, w, nb, hw, os_prot(prot), NULL)) ok = 0;
+        unlock_words(r, w, nb);
+        w += nb;
+    }
+    return ok;
+}
+
 void *plat_mem_reserve(size_t size, unsigned flags) {
-    (void)flags;
+    if (!size) return NULL;
+    size = (size + PLAT_WW_PAGE - 1) & ~(size_t)(PLAT_WW_PAGE - 1);
     void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    return p == MAP_FAILED ? NULL : p;
+    if (p == MAP_FAILED) return NULL;
+    if (!(flags & PLAT_MEM_WRITE_WATCH)) return p;
+    size_t npages = size >> WW_SHIFT, nwords = (npages + 63) / 64;
+    size_t meta = nwords * 8 * 5 + nwords * 4 + npages * 2;   /* lazily backed: zero pages until touched */
+    uint8_t *m = mmap(NULL, meta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED) { munmap(p, size); return NULL; }
+    fault_setup();
+    spin_lock(&ww_res_lock);
+    int n = ww_nres;
+    if (n >= WW_MAXRES) { spin_unlock(&ww_res_lock); munmap(m, meta); munmap(p, size); return NULL; }
+    wwres_t *r = &ww_res[n];
+    r->base = (uintptr_t)p; r->end = r->base + size; r->npages = npages; r->nwords = nwords;
+    r->dirty = (uint64_t *)m; r->commit = r->dirty + nwords; r->rw = r->commit + nwords;
+    r->extb = r->rw + nwords; r->track = r->extb + nwords;
+    r->lock = (uint32_t *)(r->track + nwords); r->ext = (uint16_t *)(r->lock + nwords);
+    PLAT_ATOMIC_STORE(&ww_nres, n + 1);
+    spin_unlock(&ww_res_lock);
+    return p;
 }
-int plat_mem_commit(void *addr, size_t size) { return mprotect(addr, size, PROT_READ | PROT_WRITE) == 0; }
+
+int plat_mem_commit(void *addr, size_t size) { return plat_mem_protect(addr, size, -1); }   /* -1: commit as RW */
+
+/* Signal-safe. prot -1 = commit. Parts of the range outside a watched reservation get a plain mprotect. */
 int plat_mem_protect(void *addr, size_t size, int prot) {
-    int p = prot == PLAT_PROT_RW ? PROT_READ | PROT_WRITE : prot == PLAT_PROT_READ ? PROT_READ : PROT_NONE;
-    return mprotect(addr, size, p) == 0;
+    uintptr_t a = (uintptr_t)addr & ~(uintptr_t)(PLAT_WW_PAGE - 1), e = (uintptr_t)addr + size;
+    int commit = prot < 0, p = commit ? PLAT_PROT_RW : prot;
+    if (!size) return commit ? 1 : 0;
+    wwres_t *r = ww_find(a);
+    if (!r) r = ww_find(e - 1);
+    if (!r) {
+        int er = errno, ok = mprotect((void *)a, e - a, os_prot(p)) == 0;
+        errno = er;
+        return ok;
+    }
+    int ok = 1;
+    if (a < r->base) { int er = errno; ok &= mprotect((void *)a, r->base - a, os_prot(p)) == 0; errno = er; }
+    if (e > r->end) { int er = errno; ok &= mprotect((void *)r->end, e - r->end, os_prot(p)) == 0; errno = er; }
+    size_t p0, p1;
+    if (ww_pages(r, a, e - a, &p0, &p1)) ok &= ww_set_prot(r, p0, p1, p, commit);
+    return ok;
 }
-/* placeholder: every page of the range counts as written. To stay correct when the caller's buffer is smaller than the
- * range ("*count == capacity: call again") a cursor remembers where the previous call stopped for the same range. */
+
 int plat_ww_collect(void *addr, size_t size, void **pages, size_t *count) {
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    static uintptr_t cur_a; static size_t cur_s, cur_off;
-    uintptr_t a0 = (uintptr_t)addr & ~(uintptr_t)(PLAT_WW_PAGE - 1), end = (uintptr_t)addr + size;
-    size_t cap = *count, n = 0;
-    pthread_mutex_lock(&lock);
-    if (cur_a != a0 || cur_s != size) { cur_a = a0; cur_s = size; cur_off = 0; }
-    uintptr_t a = a0 + cur_off;
-    while (n < cap && a < end) { pages[n++] = (void *)a; a += PLAT_WW_PAGE; }
-    cur_off = a - a0;
-    if (n < cap || (a >= end && n == 0)) cur_off = 0;   /* scan finished (short batch / nothing left): next scan restarts */
-    pthread_mutex_unlock(&lock);
+    size_t cap = *count, n = 0, p0, p1;
+    *count = 0;
+    uintptr_t a = (uintptr_t)addr;
+    wwres_t *r = ww_find(a);
+    if (!r || a + size < a || a + size > r->end) return 0;   /* GetWriteWatch fails outside a write-watch region */
+    if (!size || !cap) return 1;
+    if (!ww_pages(r, a, size, &p0, &p1)) return 1;
+    size_t w = p0 >> 6, wl = (p1 - 1) >> 6;
+    uint64_t take[WW_BATCH], prot[WW_BATCH], fail[WW_BATCH];
+    while (w <= wl && n < cap) {
+        if (!(PLAT_ATOMIC_LOAD(&r->dirty[w]) & wmask(w, p0, p1))) { w++; continue; }   /* clean: already read-only */
+        size_t nb = 1;
+        while (nb < WW_BATCH && w + nb <= wl && (PLAT_ATOMIC_LOAD(&r->dirty[w + nb]) & wmask(w + nb, p0, p1))) nb++;
+        lock_words(r, w, nb);
+        size_t left = cap - n;
+        for (size_t i = 0; i < nb; i++) {
+            uint64_t d = left ? PLAT_ATOMIC_LOAD(&r->dirty[w + i]) & wmask(w + i, p0, p1) : 0;
+            size_t c = (size_t)__builtin_popcountll(d);
+            if (c > left) {   /* capacity: the lowest `left` pages, the rest stay dirty for the next call */
+                uint64_t k = 0;
+                for (size_t j = 0; j < left; j++) { uint64_t b = d & (0 - d); k |= b; d ^= b; }
+                d = k; c = left;
+            }
+            left -= c;
+            take[i] = d; prot[i] = d & r->track[w + i]; fail[i] = 0;
+        }
+        ww_apply(r, w, nb, prot, PROT_READ, fail);   /* 1: make them read-only ... */
+        for (size_t i = 0; i < nb; i++)              /* 2: ... then clear (a failed protect keeps the page dirty) */
+            if (take[i] & ~fail[i]) PLAT_ATOMIC_AND(&r->dirty[w + i], ~(take[i] & ~fail[i]));
+        unlock_words(r, w, nb);
+        for (size_t i = 0; i < nb; i++)
+            for (uint64_t d = take[i]; d; d &= d - 1)
+                pages[n++] = (void *)(r->base + (((w + i) * 64 + (size_t)__builtin_ctzll(d)) << WW_SHIFT));
+        w += nb;
+    }
     *count = n;
     return 1;
 }
-void plat_ww_external_begin(void *addr, size_t size) { (void)addr; (void)size; }
-void plat_ww_mark(void *addr, size_t size) { (void)addr; (void)size; }
+
+/* external brackets of this thread, matched by start address (mark may be given fewer bytes than begin) */
+static __thread struct { uintptr_t a; size_t size; } ext_open[8];
+static __thread int ext_nopen;
+
+void plat_ww_external_begin(void *addr, size_t size) {
+    uintptr_t a = (uintptr_t)addr;
+    wwres_t *r = ww_find(a);
+    size_t p0, p1;
+    if (!r || !ww_pages(r, a, size, &p0, &p1)) return;
+    int counted = ext_nopen < 8;   /* more than 8 open brackets on one thread: the pages are made writable, not pinned */
+    if (counted) { ext_open[ext_nopen].a = a; ext_open[ext_nopen].size = size; ext_nopen++; }
+    for (size_t w = p0 >> 6, wl = (p1 - 1) >> 6; w <= wl;) {
+        size_t nb = wl - w + 1 < WW_BATCH ? wl - w + 1 : WW_BATCH;
+        uint64_t hw[WW_BATCH];
+        lock_words(r, w, nb);
+        for (size_t i = 0; i < nb; i++) {
+            uint64_t m = wmask(w + i, p0, p1) & PLAT_ATOMIC_LOAD(&r->commit[w + i]);
+            if (counted)
+                for (uint64_t x = m; x; x &= x - 1) r->ext[(w + i) * 64 + (size_t)__builtin_ctzll(x)]++;
+            if (counted) r->extb[w + i] |= m;
+            r->track[w + i] = r->rw[w + i] & ~r->extb[w + i];
+            hw[i] = m & r->rw[w + i];   /* pages the user made READ / NONE stay so (the kernel write fails, as on Windows) */
+            PLAT_ATOMIC_OR(&r->dirty[w + i], hw[i]);
+        }
+        ww_apply(r, w, nb, hw, PROT_READ | PROT_WRITE, NULL);
+        unlock_words(r, w, nb);
+        w += nb;
+    }
+}
+
+void plat_ww_mark(void *addr, size_t size) {
+    uintptr_t a = (uintptr_t)addr;
+    wwres_t *r = ww_find(a);
+    if (!r) return;
+    size_t p0 = 0, p1 = 0, q0 = 0, q1 = 0;
+    int mk = ww_pages(r, a, size, &p0, &p1), br = 0;
+    for (int i = ext_nopen - 1; i >= 0; i--)
+        if (ext_open[i].a == a) {
+            br = ww_pages(r, a, ext_open[i].size, &q0, &q1);
+            for (int j = i; j + 1 < ext_nopen; j++) ext_open[j] = ext_open[j + 1];
+            ext_nopen--;
+            break;
+        }
+    if (!mk && !br) return;
+    size_t lo = !mk ? q0 : !br ? p0 : p0 < q0 ? p0 : q0, hi = !mk ? q1 : !br ? p1 : p1 > q1 ? p1 : q1;
+    for (size_t w = lo >> 6, wl = (hi - 1) >> 6; w <= wl;) {
+        size_t nb = wl - w + 1 < WW_BATCH ? wl - w + 1 : WW_BATCH;
+        lock_words(r, w, nb);
+        for (size_t i = 0; i < nb; i++) {
+            uint64_t c = PLAT_ATOMIC_LOAD(&r->commit[w + i]);
+            if (mk) PLAT_ATOMIC_OR(&r->dirty[w + i], wmask(w + i, p0, p1) & c & r->rw[w + i]);
+            if (br && w + i >= (q0 >> 6) && w + i <= ((q1 - 1) >> 6))
+                for (uint64_t x = wmask(w + i, q0, q1) & c; x; x &= x - 1) {
+                    unsigned b = (unsigned)__builtin_ctzll(x);
+                    uint16_t *e = &r->ext[(w + i) * 64 + b];
+                    if (*e && --*e == 0) r->extb[w + i] &= ~(1ULL << b);
+                }
+            r->track[w + i] = r->rw[w + i] & ~r->extb[w + i];   /* a page leaving its bracket is RW and dirty: invariant holds */
+        }
+        unlock_words(r, w, nb);
+        w += nb;
+    }
+}
+
+/* write fault on a watched page: 1 = handled (page made writable, retry). Signal-safe. */
+static int ww_fault(wwres_t *r, uintptr_t a) {
+    size_t pg = (a - r->base) >> WW_SHIFT, w = pg >> 6;
+    uint64_t b = 1ULL << (pg & 63);
+    if (!(PLAT_ATOMIC_LOAD(&r->commit[w]) & b)) return 0;   /* uncommitted: a real fault */
+    int ok = 0;
+    spin_lock(&r->lock[w]);
+    if (r->rw[w] & b) {                                      /* else the user protected it (watchpoint ...): theirs */
+        PLAT_ATOMIC_OR(&r->dirty[w], b);                     /* dirty BEFORE writable */
+        ok = mprotect((void *)(r->base + (pg << WW_SHIFT)), PLAT_WW_PAGE, PROT_READ | PROT_WRITE) == 0;
+    }
+    spin_unlock(&r->lock[w]);
+    return ok;
+}
+
+/* ---- faults */
+#if defined(__x86_64__)
+#define UC_PC(uc)   ((uintptr_t)(uc)->uc_mcontext.gregs[REG_RIP])
+#define UC_SP(uc)   ((uintptr_t)(uc)->uc_mcontext.gregs[REG_RSP])
+#define UC_ERR(uc)  ((uintptr_t)(uc)->uc_mcontext.gregs[REG_ERR])   /* page-fault error code: 2 = write, 0x10 = fetch */
+#define UC_FLAGS(uc) ((uc)->uc_mcontext.gregs[REG_EFL])
+#else
+#error "plat_posix.c faults: x86-64 only (ucontext register names)"
+#endif
+#define EFL_TF 0x100
 
 static plat_fault_fn fault_fns[8];
 static int fault_n;
+static uint32_t fault_fns_lock;
 static plat_crash_fn crash_fn;
-int plat_fault_install(plat_fault_fn fn) {   /* stored, never called */
-    if (fault_n >= 8) return 0;
-    fault_fns[fault_n++] = fn;
-    return 1;
+static const int fault_sigs[5] = { SIGSEGV, SIGBUS, SIGTRAP, SIGILL, SIGFPE };
+static struct sigaction fault_old[5];
+static uint32_t fault_state;   /* 0 not installed, 1 installing, 2 installed */
+static uint32_t crash_tid;     /* thread running the crash hook (others wait for it to end the process) */
+static __thread int tls_step;  /* plat_fault_single_step armed on this thread */
+static __thread void *alt_mem;
+static __thread size_t alt_len;
+
+static void fault_thread_init(void) {
+    if (alt_mem) return;
+    stack_t old;
+    if (sigaltstack(NULL, &old) == 0 && !(old.ss_flags & SS_DISABLE)) return;   /* the thread has one already */
+    size_t guard = PLAT_WW_PAGE, len = guard + ALT_STACK;
+    void *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (m == MAP_FAILED) return;
+    mprotect(m, guard, PROT_NONE);
+    stack_t ss;
+    memset(&ss, 0, sizeof ss);
+    ss.ss_sp = (uint8_t *)m + guard; ss.ss_size = ALT_STACK;
+    if (sigaltstack(&ss, NULL) != 0) { munmap(m, len); return; }
+    alt_mem = m; alt_len = len;
 }
-void plat_fault_single_step(plat_fault_t *f) { (void)f; }
-void plat_crash_install(plat_crash_fn fn) { crash_fn = fn; (void)crash_fn; (void)fault_fns; }
-uint64_t plat_pc_to_exe_addr(const void *pc) { return (uint64_t)(uintptr_t)pc; }
+static void fault_thread_fini(void) {
+    if (!alt_mem) return;
+    stack_t ss;
+    memset(&ss, 0, sizeof ss);
+    ss.ss_flags = SS_DISABLE;
+    if (sigaltstack(&ss, NULL) == 0) munmap(alt_mem, alt_len);
+    alt_mem = NULL;
+}
+
+static size_t fmt_hex(char *b, uintptr_t v) {
+    char t[18]; size_t n = 0, o = 0;
+    do { t[n++] = "0123456789abcdef"[v & 15]; v >>= 4; } while (v);
+    b[o++] = '0'; b[o++] = 'x';
+    while (n) b[o++] = t[--n];
+    return o;
+}
+static void say(const char *s) { ssize_t r = write(2, s, strlen(s)); (void)r; }
+
+static int run_fault_fns(plat_fault_t *f) {
+    for (int i = PLAT_ATOMIC_LOAD(&fault_n) - 1; i >= 0; i--) {
+        plat_fault_fn fn = PLAT_ATOMIC_LOAD(&fault_fns[i]);
+        if (fn && fn(f) == PLAT_FAULT_HANDLED) return 1;
+    }
+    return 0;
+}
+
+/* unhandled: crash hook (or the handler that was there before ours), then the default action */
+static void fault_unhandled(int sig, plat_fault_t *f, siginfo_t *si, void *uc) {
+    int k = 0;
+    while (k < 4 && fault_sigs[k] != sig) k++;
+    plat_crash_fn fn = PLAT_ATOMIC_LOAD(&crash_fn);
+    if (!fn) {
+        struct sigaction *o = &fault_old[k];
+        if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) { o->sa_sigaction(sig, si, uc); return; }
+        if (!(o->sa_flags & SA_SIGINFO) && o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
+    } else {
+        uint32_t me = (uint32_t)syscall(SYS_gettid), prev = PLAT_ATOMIC_CMPXCHG(&crash_tid, me, 0);
+        if (prev != 0 && prev != me)   /* another thread is reporting: let it finish and end the process */
+            for (int i = 0; i < 10; i++) plat_wait32(&crash_tid, prev, 1000);
+        else fn(f);
+    }
+    struct sigaction d;
+    memset(&d, 0, sizeof d);
+    d.sa_handler = SIG_DFL;
+    sigemptyset(&d.sa_mask);
+    sigaction(sig, &d, NULL);
+    raise(sig);   /* blocked while we run: delivered (default action: core) when this handler returns */
+}
+
+static void fault_sig(int sig, siginfo_t *si, void *ucv) {
+    int saved = errno;
+    ucontext_t *uc = ucv;
+    plat_fault_t f;
+    memset(&f, 0, sizeof f);
+    f.code = (uint32_t)sig; f.os = uc; f.pc = (void *)UC_PC(uc); f.addr = si->si_addr;
+    int kernel = si->si_code > 0;   /* a real fault/trap, not kill() / raise() */
+    if (sig == SIGSEGV || sig == SIGBUS) {
+        uintptr_t a = (uintptr_t)si->si_addr, sp = UC_SP(uc);
+        f.kind = PLAT_FAULT_ACCESS;
+        f.is_write = (UC_ERR(uc) & 2) != 0; f.is_exec = (UC_ERR(uc) & 0x10) != 0;
+        if (kernel) {
+            wwres_t *r;
+            if (sig == SIGSEGV && si->si_code == SEGV_ACCERR && f.is_write && (r = ww_find(a)) && ww_fault(r, a)) goto out;
+            if (a + 65536 >= sp && a < sp + 4096) {   /* at/below the stack pointer: stack overflow (or a wild sp) */
+                char b[160]; size_t o = 0;
+                const char *m1 = "\n*** stack overflow on thread ", *m2 = " (fault address ", *m3 = ", sp ";
+                memcpy(b + o, m1, strlen(m1)); o += strlen(m1);
+                o += fmt_hex(b + o, (uintptr_t)syscall(SYS_gettid));
+                memcpy(b + o, m2, strlen(m2)); o += strlen(m2);
+                o += fmt_hex(b + o, a);
+                memcpy(b + o, m3, strlen(m3)); o += strlen(m3);
+                o += fmt_hex(b + o, sp);
+                b[o++] = ')'; b[o++] = '\n'; b[o] = 0;
+                say(b);
+                fault_unhandled(sig, &f, si, uc);
+                goto out;
+            }
+            if (run_fault_fns(&f)) goto out;
+        }
+    } else if (sig == SIGTRAP) {
+        if (kernel && tls_step && ((UC_FLAGS(uc) & EFL_TF) || si->si_code == TRAP_TRACE)) {
+            tls_step = 0;
+            UC_FLAGS(uc) &= ~(greg_t)EFL_TF;
+            f.kind = PLAT_FAULT_STEP; f.addr = NULL;
+            if (run_fault_fns(&f)) goto out;
+        } else f.kind = PLAT_FAULT_OTHER;   /* int3 / breakpoint */
+    } else f.kind = PLAT_FAULT_OTHER;      /* SIGILL, SIGFPE */
+    fault_unhandled(sig, &f, si, uc);
+out:
+    errno = saved;
+}
+
+static void fault_setup(void) {
+    fault_thread_init();   /* the calling thread (normally main) gets an alternate stack too */
+    if (PLAT_ATOMIC_LOAD(&fault_state) == 2) return;
+    if (PLAT_ATOMIC_CMPXCHG(&fault_state, 1, 0) != 0) { while (PLAT_ATOMIC_LOAD(&fault_state) != 2) sched_yield(); return; }
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = fault_sig;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    for (int i = 0; i < 5; i++) sigaddset(&sa.sa_mask, fault_sigs[i]);
+    for (int i = 0; i < 5; i++) sigaction(fault_sigs[i], &sa, &fault_old[i]);
+    PLAT_ATOMIC_STORE(&fault_state, 2);
+}
+
+int plat_fault_install(plat_fault_fn fn) {
+    int ok = 0;
+    fault_setup();
+    spin_lock(&fault_fns_lock);
+    int n = fault_n;
+    if (n < 8) { PLAT_ATOMIC_STORE(&fault_fns[n], fn); PLAT_ATOMIC_STORE(&fault_n, n + 1); ok = 1; }
+    spin_unlock(&fault_fns_lock);
+    return ok;
+}
+void plat_fault_single_step(plat_fault_t *f) {
+    ucontext_t *uc = f->os;
+    UC_FLAGS(uc) |= EFL_TF;
+    tls_step = 1;
+}
+void plat_crash_install(plat_crash_fn fn) { PLAT_ATOMIC_STORE(&crash_fn, fn); fault_setup(); }
+
+/* The main executable: its ELF header (linker-defined) and program headers give the load bias (0 for -no-pie, where the
+ * pc already IS the addr2line address) and its address range. Pure memory reads: signal-safe. */
+extern const ElfW(Ehdr) __ehdr_start __attribute__((weak, visibility("hidden")));
+uint64_t plat_pc_to_exe_addr(const void *pc) {
+    uintptr_t p = (uintptr_t)pc;
+    const ElfW(Ehdr) *eh = &__ehdr_start;
+    if (eh) {
+        const ElfW(Phdr) *ph = (const ElfW(Phdr) *)((const uint8_t *)eh + eh->e_phoff);
+        uintptr_t lo = UINTPTR_MAX, hi = 0, bias = 0;
+        for (int i = 0; i < eh->e_phnum; i++)
+            if (ph[i].p_type == PT_LOAD) {
+                if (ph[i].p_offset == 0) bias = (uintptr_t)eh - ph[i].p_vaddr;
+                if (ph[i].p_vaddr < lo) lo = ph[i].p_vaddr;
+                if (ph[i].p_vaddr + ph[i].p_memsz > hi) hi = ph[i].p_vaddr + ph[i].p_memsz;
+            }
+        if (p >= lo + bias && p < hi + bias) return (uint64_t)(p - bias);
+    }
+    /* a shared library: the offset into it (addr2line -e <that library>). dladdr takes the loader lock: not signal-safe,
+     * acceptable in the crash report (which uses stdio anyway) */
+    Dl_info di;
+    if (dladdr(pc, &di) && di.dli_fbase) return (uint64_t)(p - (uintptr_t)di.dli_fbase);
+    return (uint64_t)p;
+}
 #endif
