@@ -1,4 +1,4 @@
-/* TEMPORARY headless stubs for the Linux build: the Windows-only files present.c, input.c, audio.c and voice.c (and
+/* TEMPORARY headless stubs for the Linux build: the Windows-only files present.c, audio.c and voice.c (and
  * rsx_d3d.c / rsx_hlsl*.c, whose symbols nothing else references on Linux) are compiled out on Linux until their
  * replacements land, but the rest of the runtime calls into them. This file defines exactly the symbols the Linux host
  * objects leave undefined from those files (found with nm -u / nm --defined-only), with headless behaviour:
@@ -8,8 +8,6 @@
  *                 console's rate (48 kHz, 256-sample blocks) and clears the block it "played" like audio.c does, so a game
  *                 that waits for the index (or mixes with cellAudioAddData, which adds to the buffer) keeps running.
  *                 Replaced by step 3.2 (audio_sdl.c).
- *   - input     : no keyboard layout file, no wheel / joystick; MNR_PAD_SCRIPT (host.c) still works.
- *                 Replaced by step 3.3 (SDL input).
  *   - voice     : the cellVoice service accepts everything and never produces data (nobody talks).
  *                 Replaced by step 4.x (voice on SDL audio).
  * Remove each section when its real file takes over; the whole file goes when all of them have. */
@@ -22,7 +20,6 @@
 #include "host.h"
 #include "rsx.h"
 #include "present.h"
-#include "input.h"
 #include "audio.h"
 #include "voice.h"
 
@@ -39,11 +36,6 @@ void rsx_present(uint32_t buffer) {
     }
     perf_frame();   /* [perf] lines (host.c), as the Windows present does once per flip */
 }
-
-/* ----------------------------------------------------------------------------------------------- input (step 3.3) */
-int input_read(input_state_t *out) { (void)out; return 0; }   /* no bound controller */
-int input_custom_keys(void) { return 0; }                     /* no layout file: the built-in keys (which no key reaches yet) */
-int input_bound_present(void) { return 0; }
 
 /* ----------------------------------------------------------------------------------------------- audio (step 3.2) */
 /* The clock of audio.c without the mixing, the output device and the waiting for a late game: each started port gets

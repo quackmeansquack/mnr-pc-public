@@ -3646,7 +3646,7 @@ static void net_ctl_get_state(ctx_t *c) { st_u32(ARG32(0), net_enabled ? 3 : 0);
  * Arrows = d-pad and left stick, Enter = START, Backspace = SELECT, Z/Space = Cross, X = Circle,
  * A = Square, S = Triangle, Q/W = L1/R1, 1/2 = L2/R2. MNR_AUTOPRESS=1 taps Start, then Cross, every
  * 3 seconds (for headless runs). */
-typedef struct { uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; } xi_pad_t;   /* = XINPUT_GAMEPAD */
+typedef input_xpad_t xi_pad_t;   /* = XINPUT_GAMEPAD (input.h) */
 static int xinput_read(uint32_t slot, xi_pad_t *out);
 /* Which XInput slot a port reads: normally slot 0 is player 1 and slot 1 player 2; with a controller from the
  * launcher's Controls page connected (input.c), that one is player 1 and XInput slot 0 is player 2 */
@@ -3684,8 +3684,7 @@ static int key(int vk) {
     return fg && (fg == con || fg == rsx_window) && (GetAsyncKeyState(vk) & 0x8000);
 }
 #else
-/* TODO(linux): SDL backend (step 3.x): keyboard state; no key is ever down until then */
-static int key(int vk) { (void)vk; return 0; }
+static int key(int vk) { return !osk_typing && input_sdl_key(vk); }   /* input_sdl.c: SDL keyboard state, while the window has focus */
 enum { VK_BACK = 0x08, VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28 };   /* the Win32 key codes mnr_key_down(vk) takes */
 #endif
 /* XInput (Xbox-layout controllers: slot 0 is player 1, slot 1 player 2 for split screen), loaded at runtime: buttons
@@ -3708,7 +3707,7 @@ static int xinput_read(uint32_t slot, xi_pad_t *out) {
     return 1;
 }
 #else
-static int xinput_read(uint32_t slot, xi_pad_t *out) { (void)slot; (void)out; return 0; }   /* TODO(linux): SDL backend (step 3.x): game controllers */
+static int xinput_read(uint32_t slot, xi_pad_t *out) { return slot <= 1 && input_gamepad_read(slot, out); }   /* input_sdl.c: SDL gamepads, same values as XInput */
 #endif
 static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualShock 0..255 (y down = 255), with a dead zone */
     if (v > -7849 && v < 7849) return 0x80;
