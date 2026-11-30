@@ -1,0 +1,46 @@
+<UserControl x:Class="MNRLauncher.Pages.CreationsPage"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:MNRLauncher"
+             xmlns:core="using:MNRLauncher.Core">
+    <UserControl.Styles>
+        <Style Selector="StackPanel.side > Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+    </UserControl.Styles>
+    <DockPanel Margin="32,28">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="My creations" Classes="h1"/>
+            <TextBlock Classes="sub" Text="Your characters, karts and tracks as the game saves them. Export one as a .mnrcreation file to share it; importing one puts it where the game finds it."/>
+            <StackPanel Orientation="Horizontal" Margin="0,14,0,14">
+                <Button Content="Import .mnrcreation…" Click="Import_Click"/>
+                <Button Content="Open creations folder" Click="OpenFolder_Click"/>
+                <Button Content="Check my creations" Click="Check_Click"/>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Width="150" Margin="16,0,0,0" Classes="side">
+            <Button Content="Export…" Click="Export_Click"/>
+            <Button Content="Show files" Click="Show_Click"/>
+        </StackPanel>
+        <Grid>
+            <ListBox x:Name="List">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="core:Creation">
+                        <DockPanel>
+                            <Image DockPanel.Dock="Left" Source="{Binding Thumbnail, Converter={x:Static local:Converters.PathToBitmap}, ConverterParameter=144}"
+                                   Width="72" Height="72" Stretch="Uniform" Margin="0,0,12,0"/>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Summary}" Classes="sub"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock x:Name="Empty" Classes="sub" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                       Text="Nothing here yet.&#x0a;Make something in the Creation Station, or import a .mnrcreation file."/>
+        </Grid>
+    </DockPanel>
+</UserControl>

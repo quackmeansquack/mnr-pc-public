@@ -1,0 +1,51 @@
+<UserControl x:Class="MNRLauncher.Pages.ModsPage"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="using:MNRLauncher"
+             xmlns:core="using:MNRLauncher.Core">
+    <UserControl.Styles>
+        <Style Selector="StackPanel.side > Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+    </UserControl.Styles>
+    <DockPanel Margin="32,28">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Mods" Classes="h1"/>
+            <TextBlock Classes="sub" Text="Mods replace game files and apply data patches. Tick to enable; enabled mods load top to bottom, and when two replace the same file the higher one wins. Share a mod as a .mnrmod file."/>
+            <StackPanel Orientation="Horizontal" Margin="0,14,0,14">
+                <Button Content="Import .mnrmod…" Click="Import_Click"/>
+                <Button Content="New mod…" Click="New_Click"/>
+                <Button Content="Open mods folder" Click="OpenFolder_Click"/>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Width="150" Margin="16,0,0,0" Classes="side">
+            <Button Content="Move up" Click="Up_Click"/>
+            <Button Content="Move down" Click="Down_Click"/>
+            <Button Content="Export…" Click="Export_Click"/>
+            <Button Content="Show files" Click="Show_Click"/>
+            <Button Content="Delete" Click="Delete_Click"/>
+        </StackPanel>
+        <Grid>
+            <ListBox x:Name="List">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="core:Mod">
+                        <DockPanel>
+                            <CheckBox DockPanel.Dock="Left" IsChecked="{Binding Enabled, Mode=OneWay}" Click="Toggle" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <Image DockPanel.Dock="Left" Source="{Binding Preview, Converter={x:Static local:Converters.PathToBitmap}, ConverterParameter=128}"
+                                   Width="64" Height="40" Stretch="UniformToFill" Margin="0,0,12,0"/>
+                            <StackPanel>
+                                <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Summary}" Classes="sub"/>
+                                <TextBlock Text="{Binding Info.Description}" Classes="sub" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock x:Name="Empty" Classes="sub" FontSize="14" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                       Text="No mods yet.&#x0a;Import a .mnrmod file, or make one with “New mod…”."/>
+        </Grid>
+    </DockPanel>
+</UserControl>

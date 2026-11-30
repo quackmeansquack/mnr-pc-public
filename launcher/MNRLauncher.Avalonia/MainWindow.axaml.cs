@@ -121,14 +121,14 @@ public partial class MainWindow : Window
         [NavPlay] = () => Placeholder("Play", "5.3b-1"),   // new PlayPage()
         // ---- 5.3b-3
         [NavCreations] = () => new TabsPage(
-            ("Browse online", () => Placeholder("Browse online", "5.3b-3")),   // new BrowsePage()
-            ("Installed and mine", () => Placeholder("Installed and mine", "5.3b-3"))),   // new CreationsPage()
+            ("Browse online", () => new BrowsePage()),
+            ("Installed and mine", () => new CreationsPage())),
         // ---- 5.3b-3
-        [NavMods] = () => Placeholder("Mods", "5.3b-3"),   // new ModsPage()
+        [NavMods] = () => new ModsPage(),
         // ---- 5.3b-3
         [NavProfiles] = () => new TabsPage(
-            ("Accounts", () => Placeholder("Accounts", "5.3b-3")),   // new AccountsPage()
-            ("Save profiles", () => Placeholder("Save profiles", "5.3b-3"))),   // new SavesPage()
+            ("Accounts", () => new AccountsPage()),
+            ("Save profiles", () => new SavesPage())),
         // ---- 5.3b-2
         [NavSettings] = () => new TabsPage(
             ("Game", () => Placeholder("Game", "5.3b-2")),   // new GameSettings()

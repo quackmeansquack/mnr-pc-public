@@ -1,0 +1,43 @@
+<UserControl x:Class="MNRLauncher.Pages.SavesPage"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:core="using:MNRLauncher.Core">
+    <UserControl.Styles>
+        <Style Selector="StackPanel.side > Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+    </UserControl.Styles>
+    <DockPanel Margin="32,28">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Save profiles" Classes="h1"/>
+            <TextBlock Classes="sub" Text="Keep separate saves and switch between them, like instances: a fresh game to test the intro, a copy of your career before trying something risky. The game uses the profile marked IN USE. Creations and mods are shared by all profiles."/>
+            <StackPanel Orientation="Horizontal" Margin="0,14,0,14">
+                <Button Content="New empty profile…" Click="New_Click"/>
+                <Button Content="Duplicate selected…" Click="Duplicate_Click"/>
+                <Button Content="Back up now" Click="Backup_Click"/>
+                <Button Content="Open backups" Click="OpenBackups_Click"/>
+            </StackPanel>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Width="150" Margin="16,0,0,0" Classes="side">
+            <Button Content="Use this profile" Classes="primary" Click="Use_Click"/>
+            <Button Content="Rename…" Click="Rename_Click"/>
+            <Button Content="Open folder" Click="Open_Click"/>
+            <Button Content="Delete" Click="Delete_Click"/>
+        </StackPanel>
+        <ListBox x:Name="List" DoubleTapped="List_DoubleTapped">
+            <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="core:Profile">
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" Foreground="{DynamicResource Good}" FontWeight="Bold" FontSize="11" VerticalAlignment="Center"/>
+                        <StackPanel>
+                            <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Summary}" Classes="sub"/>
+                        </StackPanel>
+                    </DockPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </DockPanel>
+</UserControl>
