@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include "runtime.h"
+#include "plat.h"
 #include "host.h"
 #include "present.h"
 #include "net.h"
@@ -255,7 +256,7 @@ static void cell_sysutil_register_callback(ctx_t *c) {   /* (slot, func opd, use
 #define CELL_ESRCH     0x80010005u
 #define CELL_EAGAIN    0x80010001u
 
-typedef struct { ctx_t ctx; HANDLE h; uint32_t entry; uint64_t exit_value; char name[32]; } pthr_t;
+typedef struct { ctx_t ctx; plat_thread_t *h; uint32_t entry; uint64_t exit_value; char name[32]; } pthr_t;
 #define MAX_KOBJ 65536
 static void *kobj[MAX_KOBJ];            /* kernel objects by (id & 0xFFFF) */
 static uint32_t kobj_next = 1;
@@ -616,7 +617,7 @@ static DWORD WINAPI watchdog_thread(void *p) {   /* MNR_DUMP_AFTER=<s>, optional
     return 0;
 }
 
-static DWORD WINAPI ppu_thread_main(void *p) {
+static int ppu_thread_main(void *p) {
     pthr_t *t = p;
     crash_ctx = &t->ctx;
     thread_register(&t->ctx, t->name);
@@ -639,8 +640,7 @@ static uint32_t ppu_thread_spawn(uint32_t opd, uint64_t arg, uint32_t stack, con
     t->ctx.thread_id = id;
     snprintf(t->name, sizeof t->name, "%s", name);
     printf("[thread] create 0x%08x '%s' entry 0x%08x stack 0x%x\n", id, name, t->entry, stack);
-    t->h = CreateThread(NULL, 64 << 20, ppu_thread_main, t, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-    return t->h ? id : 0;
+    return plat_thread_create(&t->h, ppu_thread_main, t, 64 << 20, PLAT_THREAD_STACK_RESERVE) ? id : 0;
 }
 static void sys_ppu_thread_create(ctx_t *c) {   /* (u64 *id, opd entry, u64 arg, prio, stacksize, flags, name) */
     uint32_t opd = ARG32(1), stack = ARG32(4) ? ARG32(4) : 0x10000;
@@ -663,7 +663,7 @@ static void ppu_thread_exit(ctx_t *c) {   /* syscall 41 and sysPrxForUser::sys_p
     if (c->thread_id == 0) { printf("main thread exit(0x%llx)\n", (unsigned long long)ARG(0)); fflush(stdout); exit(0); }
     ((pthr_t *)kobj_get((uint32_t)c->thread_id))->exit_value = ARG(0);
     printf("[thread] exit 0x%08llx\n", (unsigned long long)c->thread_id);
-    ExitThread(0);
+    plat_thread_exit();
 }
 static void sys_ppu_thread_get_id_r(ctx_t *c) { st_u64(ARG32(0), c->thread_id ? c->thread_id : 0x01000500); RET(0); }
 
@@ -1088,8 +1088,8 @@ static void gcm_get_tiled_pitch(ctx_t *c) {
  * time blocked in Present (GPU backlog), and the busiest guest threads by CPU time - so any machine's log shows its bottleneck */
 typedef struct { uint32_t hist[256]; long frames; double t0, gpu, pres; long gpuf; uint64_t thr[128], proc; long shc, shus, shskip, shwait; } perf_win_t;
 static perf_win_t perf_w, perf_s;   /* window, session */
-static SRWLOCK perf_lock = SRWLOCK_INIT;
-static double perf_now(void) { static LARGE_INTEGER f; LARGE_INTEGER t; if (!f.QuadPart) QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return (double)t.QuadPart / f.QuadPart; }
+static plat_rwlock_t perf_lock = PLAT_RWLOCK_INIT;
+static double perf_now(void) { return plat_seconds(); }
 static uint64_t ft64(FILETIME a) { return ((uint64_t)a.dwHighDateTime << 32) | a.dwLowDateTime; }
 static uint64_t thr_cpu(HANDLE h) { FILETIME c, e, k, u; return h && GetThreadTimes(h, &c, &e, &k, &u) ? ft64(k) + ft64(u) : 0; }
 static uint64_t proc_cpu(void) { FILETIME c, e, k, u; return GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u) ? ft64(k) + ft64(u) : 0; }
@@ -1144,7 +1144,7 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
 void perf_frame(void) {   /* each displayed frame (present.c): frame times as seen on screen */
     static double last;
     double now = perf_now();
-    AcquireSRWLockExclusive(&perf_lock);
+    plat_rwlock_lock(&perf_lock);
     if (!last) { perf_start(&perf_w, now); perf_start(&perf_s, now); }
     else {
         int ms = (int)((now - last) * 1000.0); if (ms > 255) ms = 255;
@@ -1152,9 +1152,9 @@ void perf_frame(void) {   /* each displayed frame (present.c): frame times as se
         if (now - perf_w.t0 >= 30) { perf_report(&perf_w, now, "last"); perf_start(&perf_w, now); }
     }
     last = now;
-    ReleaseSRWLockExclusive(&perf_lock);
+    plat_rwlock_unlock(&perf_lock);
 }
-static void perf_exit(void) { AcquireSRWLockExclusive(&perf_lock); perf_report(&perf_s, perf_now(), "session"); ReleaseSRWLockExclusive(&perf_lock); fflush(stdout); }
+static void perf_exit(void) { plat_rwlock_lock(&perf_lock); perf_report(&perf_s, perf_now(), "session"); plat_rwlock_unlock(&perf_lock); fflush(stdout); }
 
 static void watch_init(void);
 static void gcm_set_flip_command(ctx_t *c) {   /* _cellGcmSetFlipCommand(ctx, id): queue a flip in the stream */
@@ -4273,7 +4273,7 @@ static void hle_syscall_inner(ctx_t *c) {
     case 44: {                                     /* sys_ppu_thread_join(id, *value) */
         pthr_t *t = kobj_get(ARG32(0));
         if (!t) { RET(CELL_ESRCH); return; }
-        WaitForSingleObject(t->h, INFINITE);
+        plat_thread_wait(t->h, PLAT_INFINITE);
         if (ARG32(1)) st_u64(ARG32(1), t->exit_value);
         RET(0);
         return;
