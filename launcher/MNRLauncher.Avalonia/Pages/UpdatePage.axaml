@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MNRLauncher.Pages.UpdatePage">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel Margin="32,28" MaxWidth="760" HorizontalAlignment="Left">
+            <TextBlock Text="Install &amp; updates" Classes="h1"/>
+            <TextBlock x:Name="Intro" Classes="sub" Text="The game, the native build and this launcher come from the releases of your private GitHub repository. Only files that changed are downloaded."/>
+
+            <StackPanel x:Name="GithubPanel">
+                <TextBlock Text="GITHUB" Classes="h2"/>
+                <Grid HorizontalAlignment="Left" ColumnDefinitions="150,380" RowDefinitions="Auto,Auto">
+                    <TextBlock Text="Repository" VerticalAlignment="Center"/>
+                    <TextBox x:Name="Repo" Grid.Column="1" Margin="0,2" ToolTip.Tip="owner/name, e.g. quack/mnr-pc"/>
+                    <TextBlock Text="Access token" Grid.Row="1" VerticalAlignment="Center"/>
+                    <TextBox x:Name="Token" Grid.Row="1" Grid.Column="1" Margin="0,2" PasswordChar="●"/>
+                </Grid>
+                <TextBlock x:Name="TokenState" Classes="sub" Margin="0,4,0,0"/>
+                <TextBlock x:Name="TokenHelp" Classes="sub" Margin="0,2,0,0" Text="Token: github.com &gt; Settings &gt; Developer settings &gt; Fine-grained tokens, access to this repository only, permission Contents: Read-only. It is stored encrypted for this user."/>
+            </StackPanel>
+
+            <TextBlock Text="INSTALL FOLDER" Classes="h2"/>
+            <StackPanel Orientation="Horizontal">
+                <TextBox x:Name="Folder" Width="420"/>
+                <Button Content="Browse..." Click="Browse_Click" Margin="8,0,0,0"/>
+            </StackPanel>
+            <TextBlock x:Name="FolderState" Classes="sub" Margin="0,4,0,0"/>
+
+            <StackPanel Orientation="Horizontal" Margin="0,18,0,0">
+                <Button x:Name="CheckButton" Content="Check for updates" Click="Check_Click" Margin="0,0,8,0"/>
+                <Button x:Name="ApplyButton" Content="Install / update" Classes="primary" Click="Apply_Click" IsEnabled="False"/>
+                <Button x:Name="CancelButton" Content="Cancel" Click="Cancel_Click" Margin="8,0,0,0" IsVisible="False"/>
+            </StackPanel>
+            <ProgressBar x:Name="Bar" Height="10" Margin="0,14,0,0" Maximum="1000" IsVisible="False"/>
+            <TextBlock x:Name="Status" Margin="0,8,0,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="Notes" Classes="sub" Margin="0,8,0,0"/>
+
+            <TextBlock Text="DLC" Classes="h2" Margin="0,24,0,0"/>
+            <TextBlock Classes="sub" Margin="0,4,0,0" Text="Install your own ModNation Racers DLC from its PS3 package (.pkg) files. Their license files (DRM-*.EDAT) are added to the game; the game's own files are never replaced. Debug packages (for DLC) are also supported. Put each DLC's license from your account (its .rap file, named after the content id, e.g. UP9000-BCUS98167_00-PMODNATION000010.rap) next to its package: the DLC is then unlocked. DLC of the EU, Asian or Japanese game works too."/>
+            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                <Button Content="Install DLC package..." Click="InstallPkg_Click"/>
+            </StackPanel>
+            <TextBlock x:Name="PkgStatus" Classes="sub" Margin="0,6,0,0"/>
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>
