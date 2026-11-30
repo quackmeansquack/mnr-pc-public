@@ -433,9 +433,9 @@ project (drop `CliShims.cs`), update `README.md`/`publish_public.py` texts ("C#,
 
 ## 7. Open questions for the user
 
-1. **Linux edition:** public edition only (the player's disc, built locally)? The private edition would need prebuilt
-   Linux `mnr` packs in the private releases (`platforms` in the manifest supports it).
-2. **Launcher distribution on Linux:** a single executable `MNRLauncher-linux-x64` (as on Windows), a `.tar.gz` with a
+1. **Linux edition:** DECIDED (user, 2026-11-30): public edition only. The private edition stays Windows-only; adding it
+   later would need prebuilt Linux `mnr` packs in the private releases (`platforms` in the manifest supports it).
+2. **Launcher distribution on Linux:** DECIDED (user, 2026-11-30): `.tar.gz` with a `.desktop` file and icon. a single executable `MNRLauncher-linux-x64` (as on Windows), a `.tar.gz` with a
    `.desktop` file and icon, an AppImage, or Flatpak? (Flatpak's sandbox would make building with the host's clang
    awkward; the single file is the simplest.)
 3. **Desktop entry:** should the launcher add itself to the applications menu on first start?
