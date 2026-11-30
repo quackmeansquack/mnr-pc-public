@@ -1,8 +1,10 @@
 /* Direct3D 11 RSX backend (rsx_d3d.c), selected with MNR_RSX=d3d. */
 #pragma once
 #include <stdint.h>
+#ifdef _WIN32
 #include <windows.h>
 int rsx_d3d_init(HWND window);
+#endif
 int rsx_d3d_draw(unsigned prim, const uint32_t *elems, uint32_t nelems);   /* 1 = handled */
 int rsx_d3d_clear(uint32_t mask);
 void rsx_d3d_zpass_enable(int on);   /* occlusion counting (SET_ZPASS_PIXEL_COUNT_ENABLE, CLEAR_REPORT_VALUE, GET_REPORT) */

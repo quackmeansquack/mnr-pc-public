@@ -1,3 +1,5 @@
+/* Windows-only for now; Linux: SDL capture in audio_sdl.c (3.2) */
+#ifdef _WIN32
 /* cellVoice: the PS3 voice service, as sys_audio's voice process runs it. Every 20 ms (320 samples at 16 kHz) each
  * input port gets its samples (IN_MIC: the PC's default recording device; IN_VOICE: CELP frames the game wrote,
  * decoded; IN_PCMAUDIO: PCM the game wrote), and each output port the mix of the inputs connected to it (OUT_VOICE:
@@ -599,3 +601,4 @@ uint32_t voice_attr(uint32_t id, uint32_t attr, uint32_t *value, int set) {   /*
     ReleaseSRWLockExclusive(&lock);
     return r;
 }
+#endif /* _WIN32 */

@@ -1,3 +1,5 @@
+/* Windows-only for now; Linux: audio_sdl.c (3.2) */
+#ifdef _WIN32
 /* cellAudio: up to 8 ports, each a ring of nBlock blocks of 256 samples x nChannel big-endian floats in
  * guest memory, with a 64-bit read index the game polls. A host thread advances every started port's
  * read index at the console's rate (48 kHz, 256-sample blocks = 5.33 ms), mixes the block it just
@@ -390,3 +392,4 @@ int audio_port_close(uint32_t port) {
     return 0;
 }
 int audio_port_level(uint32_t port, float level) { if (port >= MAX_PORTS) return -1; ports[port].level = level; return 0; }
+#endif /* _WIN32 */

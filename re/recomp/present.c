@@ -1,3 +1,5 @@
+/* Windows-only for now; Linux: present_sdl.c (3.1) */
+#ifdef _WIN32
 /* Shows the RSX display buffer: a plain Win32 window blitting the A8R8G8B8 framebuffer from guest
  * RSX local memory with GDI. MNR_HEADLESS=1 disables the window. MNR_SHOT=<n>[,<n>...] saves the
  * displayed buffer at those flip numbers as shot_<n>.bmp in the working directory. */
@@ -178,3 +180,4 @@ void rsx_present(uint32_t buffer) {
     ReleaseSRWLockExclusive(&px_lock);
     if (wnd) InvalidateRect(wnd, NULL, FALSE);
 }
+#endif /* _WIN32 */

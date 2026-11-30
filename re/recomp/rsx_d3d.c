@@ -1,3 +1,5 @@
+/* Windows-only for now; Linux: rsx_vk.c (4.x) */
+#ifdef _WIN32
 /* Direct3D 11 backend for the RSX (MNR_RSX=d3d).
  *
  * The front end is shared with the software renderer: rsx.c tracks method state and rsx_render.c
@@ -2910,3 +2912,4 @@ int rsx_d3d_init(HWND window) {
     }
     return 0;
 }
+#endif /* _WIN32 */
