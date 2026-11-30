@@ -16,6 +16,9 @@
 #include <math.h>
 #include <ctype.h>
 #include <stdlib.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 #include "runtime.h"
 #include "plat.h"
 #include "host.h"
@@ -3993,8 +3996,9 @@ static void cell_fs_read(ctx_t *c) {   /* (fd, buf, nbytes, *nread) */
         fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (win32 %lu)\n", bn, want,
                 ferror(h->f) ? ", error" : " at end of file", (unsigned long)GetLastError());
 #else
-        fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (errno %d)\n", bn, want,
-                ferror(h->f) ? ", error" : " at end of file", errno);
+        { int err = errno;   /* fread's error (kept before anything else can change it) */
+          fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (%s)\n", bn, want,
+                  ferror(h->f) ? ", error" : " at end of file", ferror(h->f) && err ? strerror(err) : "no error"); }
 #endif
     }
     plat_ww_mark(gp(ARG32(1)), n);
@@ -4724,8 +4728,17 @@ static const char *lua_global_string(ctx_t *c, uint32_t L, const char *g, char *
 static void log_drain(void);
 static void crash_handler(const plat_fault_t *f) {
     log_drain();
+#ifdef _WIN32
     fprintf(stderr, "\n*** host exception 0x%08x at host pc %p (addr2line -e mnr.exe 0x%llx)\n",
             (unsigned)f->code, f->pc, (unsigned long long)plat_pc_to_exe_addr(f->pc));
+#else   /* f->code is the signal number; the launcher's bug report greps for the "*** host exception" prefix */
+    {
+        const char *sn = f->code == SIGSEGV ? "SIGSEGV" : f->code == SIGBUS ? "SIGBUS" : f->code == SIGILL ? "SIGILL" :
+                         f->code == SIGFPE ? "SIGFPE" : f->code == SIGTRAP ? "SIGTRAP" : "?";
+        fprintf(stderr, "\n*** host exception: signal %u (%s) at host pc %p (addr2line -e mnr 0x%llx)\n",
+                (unsigned)f->code, sn, f->pc, (unsigned long long)plat_pc_to_exe_addr(f->pc));
+    }
+#endif
     fprintf(stderr, "    thread '%s' (guest thread 0x%08llx, lr %08llx, r1 %08llx, r3 %08llx)\n", my_treg ? my_treg->name : "?",
             crash_ctx ? (unsigned long long)crash_ctx->thread_id : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->lr : 0ULL,
             crash_ctx ? (unsigned long long)crash_ctx->r[1] : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->r[3] : 0ULL);
@@ -4738,6 +4751,9 @@ static void crash_handler(const plat_fault_t *f) {
         else
             fprintf(stderr, "    %s of host address %p (outside guest memory)\n", f->is_write ? "write" : "read", (void *)a);
     }
+#ifndef _WIN32
+    else fprintf(stderr, "    not a memory access (illegal instruction, arithmetic error or breakpoint): no fault address\n");   /* PLAT_FAULT_OTHER / _STEP */
+#endif
     fprintf(stderr, "    last functions entered on this thread (oldest first, function<-caller):\n     ");
     for (unsigned i = 0; i < 32; i++) {
         uint64_t e = trace_ring[(trace_pos + i) & 31];
@@ -4947,11 +4963,33 @@ static int pgo_exit_thread(void *p) {
     plat_exit_now(0);
 }
 #endif
+static int guest_main(int argc, char **argv);   /* everything the process does once its fault hooks are in (below) */
+#ifndef _WIN32
+/* The generated code nests calls very deeply: Windows links the exe with a 256 MB main stack (-Wl,--stack), but the main
+ * thread of a Linux process is limited by RLIMIT_STACK (8 MB by default). So on Linux the guest's main PPU work runs
+ * on a thread of its own (plat_thread_create: stack 0 = PLAT_STACK_DEFAULT, 256 MB, with its own alternate signal
+ * stack) and the real main thread only waits for it and returns its exit code, as main used to return it. */
+static int guest_argc, guest_rc;
+static char **guest_argv;
+static int guest_thread(void *p) { (void)p; guest_rc = guest_main(guest_argc, guest_argv); return 0; }
+#endif
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s EBOOT.elf [file.LBIN ...]\n", argv[0]); return 1; }
     log_async_setup();
     plat_timer_hires_begin();   /* 1 ms timer resolution: guest sleeps and timed waits are short */
-    plat_crash_install(crash_handler);
+    plat_crash_install(crash_handler);   /* on the main thread (Linux: it gets its alternate signal stack here) */
+#ifdef _WIN32
+    return guest_main(argc, argv);
+#else
+    guest_argc = argc; guest_argv = argv;
+    plat_thread_t *t = NULL;
+    if (!plat_thread_create(&t, guest_thread, NULL, 0, 0)) { fprintf(stderr, "cannot start the guest main thread\n"); return 1; }
+    plat_thread_wait(t, PLAT_INFINITE);
+    plat_thread_release(t);
+    return guest_rc;   /* (a guest exit() or plat_exit_now() ends the process from the guest thread before this) */
+#endif
+}
+static int guest_main(int argc, char **argv) {
     guest_mem = plat_mem_reserve(0x100000000ULL, PLAT_MEM_WRITE_WATCH);
     if (!guest_mem || !plat_mem_commit(guest_mem, COMMIT)) {
         fprintf(stderr, "cannot reserve guest memory\n"); return 1;
