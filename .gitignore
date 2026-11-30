@@ -11,6 +11,7 @@ re/recomp/out_linux/
 re/recomp/out_v111_linux/
 re/recomp/out_hostcheck_*/
 re/shadercache/
+/shadercache/
 tools/
 extracted/
 hdd0/
