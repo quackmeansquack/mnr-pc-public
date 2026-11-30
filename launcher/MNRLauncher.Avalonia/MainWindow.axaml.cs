@@ -99,7 +99,7 @@ public partial class MainWindow : Window
 
         pages = BuildPages();
 #if PUBLIC_EDITION
-        pages[NavSetup] = () => Placeholder("Setup", "5.3b-1");   // 5.3b-1: new SetupPage() (the player's own game files, and the build made on this PC)
+        pages[NavSetup] = () => new SetupPage();   // the player's own game files, and the build made on this PC (5.3b-1)
         NavSetup.IsVisible = true;
 #endif
         Updater.CleanUpOldLauncher();
@@ -118,7 +118,7 @@ public partial class MainWindow : Window
     Dictionary<RadioButton, Func<Control>> BuildPages() => new()
     {
         // ---- 5.3b-1
-        [NavPlay] = () => Placeholder("Play", "5.3b-1"),   // new PlayPage()
+        [NavPlay] = () => new PlayPage(),
         // ---- 5.3b-3
         [NavCreations] = () => new TabsPage(
             ("Browse online", () => new BrowsePage()),
@@ -139,7 +139,7 @@ public partial class MainWindow : Window
             ("Appearance", () => Placeholder("Appearance", "5.3b-2")),   // new AppearanceSettings()
             ("Advanced", () => Placeholder("Advanced", "5.3b-2"))),   // new AdvancedSettings()
         // ---- 5.3b-1
-        [NavUpdate] = () => Placeholder("Updates", "5.3b-1"),   // new UpdatePage()
+        [NavUpdate] = () => new UpdatePage(),
     };
 
     /// <summary>The page shown until its work item ports it: a title and a sample of the launcher's styles, so --shot shows
