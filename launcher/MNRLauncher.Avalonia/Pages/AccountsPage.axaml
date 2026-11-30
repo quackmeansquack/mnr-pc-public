@@ -1,0 +1,69 @@
+<UserControl x:Class="MNRLauncher.Pages.AccountsPage"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:core="using:MNRLauncher.Core">
+    <UserControl.Styles>
+        <Style Selector="StackPanel.side > Button">
+            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+    </UserControl.Styles>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <DockPanel Margin="32,28">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Accounts" Classes="h1"/>
+            <TextBlock Classes="sub" Text="Keep several RPCN accounts and switch between them. The game plays online as the account marked IN USE. An account can bring its own save profile with it, so each one keeps its own career."/>
+            <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1" Padding="14,10" Margin="0,14,0,14">
+                <StackPanel>
+                    <TextBlock Text="ADD AN ACCOUNT" Classes="h2" Margin="0,0,0,2"/>
+                    <TextBlock Classes="sub" Margin="0,0,0,6" Text="Have an RPCN account? Enter it and press Add account. New to RPCN? Fill in a user name, password and e-mail and press Create new account: RPCN e-mails a token; put it in the token field and press Add account."/>
+                    <Grid HorizontalAlignment="Left" ColumnDefinitions="150,280" RowDefinitions="Auto,Auto,Auto,Auto,Auto">
+                        <TextBlock Text="RPCN user name" VerticalAlignment="Center"/>
+                        <TextBox x:Name="NewUser" Grid.Column="1" Margin="0,2"/>
+                        <TextBlock Text="Password" Grid.Row="1" VerticalAlignment="Center"/>
+                        <TextBox x:Name="NewPassword" Grid.Row="1" Grid.Column="1" Margin="0,2" PasswordChar="●"/>
+                        <TextBlock Text="E-mail token (if any)" Grid.Row="2" VerticalAlignment="Center"/>
+                        <TextBox x:Name="NewToken" Grid.Row="2" Grid.Column="1" Margin="0,2"/>
+                        <TextBlock Text="RPCN server" Grid.Row="3" VerticalAlignment="Center"/>
+                        <TextBox x:Name="NewHost" Grid.Row="3" Grid.Column="1" Margin="0,2"/>
+                        <TextBlock Text="E-mail (new account)" Grid.Row="4" VerticalAlignment="Center"/>
+                        <TextBox x:Name="NewEmail" Grid.Row="4" Grid.Column="1" Margin="0,2"/>
+                    </Grid>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button Content="Add account" Classes="primary" Click="Add_Click"/>
+                        <Button Content="Create new account" Click="Create_Click"/>
+                        <Button Content="Import from RPCS3" Click="Import_Click" Margin="0"/>
+                        <TextBlock x:Name="AddStatus" Classes="sub" VerticalAlignment="Center" Margin="10,0,0,0" MaxWidth="420"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Right" Width="190" Margin="16,0,0,0" Classes="side">
+            <Button Content="Use this account" Classes="primary" Click="Use_Click"/>
+            <Button Content="Test sign-in" Click="Test_Click"/>
+            <Button Content="Resend e-mail token" Click="Resend_Click"/>
+            <TextBlock Text="Saves for this account" Classes="sub" Margin="0,8,0,2"/>
+            <ComboBox x:Name="SaveFor" SelectionChanged="SaveFor_Changed" Margin="0,0,0,6" HorizontalAlignment="Stretch"/>
+            <Button Content="Remove" Click="Remove_Click" Margin="0,8,0,6"/>
+            <TextBlock x:Name="Status" Classes="sub" Margin="0,8,0,0"/>
+        </StackPanel>
+        <Grid MinHeight="80">
+            <ListBox x:Name="List" DoubleTapped="List_DoubleTapped" SelectionChanged="List_SelectionChanged">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="core:Account">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Right" Text="{Binding Badge}" Foreground="{DynamicResource Good}" FontWeight="Bold" FontSize="11" VerticalAlignment="Center"/>
+                            <StackPanel>
+                                <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold"/>
+                                <TextBlock Text="{Binding Summary}" Classes="sub"/>
+                            </StackPanel>
+                        </DockPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <TextBlock x:Name="Empty" Classes="sub" Text="No accounts yet: add one above, or import the one RPCS3 uses." HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Grid>
+    </DockPanel>
+    </ScrollViewer>
+</UserControl>
