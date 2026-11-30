@@ -164,6 +164,11 @@ size_t plat_page_size(void);                          /* GetSystemInfo dwPageSiz
 int  plat_ww_collect(void *addr, size_t size, void **pages, size_t *count);
 void plat_ww_external_begin(void *addr, size_t size); /* before a kernel write into the range: POSIX makes the pages writable and keeps them so until plat_ww_mark; Windows: nothing */
 void plat_ww_mark(void *addr, size_t size);           /* after it: report every page of the range as written (Windows: one user-mode write per page) */
+/* Bracket rules: every plat_ww_external_begin needs a plat_ww_mark on the SAME thread with the SAME start address (size
+ * may be smaller); a page left inside an open bracket is never re-protected (POSIX), so later writes go unseen.
+ * POSIX also reports freshly committed / protect(RW) pages once on the first collect (a superset of Windows: safe for
+ * cache invalidation). plat_mem_protect takes per-word spin locks: don't call it from an async signal that may interrupt
+ * a collect/commit/protect on the same thread. */
 
 /* ------------------------------------------------------------------ faults */
 enum { PLAT_FAULT_ACCESS = 1, PLAT_FAULT_STEP = 2, PLAT_FAULT_OTHER = 3 };
