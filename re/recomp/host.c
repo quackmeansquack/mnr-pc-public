@@ -11,6 +11,7 @@
 #include <mmsystem.h>
 #endif
 #include <stdio.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <math.h>
 #include <ctype.h>
@@ -21,7 +22,14 @@
 #include "present.h"
 #include "net.h"
 #include "rsx.h"
-#include "rsx_d3d.h"
+#ifdef _WIN32
+#include "rsx_d3d.h"   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
+#define RSX_LAZY_SERVICE()    do { if (rsx_lazy_req) rsx_d3d_lazy_service(); } while (0)   /* another thread touched a surface the GPU owns */
+#define RSX_FLUSH(from, a, n) do { rsx_d3d_flush_from = (from); rsx_d3d_flush_range((a), (n)); } while (0)   /* write the GPU's surfaces back to guest memory */
+#else
+#define RSX_LAZY_SERVICE()    ((void)0)   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
+#define RSX_FLUSH(from, a, n) ((void)0)
+#endif
 #include "spu.h"
 
 uint8_t *guest_mem;
@@ -34,13 +42,194 @@ static char mnr_root[PLAT_PATH_MAX];                   /* the MNR folder (set in
 const char *mnr_root_dir(void) { return mnr_root[0] ? mnr_root : "."; }
 const char *mnr_settings_path(void) {               /* the PC build's own settings (volume, push to talk) */
     static char p[PLAT_PATH_MAX + 32];
-    if (!p[0]) snprintf(p, sizeof p, "%s\\pc_settings.ini", mnr_root[0] ? mnr_root : ".");
+    if (!p[0]) snprintf(p, sizeof p, "%s" PLAT_SEP_STR "pc_settings.ini", mnr_root[0] ? mnr_root : ".");
     return p;
 }
 static int fs_host_path(const char *g, char *out, size_t cap);   /* cellFs path mapping (below) */
 static int fs_host_path_read(const char *g, char *out, size_t cap);   /* the same, preferring files from enabled mods */
 static void fs_mkdirs(const char *path);
 static int fs_writable(const char *host);   /* only hdd0/hdd1 may be modified */
+
+#define PSEP PLAT_SEP_STR   /* the host path separator inside string literals: "%s" PSEP "logs" */
+/* The last '/' or '\\' of a path (both separate directories on Windows; our own Linux paths only hold '/'). */
+static char *fs_last_sep(const char *s) {
+    const char *a = strrchr(s, '/'), *b = strrchr(s, '\\');
+    return (char *)(a && b ? (a > b ? a : b) : a ? a : b);
+}
+/* ---- fs_ci begin: case-insensitive host path lookup (the resolver test extracts this region) -------------------
+ * Windows filesystems ignore case, Linux ones do not, and the game asks for files in whatever case it likes while the
+ * disc's files are mostly UPPERCASE. fs_ci_resolve(path, cap) rewrites the existing components of a host path to the
+ * case on disk: if the exact path exists it is kept; otherwise the deepest existing ancestor is found, and each
+ * further component is matched case-insensitively (ASCII) against that directory's listing. A component with no match
+ * (a file about to be created) and everything after it keep the caller's spelling. Directory listings are cached
+ * (sorted by lower-cased name, binary search): the game opens thousands of files. Rules for the cache:
+ *   - fs_ci_changed(path) must follow every create / delete / rename / mkdir the runtime does at a host path: it drops
+ *     the listing of the path's directory and of every directory below the path (case-insensitive compare);
+ *   - a lookup that misses in a cached listing re-reads the directory once if its mtime moved (changes by other
+ *     programs, to the second);
+ *   - lookups take the shared lock; loading, inserting and dropping take it exclusively. */
+#ifdef _WIN32
+#define fs_ci_resolve(p, cap) ((void)(p), (void)(cap), 1)   /* NTFS ignores case: paths are used as they are */
+#define fs_ci_changed(p)      ((void)(p))
+#else
+typedef struct { char *fold, *name; } fsci_ent_t;
+typedef struct fsci_dir { struct fsci_dir *next; char *path; int64_t mtime; uint32_t n; fsci_ent_t *e; } fsci_dir_t;
+#define FSCI_BUCKETS 256
+static fsci_dir_t *fsci_tab[FSCI_BUCKETS];
+static plat_rwlock_t fsci_lock = PLAT_RWLOCK_INIT;
+static unsigned fsci_hash(const char *s) { unsigned h = 2166136261u; for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u; return h % FSCI_BUCKETS; }
+static char fsci_lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+static int fsci_cmp(const void *a, const void *b) {
+    const fsci_ent_t *x = a, *y = b; int r = strcmp(x->fold, y->fold);
+    return r ? r : strcmp(x->name, y->name);
+}
+static void fsci_free(fsci_dir_t *d) {
+    for (uint32_t i = 0; i < d->n; i++) { free(d->e[i].fold); free(d->e[i].name); }
+    free(d->e); free(d->path); free(d);
+}
+static fsci_dir_t *fsci_read(const char *path) {   /* list a directory; NULL when it cannot be read */
+    plat_stat_t st; int64_t mt = plat_stat(path, &st) ? st.mtime : 0;   /* before the listing: a change in between shows up as a newer mtime */
+    plat_dir_t *h = plat_dir_open(path, NULL);
+    if (!h) return NULL;
+    fsci_dir_t *d = calloc(1, sizeof *d);
+    plat_dirent_t *de = malloc(sizeof *de);
+    size_t cap = 0;
+    if (!d || !de) { plat_dir_close(h); free(d); free(de); return NULL; }
+    d->path = strdup(path); d->mtime = mt;
+    while (plat_dir_next(h, de)) {
+        if (!strcmp(de->name, ".") || !strcmp(de->name, "..")) continue;
+        if (d->n == cap) {
+            cap = cap ? cap * 2 : 64;
+            fsci_ent_t *ne = realloc(d->e, cap * sizeof *ne);
+            if (!ne) break;
+            d->e = ne;
+        }
+        char *nm = strdup(de->name), *fo = strdup(de->name);
+        if (!nm || !fo) { free(nm); free(fo); break; }
+        for (char *q = fo; *q; q++) *q = fsci_lc(*q);
+        d->e[d->n].name = nm; d->e[d->n].fold = fo; d->n++;
+    }
+    plat_dir_close(h); free(de);
+    if (d->n > 1) qsort(d->e, d->n, sizeof *d->e, fsci_cmp);
+    return d;
+}
+static fsci_dir_t *fsci_get(const char *path) {   /* lock held */
+    for (fsci_dir_t *d = fsci_tab[fsci_hash(path)]; d; d = d->next) if (!strcmp(d->path, path)) return d;
+    return NULL;
+}
+static int fsci_search(const fsci_dir_t *d, const char *comp, char *out, size_t cap) {   /* lock held; 1 found */
+    char fold[PLAT_PATH_MAX]; size_t i = 0;
+    for (; comp[i] && i + 1 < sizeof fold; i++) fold[i] = fsci_lc(comp[i]);
+    if (comp[i]) return 0;
+    fold[i] = 0;
+    uint32_t lo = 0, hi = d->n;
+    while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (strcmp(d->e[mid].fold, fold) < 0) lo = mid + 1; else hi = mid; }
+    const fsci_ent_t *pick = NULL;
+    for (uint32_t k = lo; k < d->n && !strcmp(d->e[k].fold, fold); k++) {   /* the exact spelling wins among names that differ only in case */
+        if (!pick) pick = &d->e[k];
+        if (!strcmp(d->e[k].name, comp)) { pick = &d->e[k]; break; }
+    }
+    if (!pick || strlen(pick->name) >= cap) return 0;
+    strcpy(out, pick->name);
+    return 1;
+}
+static void fsci_drop_exact(const char *path) {
+    plat_rwlock_lock(&fsci_lock);
+    for (fsci_dir_t **pp = &fsci_tab[fsci_hash(path)]; *pp; pp = &(*pp)->next)
+        if (!strcmp((*pp)->path, path)) { fsci_dir_t *d = *pp; *pp = d->next; fsci_free(d); break; }
+    plat_rwlock_unlock(&fsci_lock);
+}
+/* 1 = comp found in dir (its spelling on disk is in out), 0 = no such entry, -1 = dir cannot be listed */
+static uint32_t fsci_gen;   /* bumped by every fs_ci_changed: a listing read before a change must not be cached after it */
+static int fsci_find(const char *dir, const char *comp, char *out, size_t cap) {
+    plat_rwlock_lock_shared(&fsci_lock);
+    fsci_dir_t *d = fsci_get(dir);
+    int hit = d ? fsci_search(d, comp, out, cap) : 0; int64_t mt = d ? d->mtime : 0;
+    plat_rwlock_unlock_shared(&fsci_lock);
+    if (d) {
+        if (hit) return 1;
+        plat_stat_t st;
+        if (!plat_stat(dir, &st) || st.mtime == mt) return 0;
+        fsci_drop_exact(dir);   /* changed behind our back (another program): list it again */
+    }
+    for (int tries = 0; tries < 3; tries++) {
+        uint32_t gen = PLAT_ATOMIC_LOAD(&fsci_gen);
+        fsci_dir_t *n = fsci_read(dir);
+        if (!n) return -1;
+        hit = fsci_search(n, comp, out, cap);   /* on our own copy: nobody can invalidate it under us */
+        plat_rwlock_lock(&fsci_lock);
+        int cache = gen == fsci_gen && !fsci_get(dir);
+        if (cache) { unsigned b = fsci_hash(dir); n->next = fsci_tab[b]; fsci_tab[b] = n; }
+        int same = gen == fsci_gen;
+        plat_rwlock_unlock(&fsci_lock);
+        if (!cache) fsci_free(n);
+        if (hit || same) return hit;   /* else the runtime changed something while we listed: once more */
+    }
+    return hit;
+}
+static void fs_ci_changed(const char *path) {
+    char par[PLAT_PATH_MAX];
+    snprintf(par, sizeof par, "%s", path);
+    char *s = strrchr(par, '/');
+    if (!s) strcpy(par, "."); else if (s == par) par[1] = 0; else *s = 0;
+    size_t pl = strlen(path);
+    plat_rwlock_lock(&fsci_lock);
+    fsci_gen++;
+    for (int b = 0; b < FSCI_BUCKETS; b++)
+        for (fsci_dir_t **pp = &fsci_tab[b]; *pp;) {
+            fsci_dir_t *d = *pp; size_t dl = strlen(d->path);
+            if (!plat_stricmp(d->path, par) || (dl >= pl && !plat_strnicmp(d->path, path, pl) && (dl == pl || d->path[pl] == '/'))) { *pp = d->next; fsci_free(d); }
+            else pp = &d->next;
+        }
+    plat_rwlock_unlock(&fsci_lock);
+}
+static int fs_ci_resolve(char *path, size_t cap) {   /* 1 = the path exists (maybe after the case fix), 0 = not (all of it) */
+    if (plat_stat(path, NULL)) return 1;
+    size_t len = strlen(path);
+    if (len >= PLAT_PATH_MAX || len >= cap) return 0;
+    char out[PLAT_PATH_MAX], comp[PLAT_PATH_MAX], dir[PLAT_PATH_MAX], act[PLAT_PATH_MAX], tmp[PLAT_PATH_MAX];
+    size_t anc = len;   /* the exact prefix path[0..anc) that exists (ends in '/'), found from the end */
+    for (;;) {
+        while (anc > 0 && path[anc - 1] == '/') anc--;
+        while (anc > 0 && path[anc - 1] != '/') anc--;
+        if (!anc) break;   /* relative path: the ancestor is "." */
+        size_t e = anc; while (e > 1 && path[e - 1] == '/') e--;
+        memcpy(tmp, path, e); tmp[e] = 0;
+        if (plat_stat(tmp, NULL)) break;
+        anc = e;
+    }
+    memcpy(out, path, anc);
+    size_t ol = anc; int all = 1;
+    for (const char *p = path + anc; *p;) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *q = p; while (*q && *q != '/') q++;
+        size_t cl = (size_t)(q - p);
+        if (cl >= sizeof comp) return 0;
+        memcpy(comp, p, cl); comp[cl] = 0;
+        p = q;
+        const char *use = comp;
+        if (all && strcmp(comp, ".") && strcmp(comp, "..")) {
+            size_t dl = ol; while (dl > 1 && out[dl - 1] == '/') dl--;
+            if (!ol) strcpy(dir, "."); else { memcpy(dir, out, dl); dir[dl] = 0; }
+            if (fsci_find(dir, comp, act, sizeof act) == 1) use = act; else all = 0;
+        }
+        size_t ul = strlen(use);
+        if (ol + ul + 2 > cap || ol + ul + 2 > sizeof out) return 0;
+        if (ol && out[ol - 1] != '/') out[ol++] = '/';
+        memcpy(out + ol, use, ul); ol += ul;
+    }
+    out[ol] = 0;
+    memcpy(path, out, ol + 1);
+    return all;
+}
+#endif
+/* ---- fs_ci end ---- */
+/* mkdir / delete / rename at a host path, telling the case-insensitive lookup cache */
+static int fsx_mkdir(const char *p) { int r = plat_mkdir(p); fs_ci_changed(p); return r; }
+static int fsx_remove(const char *p) { int r = plat_remove(p); fs_ci_changed(p); return r; }
+static int fsx_rmdir(const char *p) { int r = plat_rmdir(p); fs_ci_changed(p); return r; }
+static int fsx_rename(const char *a, const char *b) { int r = plat_rename(a, b); fs_ci_changed(a); fs_ci_changed(b); return r; }
 
 #include "game.h"   /* per-build guest addresses (game_v100.h / game_v111.h) */
 #define TOC        G_TOC
@@ -553,8 +742,8 @@ void mnr_print_thread_states(FILE *o) {
 static int dump_to_file(void *p) {
     (void)p;
     char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX]; plat_datetime_t st; plat_local_time(&st);
-    snprintf(dir, sizeof dir, "%s\\logs", mnr_root); CreateDirectoryA(dir, NULL);
-    snprintf(path, sizeof path, "%s\\dump_%04d%02d%02d_%02d%02d%02d.txt", dir, st.year, st.month, st.day, st.hour, st.minute, st.second);
+    snprintf(dir, sizeof dir, "%s" PSEP "logs", mnr_root); plat_mkdir(dir);
+    snprintf(path, sizeof path, "%s" PSEP "dump_%04d%02d%02d_%02d%02d%02d.txt", dir, st.year, st.month, st.day, st.hour, st.minute, st.second);
     FILE *f = fopen(path, "w");
     if (f) {
         mnr_dump_threads(f);
@@ -890,7 +1079,7 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
             if (!next || t0 - next > tick) next = t0;
             for (;;) {
                 t = plat_ticks(); if (t >= next) break;
-                if (rsx_lazy_req) rsx_d3d_lazy_service();
+                RSX_LAZY_SERVICE();
                 rsx_cp_state = "semaphore acquire (30 Hz tick)";
                 if ((next - t) * 1000 / f > 1) plat_sleep_ms(1); else plat_yield();
             }
@@ -898,7 +1087,7 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
             st_u32(GCM_LABELS + *sem_off, arg);
         }
         while (ld_u32(GCM_LABELS + *sem_off) != arg) {
-            if (rsx_lazy_req) rsx_d3d_lazy_service();
+            RSX_LAZY_SERVICE();
             t = plat_ticks();
             if ((t - t0) * 1000 / f > 200) {
                 static int warned; if (warned++ < 5) printf("[gcm] semaphore acquire timed out: label 0x%x = 0x%x, waiting for 0x%x\n", *sem_off, ld_u32(GCM_LABELS + *sem_off), arg);
@@ -940,7 +1129,7 @@ static int gcm_thread(void *p) {
      * writes (the two threads kept taking the line from each other) */
     uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
     for (;;) {
-        if (rsx_lazy_req) rsx_d3d_lazy_service();   /* another thread touched a surface the GPU owns */
+        RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
         { uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g; }   /* get set from outside (a ring reset): follow it */
         uint32_t put = ld_u32(GCM_CONTROL);
         if (get != pub && (get == put || !(++packets & 63))) st_u32(GCM_CONTROL + 4, pub = get);
@@ -1109,8 +1298,11 @@ static uint64_t thr_cpu(plat_thread_t *h) { return plat_thread_cpu_100ns(h); }
 static uint64_t proc_cpu(void) { return plat_process_cpu_100ns(); }
 static void perf_start(perf_win_t *w, double now) {
     memset(w->hist, 0, sizeof w->hist); w->frames = 0; w->t0 = now;
-    w->gpu = rsx_d3d_gpu_ms; w->gpuf = rsx_d3d_gpu_frames; w->pres = rsx_d3d_present_ms; w->proc = proc_cpu();
+    w->proc = proc_cpu();
+#ifdef _WIN32   /* TODO(linux): rsx_gpu.h backend (step 4.1): GPU time, Present time and shader compile counters */
+    w->gpu = rsx_d3d_gpu_ms; w->gpuf = rsx_d3d_gpu_frames; w->pres = rsx_d3d_present_ms;
     w->shc = rsx_d3d_sh_compiles; w->shus = rsx_d3d_sh_compile_us; w->shskip = rsx_d3d_sh_skipped; w->shwait = rsx_d3d_sh_waited;
+#endif
     for (long t = 0; t < treg_count && t < 128; t++) w->thr[t] = thr_cpu(tregs[t].h);
 }
 static double perf_pct_ms(const perf_win_t *w, double frac) {   /* frame time (ms) that frac of the frames stay under */
@@ -1141,14 +1333,23 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
             g[b] = g[--ng];
         }
     }
+#ifdef _WIN32
+    double pres_ms = (rsx_d3d_present_ms - w->pres) / w->frames;
+#else
+    double pres_ms = 0;   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
+#endif
     printf("[perf] %s %.0f s: %.1f fps (1%% low %.1f), %ld frames over 50 ms | Present %.1f ms/frame | "
            "CPU %.0f%% of %d cores | busiest: %s\n",
            what, secs, w->frames / secs, 1000.0 / perf_pct_ms(w, 0.99), slow,
-           (rsx_d3d_present_ms - w->pres) / w->frames,
+           pres_ms,
            (double)(proc_cpu() - w->proc) / (secs * 1e5 * ncpu),
            ncpu, bn ? busy : "-");
     {   /* shader compiles (not disk-cache hits) in the window, and the draws they skipped or held up */
+#ifdef _WIN32
         long n = rsx_d3d_sh_compiles - w->shc, us = rsx_d3d_sh_compile_us - w->shus, sk = rsx_d3d_sh_skipped - w->shskip, wt = rsx_d3d_sh_waited - w->shwait;
+#else
+        long n = 0, us = 0, sk = 0, wt = 0;   /* TODO(linux): rsx_gpu.h backend (step 4.1) */
+#endif
         static long w0; static int64_t q0;
         if (gcm_wraps != w0) printf("[perf]   command ring: %ld segment switches, CPU waited %.0f ms for the GPU\n", gcm_wraps - w0, (gcm_wrap_qpc - q0) * 1000.0 / plat_ticks_freq());
         if (!strcmp(what, "last")) { w0 = gcm_wraps; q0 = gcm_wrap_qpc; }
@@ -1330,7 +1531,7 @@ static void enc_store(imgenc_t *e, uint32_t out, uint8_t *data, size_t n, uint32
         else { memcpy(gp(e->addr), data, n); e->size = (uint32_t)n; }
     } else {             /* file */
         char hp[PLAT_PATH_MAX]; FILE *f = NULL;
-        if (e->name && fs_host_path((const char *)gp(e->name), hp, sizeof hp)) f = fopen(hp, "wb");
+        if (e->name && fs_host_path((const char *)gp(e->name), hp, sizeof hp)) { f = fopen(hp, "wb"); fs_ci_changed(hp); }
         if (f) { fwrite(data, 1, n, f); fclose(f); e->size = (uint32_t)n; } else e->state = 0x80611293;
     }
     free(data);
@@ -1356,7 +1557,7 @@ static void pngenc_encode(ctx_t *c) {   /* (handle, picture*, encodeParam*, outp
     {   /* the picture is often a render target (the player's avatar): bring guest memory up to date first */
         uint32_t bytes = (pitch ? pitch : w * 4) * h;
         uint64_t before = 0; for (uint32_t i = 0; i < bytes; i += 64) before += ld_u32(addr + i);
-        rsx_d3d_flush_from = 5; rsx_d3d_flush_range(addr, bytes);
+        RSX_FLUSH(5, addr, bytes);
         uint64_t after = 0; for (uint32_t i = 0; i < bytes; i += 64) after += ld_u32(addr + i);
         printf("[imgenc] source 0x%08x pitch %u%s\n", addr, pitch, before != after ? " (updated from the GPU)" : "");
     }
@@ -1638,7 +1839,7 @@ void hook_qtask_spu_launch(ctx_t *c) {
         {   /* the source is usually a render target the GPU just composited: bring guest memory up to date */
             uint32_t src = ld_u32(ARG32(3)), pitch = ld_u32(ARG32(3) + 8), blocks = ld_u32(ARG32(3) + 12), w = pitch / 4;
             {   static int nl, on = -1; if (on < 0) on = getenv("MNR_DXT_LOG") != NULL; if (on && nl++ < 3000) printf("[dxtjob] flip %ld src 0x%08x dst 0x%08x pitch %u blocks %u -> flush 0x%x bytes\n", (long)rsx_flips, src, ld_u32(ARG32(3) + 4), pitch, blocks, w >= 4 ? pitch * ((blocks / (w / 4)) * 4) : 0); }
-            if (src && w >= 4) { rsx_d3d_flush_from = 4; rsx_d3d_flush_range(src, pitch * ((blocks / (w / 4)) * 4)); }
+            if (src && w >= 4) { RSX_FLUSH(4, src, pitch * ((blocks / (w / 4)) * 4)); }
         }
         if (qtask_log) {
             uint32_t src = ld_u32(ARG32(3)); uint64_t sum[4] = {0};
@@ -1930,7 +2131,7 @@ static sfo_entry_t sfo[64];
 static int sfo_count;
 static void sfo_load(void) {   /* PSF format: magic "\0PSF", key table, data table, index entries */
     char path[PLAT_PATH_MAX];
-    snprintf(path, sizeof path, "%s\\extracted\\PS3_GAME\\PARAM.SFO", mnr_root);
+    snprintf(path, sizeof path, "%s" PSEP "extracted" PSEP "PS3_GAME" PSEP "PARAM.SFO", mnr_root); fs_ci_resolve(path, sizeof path);
     FILE *f = fopen(path, "rb");
     if (!f) return;
     static uint8_t b[65536];
@@ -1961,7 +2162,7 @@ static void cell_game_boot_check(ctx_t *c) {   /* (u32 *type, u32 *attributes, C
      * only then loads the patch's shader list (DATA\SHADERS\SHADERLIST_LOAD_01.XML), which brings the terrain, water and
      * sky shaders of track themes 6 and 7. Without it those tracks drew no ground (a black or blue screen). */
     {   char hp[PLAT_PATH_MAX]; uint32_t attr = 0;
-        if (fs_host_path("/dev_hdd0/game/BCUS98167/PARAM.SFO", hp, sizeof hp) && GetFileAttributesA(hp) != INVALID_FILE_ATTRIBUTES) attr = 1;
+        if (fs_host_path("/dev_hdd0/game/BCUS98167/PARAM.SFO", hp, sizeof hp) && plat_stat(hp, NULL)) attr = 1;
         const char *e = getenv("MNR_BOOT_ATTR"); if (e) attr = (uint32_t)strtoul(e, NULL, 0);   /* override (tests) */
         st_u32(ARG32(1), attr); }
     if (ARG32(2)) { st_u32(ARG32(2), 10 << 20); st_u32(ARG32(2) + 4, (uint32_t)-1); st_u32(ARG32(2) + 8, 0); }   /* hddFree 10 GB */
@@ -1977,8 +2178,8 @@ static void cell_game_data_check(ctx_t *c) {   /* (type, dirName, size *) */
     snprintf(g, sizeof g, "/dev_hdd0/game/%s", (const char *)gp(ARG32(1)));
     snprintf(game_content, sizeof game_content, "%s", g);
     printf("[game] data check %s\n", g);
-    DWORD at = fs_host_path(g, hp, sizeof hp) ? GetFileAttributesA(hp) : INVALID_FILE_ATTRIBUTES;
-    int found = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+    plat_stat_t gst;
+    int found = fs_host_path(g, hp, sizeof hp) && plat_stat(hp, &gst) && gst.is_dir;
     RET(found ? 0 : 2);   /* OK / CELL_GAME_RET_NONE */
 }
 static void game_get_size_kb(ctx_t *c) { if (ARG32(0)) st_u32(ARG32(0), 0); RET(0); }   /* (s32 *sizeKB) */
@@ -2090,7 +2291,7 @@ static void game_create_game_data(ctx_t *c) {   /* (init*, char tmpContentInfoPa
         snprintf(game_content, sizeof game_content, "/dev_hdd0/game/%s", id ? id->str : "BCUS98167");
     }
     snprintf(b, sizeof b, "%s/USRDIR", game_content);   /* created in place (no tmp + rename) */
-    if (fs_host_path(b, hp, sizeof hp)) { fs_mkdirs(hp); CreateDirectoryA(hp, NULL); }
+    if (fs_host_path(b, hp, sizeof hp)) { fs_mkdirs(hp); fsx_mkdir(hp); }
     memcpy(gp(ARG32(1)), game_content, strlen(game_content) + 1);
     memcpy(gp(ARG32(2)), b, strlen(b) + 1);
     printf("[game] create game data %s\n", b);
@@ -2274,10 +2475,10 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
     if (!fs_host_path(gdir, hdir, sizeof hdir)) { RET(0x8002b402); return; }
     {   /* MNR_SAVEDATA_DIR=<host folder>: keep saves there instead (test runs leave the player's save alone) */
         const char *sd = getenv("MNR_SAVEDATA_DIR");
-        if (sd) { CreateDirectoryA(sd, NULL); snprintf(hdir, sizeof hdir, "%s\\%s", sd, (const char *)gp(dir_name)); }
+        if (sd) { plat_mkdir(sd); snprintf(hdir, sizeof hdir, "%s" PSEP "%s", sd, (const char *)gp(dir_name)); fs_ci_resolve(hdir, sizeof hdir); }
     }
-    DWORD at = GetFileAttributesA(hdir);
-    int exists = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+    plat_stat_t hst;
+    int exists = plat_stat(hdir, &hst) && hst.is_dir;
     if (savedata_log) printf("[savedata] auto%s %s (%s)\n", save ? "save" : "load", gdir, exists ? "exists" : "new");
     if (!save && !exists) { RET(0x8002b40b); return; }   /* CELL_SAVEDATA_ERROR_NODATA */
     static uint32_t blk;   /* result 32 | statGet 1704 | statSet 16 | fileGet 68 | fileSet 48 | file names */
@@ -2289,26 +2490,26 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
     st_u32(sget, 10 * 1024 * 1024);
     st_u32(sget + 4, !exists);
     memcpy(gp(sget + 8 + 24), gp(dir_name), strnlen((const char *)gp(dir_name), 31));
-    snprintf(hp, sizeof hp, "%s\\PARAM.BIN", hdir);
+    snprintf(hp, sizeof hp, "%s" PSEP "PARAM.BIN", hdir); fs_ci_resolve(hp, sizeof hp);
     FILE *pf = fopen(hp, "rb");
     if (pf) { fread(gp(sget + 64), 1, SD_PARAM_SIZE, pf); fclose(pf); }
     uint32_t list_max = setbuf ? ld_u32(setbuf + 4) : 0, list = setbuf ? ld_u32(setbuf + 36) : 0, nfiles = 0, nlist = 0;
     uint64_t total = 0;
     if (exists) {
-        WIN32_FIND_DATAA fd; snprintf(hp, sizeof hp, "%s\\*", hdir);
-        HANDLE h = FindFirstFileA(hp, &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || !plat_stricmp(fd.cFileName, "PARAM.BIN")) continue;
-                nfiles++; total += fd.nFileSizeLow;
-                if (list && nlist < list_max && strlen(fd.cFileName) < 13) {   /* CellSaveDataFileStat {type, pad, u64 size, 3 times, name[13]} = 56 bytes */
+        plat_dirent_t fd;
+        plat_dir_t *h = plat_dir_open(hdir, NULL);
+        if (h) {
+            while (plat_dir_next(h, &fd)) {
+                if (fd.is_dir || !plat_stricmp(fd.name, "PARAM.BIN")) continue;
+                nfiles++; total += (uint32_t)fd.size;   /* nFileSizeLow */
+                if (list && nlist < list_max && strlen(fd.name) < 13) {   /* CellSaveDataFileStat {type, pad, u64 size, 3 times, name[13]} = 56 bytes */
                     uint32_t e = list + 56 * nlist++;
                     mem_zero(e, 56);
-                    st_u64(e + 8, fd.nFileSizeLow);
-                    memcpy(gp(e + 40), fd.cFileName, strlen(fd.cFileName));
+                    st_u64(e + 8, (uint32_t)fd.size);
+                    memcpy(gp(e + 40), fd.name, strlen(fd.name));
                 }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
+            }
+            plat_dir_close(h);
         }
     }
     st_u32(sget + 1620, (uint32_t)((total + 1023) / 1024));
@@ -2318,10 +2519,10 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
     if (savedata_log) printf("[savedata]   stat callback -> %d\n", r);
     if (r < 0) { RET(0x8002b401); return; }   /* CELL_SAVEDATA_ERROR_CBRESULT */
     if (save) {
-        CreateDirectoryA(hdir, NULL);   /* parent folders: created by fs_host_path users below */
-        if (GetFileAttributesA(hdir) == INVALID_FILE_ATTRIBUTES) { fs_mkdirs(hdir); CreateDirectoryA(hdir, NULL); }
+        fsx_mkdir(hdir);   /* parent folders: created by fs_host_path users below */
+        if (!plat_stat(hdir, NULL)) { fs_mkdirs(hdir); fsx_mkdir(hdir); }
         uint32_t param = ld_u32(sset);
-        if (param) { snprintf(hp, sizeof hp, "%s\\PARAM.BIN", hdir); FILE *f = fopen(hp, "wb"); if (f) { fwrite(gp(param), 1, SD_PARAM_SIZE, f); fclose(f); } }
+        if (param) { snprintf(hp, sizeof hp, "%s" PSEP "PARAM.BIN", hdir); fs_ci_resolve(hp, sizeof hp); FILE *f = fopen(hp, "wb"); fs_ci_changed(hp); if (f) { fwrite(gp(param), 1, SD_PARAM_SIZE, f); fclose(f); } }
     }
     if (r == 1 || r == 2) { RET(0); return; }   /* OK_LAST(_NOCONFIRM): no file operations */
     mem_zero(fget, 0x80);   /* fileGet.excSize reports the previous operation to the next callback: don't clear it per call */
@@ -2338,7 +2539,7 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
          * "ICONS/ICON0.PNG", and refusing that ended every save before UP-OPS/UP-CREA ("corrupt save" on the next load) */
         const char *name = type >= 2 && type < 6 ? fixed[type] : nm ? (const char *)gp(nm) : NULL;
         if (!name || strchr(name, '/') || strchr(name, '\\') || strstr(name, "..")) { RET(0x8002b402); return; }
-        snprintf(hp, sizeof hp, "%s\\%s", hdir, name);
+        snprintf(hp, sizeof hp, "%s" PSEP "%s", hdir, name); fs_ci_resolve(hp, sizeof hp);
         uint32_t done = 0;
         if (op == 0) {   /* READ */
             FILE *f = fopen(hp, "rb");
@@ -2353,9 +2554,10 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
             if (!save) { RET(0x8002b402); return; }
             FILE *f = fopen(hp, op == 1 ? "wb" : "r+b");
             if (!f && op == 3) f = fopen(hp, "wb");
+            fs_ci_changed(hp);
             if (f) { fseek(f, off, SEEK_SET); done = (uint32_t)fwrite(gp(buf), 1, size, f); fclose(f); }
         } else if (op == 2) {   /* DELETE */
-            if (save) DeleteFileA(hp);
+            if (save) fsx_remove(hp);
         }
         st_u32(fget, done);
         if (savedata_log) printf("[savedata]   %s %s: %u bytes\n", op == 0 ? "read" : op == 2 ? "delete" : "write", name, done);
@@ -3570,20 +3772,23 @@ static char mnr_root[PLAT_PATH_MAX];
  * creation's data). Ones composed before the shader fix of 2026-11-01 (source precision modifiers, rsx_hlsl.c) can have
  * pattern stamps spread over whole panels, so that cache is emptied once (the game composes them again as needed). */
 static void composites_reset_once(void) {
-    char dir[PLAT_PATH_MAX], mark[PLAT_PATH_MAX], pat[PLAT_PATH_MAX];
-    snprintf(dir, sizeof dir, "%s\\hdd0\\game\\BCUS98167\\USRDIR\\DATA\\COMPOSITES\\LOCAL_2\\COMPRESSED", mnr_root);
-    snprintf(mark, sizeof mark, "%s\\..\\mnr_composed_v2", dir);
-    if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES || GetFileAttributesA(mark) != INVALID_FILE_ATTRIBUTES) return;
-    snprintf(pat, sizeof pat, "%s\\*.BIN", dir);
-    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd); int n = 0;
-    if (h != INVALID_HANDLE_VALUE) {
-        do { char f[PLAT_PATH_MAX]; snprintf(f, sizeof f, "%s\\%s", dir, fd.cFileName); if (DeleteFileA(f)) n++; } while (FindNextFileA(h, &fd));
-        FindClose(h);
+    char dir[PLAT_PATH_MAX], mark[PLAT_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s" PSEP "hdd0" PSEP "game" PSEP "BCUS98167" PSEP "USRDIR" PSEP "DATA" PSEP "COMPOSITES" PSEP "LOCAL_2" PSEP "COMPRESSED", mnr_root);
+    fs_ci_resolve(dir, sizeof dir);
+    snprintf(mark, sizeof mark, "%s" PSEP ".." PSEP "mnr_composed_v2", dir);
+    if (!plat_stat(dir, NULL) || plat_stat(mark, NULL)) return;
+    int n = 0;
+    plat_dir_t *h = plat_dir_open(dir, "*.BIN");
+    if (h) {
+        plat_dirent_t fd;
+        while (plat_dir_next(h, &fd)) { char f[PLAT_PATH_MAX]; snprintf(f, sizeof f, "%s" PSEP "%s", dir, fd.name); if (plat_remove(f)) n++; }
+        plat_dir_close(h);
     }
+    fs_ci_changed(dir);
     FILE *m = fopen(mark, "w"); if (m) { fputs("paint jobs composed with the 2026-11-01 shader fix\n", m); fclose(m); }
     printf("[composites] %d cached paint jobs cleared (composed again with the shader fix)\n", n);
 }
-typedef struct { FILE *f; HANDLE dir; WIN32_FIND_DATAA fd; int dir_first; char path[PLAT_PATH_MAX];  int movie; } fsh_t;
+typedef struct { FILE *f; plat_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; } fsh_t;
 static fsh_t *fs_handles[256];
 static plat_rwlock_t fs_lock = PLAT_RWLOCK_INIT;
 
@@ -3596,7 +3801,8 @@ static int fs_host_path(const char *g, char *out, size_t cap) {
         size_t n = strlen(map[i].prefix);
         if (!plat_strnicmp(g, map[i].prefix, n) && (g[n] == '/' || g[n] == 0)) {
             snprintf(out, cap, "%s/%s%s", mnr_root, map[i].dir, g + n);
-            for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
+            for (char *p = out; *p; p++) if (*p == '/') *p = PLAT_SEP;
+            fs_ci_resolve(out, cap);   /* Linux: the game's spelling -> the case on disk (no-op on Windows) */
             return 1;
         }
     }
@@ -3623,10 +3829,11 @@ static int fs_mod_path(const char *g, char *out, size_t cap) {
     if (!rest || !*rest) return 0;
     while (*rest == '/') rest++;
     for (int i = 0; i < nmods; i++) {
-        snprintf(out, cap, "%s\\files\\%s", mods[i], rest);
-        for (char *q = out; *q; q++) if (*q == '/') *q = '\\';
-        DWORD at = GetFileAttributesA(out);
-        if (at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY)) {
+        snprintf(out, cap, "%s" PSEP "files" PSEP "%s", mods[i], rest);
+        for (char *q = out; *q; q++) if (*q == '/') *q = PLAT_SEP;
+        fs_ci_resolve(out, cap);
+        plat_stat_t mst;
+        if (plat_stat(out, &mst) && !mst.is_dir) {
             static int nlog; if (nlog++ < 200) printf("[mods] %s -> %s\n", g, out);
             return 1;
         }
@@ -3643,17 +3850,19 @@ static void fs_name_key(const char *s, char *k, size_t cap) {
     k[n] = 0;
 }
 static int fs_creation_fallback(char *out, size_t cap) {
-    char *file = strrchr(out, '\\');
+    char *file = fs_last_sep(out);
     char up[PLAT_PATH_MAX]; snprintf(up, sizeof up, "%s", out); plat_strupr(up);
-    if (!file || !strstr(up, "\\USRDIR\\1\\DATA\\") || GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES) return 0;
+    if (!file || !strstr(up, PSEP "USRDIR" PSEP "1" PSEP "DATA" PSEP) || plat_stat(out, NULL)) return 0;
     file++;
     if (strlen(file) < 10 || file[8] != '_') return 0;
     for (int i = 0; i < 8; i++) if (!isxdigit((unsigned char)file[i])) return 0;
-    char want[PLAT_PATH_MAX], pat[PLAT_PATH_MAX], key[PLAT_PATH_MAX];
+    char want[PLAT_PATH_MAX], pat[PLAT_PATH_MAX], key[PLAT_PATH_MAX], dir[PLAT_PATH_MAX];
     fs_name_key(file + 9, want, sizeof want);
-    snprintf(pat, sizeof pat, "%.*s%.8s_*", (int)(file - out), out, file);
-    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    snprintf(dir, sizeof dir, "%.*s", (int)(file - out) - 1, out);
+    snprintf(pat, sizeof pat, "%.8s_*", file);
+    plat_dir_t *h = plat_dir_open(dir, pat);
+    if (!h) return 0;
+    plat_dirent_t fd;
     int found = 0;
     /* else the one file with this id and the same kind (extension; _SMALL picture or not): the launcher cut names longer
      * than 24 characters short ("Sonic Kart - Transformed" for the game's "...Transformed2"), and a missing kart there
@@ -3661,14 +3870,14 @@ static int fs_creation_fallback(char *out, size_t cap) {
     const char *ext = strrchr(file, '.'); if (!ext) ext = file + strlen(file);
     int small = ext - file >= 6 && !plat_strnicmp(ext - 6, "_SMALL", 6), nkind = 0;
     char kind[PLAT_PATH_MAX] = "";
-    do {
-        fs_name_key(fd.cFileName + 9, key, sizeof key);
-        if (!strcmp(key, want)) { snprintf(file, cap - (size_t)(file - out), "%s", fd.cFileName); found = 1; break; }
-        const char *e2 = strrchr(fd.cFileName, '.'); if (!e2) e2 = fd.cFileName + strlen(fd.cFileName);
-        int s2 = e2 - fd.cFileName >= 6 && !plat_strnicmp(e2 - 6, "_SMALL", 6);
-        if (!plat_stricmp(e2, ext) && s2 == small) { nkind++; snprintf(kind, sizeof kind, "%s", fd.cFileName); }
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    while (plat_dir_next(h, &fd)) {
+        fs_name_key(fd.name + 9, key, sizeof key);
+        if (!strcmp(key, want)) { snprintf(file, cap - (size_t)(file - out), "%s", fd.name); found = 1; break; }
+        const char *e2 = strrchr(fd.name, '.'); if (!e2) e2 = fd.name + strlen(fd.name);
+        int s2 = e2 - fd.name >= 6 && !plat_strnicmp(e2 - 6, "_SMALL", 6);
+        if (!plat_stricmp(e2, ext) && s2 == small) { nkind++; snprintf(kind, sizeof kind, "%s", fd.name); }
+    }
+    plat_dir_close(h);
     if (!found && nkind == 1) { snprintf(file, cap - (size_t)(file - out), "%s", kind); found = 1; }
     if (found) { static int nlog; if (nlog++ < 50) printf("[fs] creation file found as %s\n", out); }
     return found;
@@ -3682,7 +3891,12 @@ static int fs_host_path_read(const char *g, char *out, size_t cap) {
 static void fs_mkdirs(const char *path) {   /* create parent directories of a host path */
     char tmp[PLAT_PATH_MAX];
     snprintf(tmp, sizeof tmp, "%s", path);
-    for (char *p = tmp + 3; *p; p++) if (*p == '\\') { *p = 0; CreateDirectoryA(tmp, NULL); *p = '\\'; }
+#ifdef _WIN32
+    char *p = tmp + 3;   /* after the drive: "X:\" */
+#else
+    char *p = tmp + (tmp[0] == '/');   /* after the leading '/' */
+#endif
+    for (; *p; p++) if (*p == PLAT_SEP) { *p = 0; fsx_mkdir(tmp); *p = PLAT_SEP; }
 }
 volatile int race_track_opened;   /* a .TRK was opened (MNR_AI_PLAYER=2) */
 volatile int race_began;          /* the game logged GameStateKart_Race OnEnter (MNR_AI_PLAYER=3) */
@@ -3710,18 +3924,26 @@ static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
     if (flags & 0x40) fs_mkdirs(hp);   /* CREAT */
     if (acc == 0) mode = "rb";
     else if (flags & 0x400) mode = acc == 1 ? "ab" : "a+b";                               /* APPEND */
-    else if ((flags & 0x200) || ((flags & 0x40) && GetFileAttributesA(hp) == INVALID_FILE_ATTRIBUTES)) mode = acc == 1 ? "wb" : "w+b";
+    else if ((flags & 0x200) || ((flags & 0x40) && !plat_stat(hp, NULL))) mode = acc == 1 ? "wb" : "w+b";
     else mode = "r+b";
     FILE *f = fopen(hp, mode);
     /* another program holding the file (a picture viewer, Explorer's preview, antivirus): the game reports a failed
      * save as "not enough space in the HDD", so wait for it a little (up to 2 s) before giving up */
-    for (int tries = 0; !f && acc != 0 && tries < 40 && GetLastError() == ERROR_SHARING_VIOLATION; tries++) { plat_sleep_ms(50); f = fopen(hp, mode); }
+    for (int tries = 0; !f && acc != 0 && tries < 40 && plat_fopen_busy(); tries++) { plat_sleep_ms(50); f = fopen(hp, mode); }
+#ifndef _WIN32
+    int open_errno = errno;
+#endif
+    if (f && acc != 0) fs_ci_changed(hp);   /* maybe a new file: the cached listing of its folder is stale */
     if (fs_log) { static int64_t q0; if (!q0) q0 = plat_ticks(); int64_t q = plat_ticks();
                   printf("[fs] open %s (flags 0x%x) -> %s at %.2f s\n", g, flags, f ? "ok" : "ENOENT", (double)(q - q0) / plat_ticks_freq()); }
     if (!f) {   /* say why: the game only reports "failed", which hides open vs read problems */
+#ifdef _WIN32
         HANDLE probe = CreateFileA(hp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
         if (probe != INVALID_HANDLE_VALUE) { CloseHandle(probe); fprintf(stderr, "[fs] open %s: fopen failed but CreateFile succeeds (CRT/sharing)\n", g); }
         else fprintf(stderr, "[fs] open %s: win32 error %lu\n", g, (unsigned long)GetLastError());
+#else
+        fprintf(stderr, "[fs] open %s: %s\n", g, strerror(open_errno));
+#endif
         RET(CELL_FS_ENOENT); return;
     }
     fsh_t *h = calloc(1, sizeof *h); h->f = f; snprintf(h->path, sizeof h->path, "%s", hp);
@@ -3766,9 +3988,14 @@ static void cell_fs_read(ctx_t *c) {   /* (fd, buf, nbytes, *nread) */
     plat_ww_external_begin(gp(ARG32(1)), want);
     size_t n = fread(gp(ARG32(1)), 1, want, h->f);
     if (n == 0 && want) {   /* the game only says "failed"; name the file and the reason */
-        const char *bn = strrchr(h->path, '\\'); bn = bn ? bn + 1 : h->path;
+        const char *bn = fs_last_sep(h->path); bn = bn ? bn + 1 : h->path;
+#ifdef _WIN32
         fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (win32 %lu)\n", bn, want,
                 ferror(h->f) ? ", error" : " at end of file", (unsigned long)GetLastError());
+#else
+        fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (errno %d)\n", bn, want,
+                ferror(h->f) ? ", error" : " at end of file", errno);
+#endif
     }
     plat_ww_mark(gp(ARG32(1)), n);
     if (ARG32(3)) st_u64(ARG32(3), n);
@@ -3787,7 +4014,7 @@ static void cell_fs_close(ctx_t *c) {
     if (!h) { RET(CELL_FS_EBADF); return; }
     if (h->f) fclose(h->f);
     if (h->movie) PLAT_ATOMIC_DEC(&fs_movies_open);
-    if (h->dir && h->dir != INVALID_HANDLE_VALUE) FindClose(h->dir);
+    if (h->dir) plat_dir_close(h->dir);
     plat_rwlock_lock(&fs_lock); fs_handles[ARG32(0)] = NULL; plat_rwlock_unlock(&fs_lock);
     free(h);
     RET(0);
@@ -3799,10 +4026,10 @@ static void cell_fs_lseek(ctx_t *c) {   /* (fd, s64 offset, whence, u64 *pos) */
     if (ARG32(3)) st_u64(ARG32(3), (uint64_t)plat_ftell64(h->f));
     RET(0);
 }
-static void fs_fill_stat(uint32_t st, const WIN32_FILE_ATTRIBUTE_DATA *a) {   /* CellFsStat, packed, 52 bytes */
-    int dir = a->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
-    uint64_t size = (uint64_t)a->nFileSizeHigh << 32 | a->nFileSizeLow;
-    uint64_t t = (((uint64_t)a->ftLastWriteTime.dwHighDateTime << 32 | a->ftLastWriteTime.dwLowDateTime) - 116444736000000000ULL) / 10000000ULL;
+static void fs_fill_stat(uint32_t st, const plat_stat_t *a) {   /* CellFsStat, packed, 52 bytes */
+    int dir = a->is_dir;
+    uint64_t size = a->size;
+    uint64_t t = (uint64_t)a->mtime;   /* Unix seconds: plat_stat did the (FILETIME - 1970) / 10^7 */
     mem_zero(st, 52);
     st_u32(st + 0, dir ? 0040777 : 0100666);
     st_u64(st + 12, t); st_u64(st + 20, t); st_u64(st + 28, t);
@@ -3811,8 +4038,8 @@ static void fs_fill_stat(uint32_t st, const WIN32_FILE_ATTRIBUTE_DATA *a) {   /*
 static void cell_fs_stat(ctx_t *c) {   /* (path, *stat) */
     const char *g = (const char *)gp(ARG32(0));
     char hp[PLAT_PATH_MAX];
-    WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!fs_host_path_read(g, hp, sizeof hp) || !GetFileAttributesExA(hp, GetFileExInfoStandard, &a)) {
+    plat_stat_t a;
+    if (!fs_host_path_read(g, hp, sizeof hp) || !plat_stat(hp, &a)) {
         if (fs_log) printf("[fs] stat %s -> ENOENT\n", g);
         RET(CELL_FS_ENOENT); return;
     }
@@ -3822,71 +4049,71 @@ static void cell_fs_stat(ctx_t *c) {   /* (path, *stat) */
 }
 static void cell_fs_fstat(ctx_t *c) {
     fsh_t *h = fs_get(ARG32(0));
-    WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!h || !GetFileAttributesExA(h->path, GetFileExInfoStandard, &a)) { RET(CELL_FS_EBADF); return; }
+    plat_stat_t a;
+    if (!h || !plat_stat(h->path, &a)) { RET(CELL_FS_EBADF); return; }
     fs_fill_stat(ARG32(1), &a);
     RET(0);
 }
 static void cell_fs_opendir(ctx_t *c) {   /* (path, *fd) */
     const char *g = (const char *)gp(ARG32(0));
-    char hp[PLAT_PATH_MAX], pat[PLAT_PATH_MAX];
+    char hp[PLAT_PATH_MAX];
     if (!fs_host_path(g, hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
-    snprintf(pat, sizeof pat, "%s\\*", hp);
     fsh_t *h = calloc(1, sizeof *h);
-    h->dir = FindFirstFileA(pat, &h->fd);
-    if (fs_log) printf("[fs] opendir %s -> %s\n", g, h->dir == INVALID_HANDLE_VALUE ? "ENOENT" : "ok");
-    if (h->dir == INVALID_HANDLE_VALUE) { free(h); RET(CELL_FS_ENOENT); return; }
-    h->dir_first = 1; snprintf(h->path, sizeof h->path, "%s", hp);
+    h->dir = plat_dir_open(hp, NULL);
+    if (fs_log) printf("[fs] opendir %s -> %s\n", g, h->dir ? "ok" : "ENOENT");
+    if (!h->dir) { free(h); RET(CELL_FS_ENOENT); return; }
+    snprintf(h->path, sizeof h->path, "%s", hp);
     int fd = fs_alloc(h);
-    if (fd < 0) { FindClose(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
+    if (fd < 0) { plat_dir_close(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
     st_u32(ARG32(1), (uint32_t)fd);
     RET(0);
 }
 static void cell_fs_readdir(ctx_t *c) {   /* (fd, CellFsDirent *, u64 *nread) */
     fsh_t *h = fs_get(ARG32(0));
     if (!h || !h->dir) { RET(CELL_FS_EBADF); return; }
-    int have = h->dir_first ? 1 : FindNextFileA(h->dir, &h->fd);
-    h->dir_first = 0;
+    int have = plat_dir_next(h->dir, &h->ent);   /* the first call returns the first entry (".") */
     if (!have) { if (ARG32(2)) st_u64(ARG32(2), 0); RET(0); return; }
     uint32_t d = ARG32(1);
-    size_t n = strlen(h->fd.cFileName);
-    st_u8(d, (h->fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 2);
+    size_t n = strlen(h->ent.name);
+    if (n > 255) n = 255;   /* CellFsDirent.d_name[256]: Windows names never get here */
+    st_u8(d, h->ent.is_dir ? 1 : 2);
     st_u8(d + 1, (uint8_t)n);
-    memcpy(gp(d + 2), h->fd.cFileName, n + 1);
+    memcpy(gp(d + 2), h->ent.name, n); st_u8(d + 2 + (uint32_t)n, 0);
     if (ARG32(2)) st_u64(ARG32(2), 258);
     RET(0);
 }
 /* lv2 fs syscalls (801..818) used directly by the game's libc. Destructive ones only act under hdd0/hdd1. */
 static int fs_writable(const char *host) {
     char a[PLAT_PATH_MAX], b[PLAT_PATH_MAX];
-    snprintf(a, sizeof a, "%s\\hdd0\\", mnr_root); snprintf(b, sizeof b, "%s\\hdd1\\", mnr_root);
-    for (char *q = a; *q; q++) if (*q == '/') *q = '\\';   /* MNR_ROOT may use forward slashes */
-    for (char *q = b; *q; q++) if (*q == '/') *q = '\\';
+    snprintf(a, sizeof a, "%s" PSEP "hdd0" PSEP, mnr_root); snprintf(b, sizeof b, "%s" PSEP "hdd1" PSEP, mnr_root);
+    for (char *q = a; *q; q++) if (*q == '/') *q = PLAT_SEP;   /* MNR_ROOT may use forward slashes */
+    for (char *q = b; *q; q++) if (*q == '/') *q = PLAT_SEP;
     return !plat_strnicmp(host, a, strlen(a)) || !plat_strnicmp(host, b, strlen(b));
 }
 static void ksys_fs_path_op(ctx_t *c, int op) {   /* 811 mkdir, 813 rmdir, 814 unlink, 816 access */
     char hp[PLAT_PATH_MAX];
     if (!fs_host_path((const char *)gp(ARG32(0)), hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
-    DWORD attr = GetFileAttributesA(hp);
+    int exists = plat_stat(hp, NULL);
     switch (op) {
-    case 811: if (!fs_writable(hp)) { RET(CELL_FS_ENOENT); return; } fs_mkdirs(hp); RET(CreateDirectoryA(hp, NULL) ? 0 : CELL_FS_EEXIST); return;
-    case 813: RET(fs_writable(hp) && RemoveDirectoryA(hp) ? 0 : CELL_FS_ENOENT); return;
-    case 814: RET(attr != INVALID_FILE_ATTRIBUTES && fs_writable(hp) && DeleteFileA(hp) ? 0 : CELL_FS_ENOENT); return;
-    case 816: RET(attr != INVALID_FILE_ATTRIBUTES ? 0 : CELL_FS_ENOENT); return;
+    case 811: if (!fs_writable(hp)) { RET(CELL_FS_ENOENT); return; } fs_mkdirs(hp); RET(fsx_mkdir(hp) == PLAT_MKDIR_OK ? 0 : CELL_FS_EEXIST); return;
+    case 813: RET(fs_writable(hp) && fsx_rmdir(hp) ? 0 : CELL_FS_ENOENT); return;
+    case 814: RET(exists && fs_writable(hp) && fsx_remove(hp) ? 0 : CELL_FS_ENOENT); return;
+    case 816: RET(exists ? 0 : CELL_FS_ENOENT); return;
     }
 }
 static void ksys_fs_rename(ctx_t *c) {   /* 812 (from, to) */
     char a[PLAT_PATH_MAX], b[PLAT_PATH_MAX];
     if (!fs_host_path((const char *)gp(ARG32(0)), a, sizeof a) || !fs_host_path((const char *)gp(ARG32(1)), b, sizeof b)
         || !fs_writable(a) || !fs_writable(b)) { RET(CELL_FS_ENOENT); return; }
-    RET(MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : CELL_FS_ENOENT);
+    RET(fsx_rename(a, b) ? 0 : CELL_FS_ENOENT);
 }
 
 static void cell_fs_mkdir(ctx_t *c) {
     char hp[PLAT_PATH_MAX];
     if (!fs_host_path((const char *)gp(ARG32(0)), hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
     fs_mkdirs(hp);
-    RET(CreateDirectoryA(hp, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? (GetLastError() == ERROR_ALREADY_EXISTS ? CELL_FS_EEXIST : 0) : CELL_FS_ENOENT);
+    int mk = fsx_mkdir(hp);
+    RET(mk == PLAT_MKDIR_FAIL ? CELL_FS_ENOENT : mk == PLAT_MKDIR_EXISTS ? CELL_FS_EEXIST : 0);
 }
 
 static const struct { const char *name; hle_fn fn; } hle_table[] = {
@@ -4762,8 +4989,8 @@ int main(int argc, char **argv) {
     plat_thread_create(NULL, f9_thread, NULL, 0, 0);
     if (getenv("MNR_DUMP_AFTER")) plat_thread_create(NULL, watchdog_thread, (void *)(uintptr_t)atoi(getenv("MNR_DUMP_AFTER")), 0, 0);
     {   /* file-system root: the MNR folder, three levels above recomp\out\mnr.exe */
-        GetModuleFileNameA(NULL, mnr_root, sizeof mnr_root);
-        for (int up = 0; up < 4; up++) { char *s = strrchr(mnr_root, '\\'); if (s) *s = 0; }
+        plat_exe_path(mnr_root, sizeof mnr_root);
+        for (int up = 0; up < 4; up++) { char *s = fs_last_sep(mnr_root); if (s) *s = 0; }
         if (getenv("MNR_ROOT")) snprintf(mnr_root, sizeof mnr_root, "%s", getenv("MNR_ROOT"));
     }
     composites_reset_once();
@@ -4832,7 +5059,7 @@ int main(int argc, char **argv) {
         size_t len;
         char *b = read_file(argv[i], &len);
         if (!b) { printf("cannot read %s\n", argv[i]); continue; }
-        const char *base = strrchr(argv[i], '\\') ? strrchr(argv[i], '\\') + 1 : argv[i];
+        const char *base = fs_last_sep(argv[i]) ? fs_last_sep(argv[i]) + 1 : argv[i];
         uint32_t Ls = lua_open_state(c);
         int r = lua_run(c, Ls, b, len, base);
         total++; ok += r == 0;
