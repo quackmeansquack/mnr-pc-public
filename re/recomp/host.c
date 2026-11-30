@@ -597,6 +597,9 @@ static void thread_register(ctx_t *c, const char *name) {
         tregs[i].ctx = c; tregs[i].ring = trace_ring; tregs[i].pos = &trace_pos; tregs[i].name = name;
         tregs[i].h = plat_thread_self();
     }
+#ifndef _WIN32
+    { void prof_thread_start_(void); prof_thread_start_(); }
+#endif
 }
 
 /* MNR_PROFILE=<seconds>: sample every guest thread's host instruction pointer each millisecond and write
@@ -713,7 +716,68 @@ static int profiler_thread(void *p) {
     return 0;
 }
 #else
-static int profiler_thread(void *p) { (void)p; return 0; }
+/* Linux: each registered thread gets a CPU-time timer (1 kHz of its own CPU time, SIGPROF to that thread); the
+ * handler records the interrupted pc and its call stack into a ring. Every <seconds> the profiler appends the new
+ * samples to mnr_profile.bin (records: u32 thread index, u32 depth, depth x u64 pc) and writes the thread names to
+ * mnr_profile_threads.txt and the process maps to mnr_profile_maps.txt; tools/... or llvm-symbolizer turn them into
+ * per-thread flat and inclusive profiles (the exe is not position independent: pcs are its own addresses). */
+#include <execinfo.h>
+#include <time.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#define PROF_DEPTH 24
+typedef struct { uint32_t t, n; uint64_t pc[PROF_DEPTH]; } prof_rec_t;
+#define PROF_RING (1 << 19)
+static prof_rec_t *prof_ring; static volatile long prof_head; static int prof_on;
+static void prof_sig(int sig, siginfo_t *si, void *ucv) {
+    (void)sig; (void)si;
+    if (!prof_ring || !my_treg) return;
+    int e = errno;
+    long i = PLAT_ATOMIC_INC(&prof_head) - 1;
+    prof_rec_t *r = &prof_ring[i & (PROF_RING - 1)];
+    void *bt[PROF_DEPTH + 4]; int n = backtrace(bt, PROF_DEPTH + 4);
+    uint64_t rip = (uint64_t)((ucontext_t *)ucv)->uc_mcontext.gregs[16 /* REG_RIP */];
+    int k = 0; while (k < n && (uint64_t)bt[k] != rip) k++;   /* skip the handler and the signal trampoline */
+    if (k == n) { r->pc[0] = rip; r->n = 1; }
+    else { int m = 0; for (; k < n && m < PROF_DEPTH; k++) r->pc[m++] = (uint64_t)bt[k]; r->n = (uint32_t)m; }
+    r->t = (uint32_t)(my_treg - tregs);
+    errno = e;
+}
+static void prof_thread_start(void) {   /* on the registering thread */
+    if (!prof_on) return;
+    struct sigevent sev; memset(&sev, 0, sizeof sev);
+    sev.sigev_notify = SIGEV_THREAD_ID; sev.sigev_signo = SIGPROF; sev._sigev_un._tid = (int)syscall(SYS_gettid);
+    timer_t tm;
+    /* MNR_PROFILE_WALL=1: wall-clock ticks instead (waits show up too, at the call that blocked) */
+    if (timer_create(getenv("MNR_PROFILE_WALL") ? CLOCK_MONOTONIC : CLOCK_THREAD_CPUTIME_ID, &sev, &tm)) return;
+    struct itimerspec its = { { 0, 1000000 }, { 0, 1000000 } };
+    timer_settime(tm, 0, &its, NULL);
+}
+static int profiler_thread(void *p) {
+    unsigned every = (unsigned)(uintptr_t)p;
+    long done = 0;
+    remove("mnr_profile.bin");
+    for (;;) {
+        plat_sleep_ms(every * 1000);
+        long h = prof_head; if (h - done > PROF_RING) done = h - PROF_RING;
+        FILE *f = fopen("mnr_profile.bin", "ab");
+        if (f) { for (; done < h; done++) { prof_rec_t *r = &prof_ring[done & (PROF_RING - 1)]; fwrite(r, 8 + 8 * r->n, 1, f); } fclose(f); }
+        if ((f = fopen("mnr_profile_threads.txt", "w"))) { for (long t = 0; t < treg_count && t < 128; t++) fprintf(f, "%ld %s\n", t, tregs[t].name ? tregs[t].name : "?"); fclose(f); }
+        FILE *m = fopen("/proc/self/maps", "r"), *o = fopen("mnr_profile_maps.txt", "w");
+        if (m && o) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, m))) fwrite(b, 1, n, o); }
+        if (m) fclose(m); if (o) fclose(o);
+    }
+    return 0;
+}
+void prof_thread_start_(void) { prof_thread_start(); }
+static void profiler_setup(void) {
+    prof_ring = calloc(PROF_RING, sizeof *prof_ring);
+    void *bt[4]; backtrace(bt, 4);   /* loads libgcc_s outside the signal handler */
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = prof_sig; sa.sa_flags = SA_SIGINFO | SA_RESTART; sigemptyset(&sa.sa_mask);
+    sigaction(SIGPROF, &sa, NULL);
+    prof_on = 1;
+}
 #endif
 /* MNR_TIMELINE=<s> (debug): <s> seconds after the race began, record 3 s of every blocking call over 50 us on every
  * guest thread (what, caller, how long) and the command processor's waits and flips, then write mnr_timeline.txt:
@@ -734,7 +798,8 @@ void tl_mark(const char *what, uint32_t arg) {   /* an instant (recorded whateve
     tl_ev[i].t0 = tl_ev[i].t1 = t; tl_ev[i].th = my_treg && my_treg->name ? my_treg->name : "?"; tl_ev[i].what = what; tl_ev[i].lr = 0; tl_ev[i].arg = arg;
 }
 static int tl_thread(void *p) {
-    while (!race_began) plat_sleep_ms(100);
+    extern volatile uint64_t autodrive_file_tick;   /* (or from MNR_AUTODRIVE_AFTER's track open: race_began needs the run log) */
+    while (!race_began && !autodrive_file_tick) plat_sleep_ms(100);
     plat_sleep_ms((uint32_t)(uintptr_t)p * 1000);
     int64_t f = plat_ticks_freq(), t0; tl_us50 = f / 20000;
     tl_ev = calloc(TL_MAX, sizeof *tl_ev); t0 = plat_ticks(); tl_state = 1;
@@ -5094,6 +5159,9 @@ static int guest_main(int argc, char **argv) {
         printf("[sys] CPU %s, %d logical cores, %.0f GB RAM\n", cpu, plat_cpu_count(), plat_mem_total() / 1073741824.0);
     }
     atexit(perf_exit);   /* after log_async_setup: atexit runs it before the log drains */
+#ifndef _WIN32
+    if (getenv("MNR_PROFILE")) profiler_setup();
+#endif
     thread_register(c, "main");
     c->r[1] = STACK_TOP - 0x100;
     /* Thread-local storage: PowerPC64 ABI as used on the PS3, r13 = TLS block + 0x7030
