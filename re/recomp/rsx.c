@@ -20,7 +20,8 @@
 uint32_t rsx_vpc_gen;
 
 #define NREG (0x10000 / 4)
-static uint32_t reg[8][NREG];   /* last argument written to each method, per subchannel */
+uint32_t rsx_regs[8][NREG];   /* last argument written to each method, per subchannel (rsx.h: rsx_reg) */
+#define reg rsx_regs
 #define R3D(m) (reg[0][(m) >> 2])
 
 /* vertex program memory: 512 instructions x 4 words; 468 constants x 4 floats (as raw words) */
@@ -383,6 +384,20 @@ void rsx_method(unsigned sc, uint32_t m, uint32_t arg) {
     }
 }
 
+/* TRANSFORM_CONSTANT[] words method.. (subchannel 0, incrementing, all inside 0x1F00..0x1F7C) straight from the command
+ * buffer (guest byte order), as rsx_method would one by one; 0 = not taken (a debug dump wants every method) */
+int rsx_vpc_words(uint32_t method, const uint32_t *src, uint32_t count) {
+    if (method_debug_on) return 0;
+    for (uint32_t k = 0; k < count; k++) {
+        uint32_t arg = __builtin_bswap32(src[k]), i = vpc_load + vpc_word / 4;
+        reg[0][(method >> 2) + k] = arg;
+        if (i < 468) rsx_vpc[i][vpc_word & 3] = arg;
+        vpc_word++;
+    }
+    rsx_vpc_gen += count;
+    return 1;
+}
+
 /* the processor reached a flip: the displayed buffer changes now */
 /* MNR_RSX_DRAW_HEAVY=<n>: drawing stays off until a frame issues at least n draws (then stays on) */
 volatile int rsx_heavy_started = -1;
@@ -489,4 +504,3 @@ void rsx_flip(uint32_t buffer) {
     rsx_present(buffer);
 }
 
-uint32_t rsx_reg(unsigned sc, uint32_t m) { return reg[sc & 7][(m & 0xFFFC) >> 2]; }

@@ -26,9 +26,11 @@ extern long rsx_rg_caller_n[16];
 void rsx_ww_kick(long frame);
 
 void rsx_method(unsigned subchannel, uint32_t method, uint32_t arg);
+int rsx_vpc_words(uint32_t method, const uint32_t *src, uint32_t count);   /* a packet of vertex constants at once (0: not taken) */
 void rsx_flip(uint32_t buffer);
 void rsx_present(uint32_t buffer);
-uint32_t rsx_reg(unsigned subchannel, uint32_t method);
+extern uint32_t rsx_regs[8][0x4000];   /* rsx.c: last argument written to each method, per subchannel */
+static inline uint32_t rsx_reg(unsigned sc, uint32_t m) { return rsx_regs[sc & 7][(m & 0xFFFC) >> 2]; }   /* (inline: read per draw many times) */
 uint32_t gcm_io_to_ea_pub(uint32_t io_offset);   /* host.c: IO offset -> guest address (0 if unmapped) */
 
 /* rsx_render.c */

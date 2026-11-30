@@ -1306,13 +1306,15 @@ static int gcm_thread(void *p) {
         uint32_t count = (cmd >> 18) & 0x7FF, method = cmd & 0x1FFC, ninc = cmd & 0x40000000, sc = (cmd >> 13) & 7;
         gcm_cl_sp = (int)sp; if (cl_on()) { cl_newflip(); cl_bytes += 4 + 4 * count; }
         if ((method <= 0x0068 && method + 4 * count > 0x0068) || (cmd & 0xFFFC) == 0xFEAC) st_u32(GCM_CONTROL + 4, pub = get);   /* (a semaphore or flip wait may follow: the CPU sees how far we got) */
+        /* vertex constant uploads (most of the words in a race frame): the whole packet at once */
+        if (!ninc && sc == 0 && method >= 0x1F00 && method + 4 * count <= 0x1F80 && rsx_vpc_words(method, (const uint32_t *)gp(ea + 4), count)) { get += 4 + 4 * count; continue; }
         for (uint32_t i = 0; i < count; i++) {
             uint32_t m = ninc ? method : method + 4 * i, arg = ld_u32(ea + 4 + 4 * i);
             if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); int64_t a = plat_ticks(), b; rsx_flip(arg); b = plat_ticks(); tl_rec("rsx flip (pacing + present)", a, b, 0, 0); continue; }
             if (m == 0x1808 && arg) gcm_calllog_draw();
             rsx_method(sc, m, arg);          /* first: surface write-backs at semaphores must land before the label the CPU waits on */
             if (m == 0x0068 && tl_state == 1) { int64_t a = plat_ticks(), b; gcm_method(m, arg, &sem_off); b = plat_ticks(); tl_rec("rsx semaphore acquire", a, b, 0, sem_off); }
-            else gcm_method(m, arg, &sem_off);
+            else if (m <= 0x006C || (m >= 0x1D6C && m <= 0x1D74)) gcm_method(m, arg, &sem_off);   /* (the only methods it handles) */
         }
         get += 4 + 4 * count;
     }
