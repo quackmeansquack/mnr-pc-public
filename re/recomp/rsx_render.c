@@ -19,6 +19,7 @@ static int ww_nregions;                 /* the memory the per-frame scan covers 
 static uint32_t ww_regions[65][2];
 uint32_t rsx_fp_addr(void);
 void rsx_hlsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *fp, int nfp, uint32_t ctl, const uint8_t dims[16]);
+void rsx_glsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *fp, int nfp, uint32_t ctl, const uint8_t dims[16]);
 #define REG(m) rsx_reg(0, (m))
 
 typedef struct { float v[4]; } vec4;
@@ -1100,6 +1101,16 @@ static void draw_flush_inner(void) {
             uint8_t dims[16];
             for (int u = 0; u < 16; u++) { uint32_t f = REG(0x1A04 + 0x20 * u); dims[u] = (f >> 2 & 1) ? 6 : (uint8_t)((f >> 4) & 15); }
             rsx_hlsl_test((const uint32_t (*)[4])rsx_vp, REG(0x1EA0) & 511, fp->insn, fp->n, fp->ctl, dims);
+        }
+    }
+#else
+    {   /* MNR_GLSL_TEST=1: the same for the GLSL emitter (rsx_glsltest.c) */
+        static int test = -1;
+        if (test < 0) { const char *e = getenv("MNR_GLSL_TEST"); test = e && *e == '1'; }
+        if (test) {
+            uint8_t dims[16];
+            for (int u = 0; u < 16; u++) { uint32_t f = REG(0x1A04 + 0x20 * u); dims[u] = (f >> 2 & 1) ? 6 : (uint8_t)((f >> 4) & 15); }
+            rsx_glsl_test((const uint32_t (*)[4])rsx_vp, REG(0x1EA0) & 511, fp->insn, fp->n, fp->ctl, dims);
         }
     }
 #endif
