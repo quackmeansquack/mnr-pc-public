@@ -2473,12 +2473,25 @@ int osk_overlay(uint16_t *title, size_t tcap, uint16_t *text, size_t xcap) {   /
     return 1;
 }
 enum { OSK_WM_KEYDOWN = 0x0100, OSK_WM_CHAR = 0x0102, OSK_VK_RETURN = 0x0D, OSK_VK_ESCAPE = 0x1B };   /* the Win32 values, kept as the input backends' contract */
+int osk_active(void) { return osk_typing != 0; }   /* the text entry is open: the window backend starts text input */
 int osk_key(unsigned msg, unsigned wp) {   /* (window thread) WM_CHAR / WM_KEYDOWN; 1 when taken */
     if (!osk_typing) return 0;
     if (msg == OSK_WM_KEYDOWN) {
         if (wp == OSK_VK_RETURN) { osk_finish(0); return 1; }
         if (wp == OSK_VK_ESCAPE) { osk_finish(1); return 1; }
-#ifdef _WIN32   /* TODO(linux): SDL backend (step 3.x): clipboard paste */
+#ifndef _WIN32   /* Ctrl+V: the SDL clipboard (present_sdl.c; this runs on its window thread) */
+        if (wp == 'V' && present_sdl_ctrl_down()) {
+            uint16_t clip[1024]; int cn = present_sdl_clipboard_utf16(clip, 1024);
+            if (cn > 0) {
+                plat_rwlock_lock(&osk_lock);
+                size_t n = u16len(osk.text), lim = osk.limit ? osk.limit : 511;
+                for (const uint16_t *t = clip; *t && n < lim; t++) if (*t >= 32) osk.text[n++] = *t;
+                osk.text[n] = 0;
+                plat_rwlock_unlock(&osk_lock);
+            }
+            return 1;
+        }
+#else
         if (wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000) && OpenClipboard(NULL)) {   /* Ctrl+V */
             HANDLE h = GetClipboardData(CF_UNICODETEXT); const WCHAR *t = h ? GlobalLock(h) : NULL;
             if (t) {
