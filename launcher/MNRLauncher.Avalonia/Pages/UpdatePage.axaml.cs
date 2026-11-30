@@ -105,7 +105,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
             {
                 var parts = p.Packs.Select(x => x.Name).ToList();
                 if (p.LauncherUpdate) parts.Add("launcher");
-                Status.Text = $"{(Paths.Installed ? "Update" : "Install")}: {p.DownloadBytes / 1e9 + (p.LauncherUpdate ? m.Launcher!.Size / 1e9 : 0):0.00} GB to download ({string.Join(", ", parts)}).";
+                Status.Text = $"{(Paths.Installed ? "Update" : "Install")}: {p.DownloadBytes / 1e9 + p.LauncherBytes / 1e9:0.00} GB to download ({string.Join(", ", parts)}).";
                 ApplyButton.IsEnabled = true;
             }
         }
