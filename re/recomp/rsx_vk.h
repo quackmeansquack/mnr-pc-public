@@ -71,6 +71,7 @@ enum { VK_TAG_PASS = 0, VK_TAG_COPY_IN = 2, VK_TAG_WB = 4, VK_TAG_WB_BATCH = 6, 
 #define VK_TAG_HEAD 0xFFFF000000000010ull   /* command buffer start .. first span */
 #define VK_TAG_GAP  0xFFFF000000000020ull   /* between spans (untagged transfers, barriers) */
 #define VK_TAG_TAIL 0xFFFF000000000030ull   /* last span .. command buffer end (untagged copies, the present blit) */
+#define VK_TAG_PRESENT 0xFFFF000000000040ull   /* the picture composed for the window (rsx_vk_present.c) */
 void vk_span_begin(uint64_t tag);       /* MNR_VK_STATS: time the commands recorded until vk_span_end (no nesting) */
 void vk_span_end(void);
 struct vk_pass_stat { uint64_t tag; double ms; long n; };
@@ -103,6 +104,17 @@ VkShaderModule vk_module(const uint32_t *code, size_t bytes);
 void vk_pcache_save(int force);         /* the pipeline cache to shadercache/vk_pipelines.bin (now and then) */
 
 /* ------------------------------------------------------------------ presentation (rsx_vk_dev.c) */
-/* show src (GENERAL layout) region sw x sh at (0,0) scaled into the window's 16:9 letterbox; src NULL: black. 0 skipped. */
-int vk_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_ms);
+/* the swap chain's size (re-created when the window's changed); 0: nothing to present into (no window, minimised) */
+int vk_present_extent(uint32_t *w, uint32_t *h);
+/* show src (GENERAL layout, the composed picture: rsx_vk_present.c) on the window, stretched to the swap chain's size if
+ * it differs; submits the command buffer. 0 skipped (nothing submitted). */
+int vk_present(const vkimg_t *src, double *blocked_ms);
+
+/* ------------------------------------------------------------------ composition (rsx_vk_present.c) */
+/* staging memory for uploads into images, recorded in the current command buffer (rsx_vk.c: the stream ring, or a
+ * temporary buffer freed after it) */
+uint8_t *vk_stage(uint32_t n, VkBuffer *buf, VkDeviceSize *off);
+/* the frame onto the window: src's region sw x sh (GENERAL layout; NULL: black) scaled into the 16:9 picture (FXAA with
+ * MNR_FXAA=1), then the text-entry and HUD overlays; MNR_BBSHOT saves it. Submits the command buffer (presented or not). */
+void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_ms);
 #endif

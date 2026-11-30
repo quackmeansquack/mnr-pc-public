@@ -151,6 +151,15 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
   copy, measured with bottom-of-pipe timestamps). Depth surfaces are read back by a compute shader packing Z24S8 / Z16
   into words (`MNR_VK_DEPTH_COPY=1`: aspect copies, 1.5 ms of GPU time for a 256x256 D24S8 on an RTX 4090). Mailbox
   presentation when available (`MNR_VK_FIFO=1`: FIFO, which blocked the RSX thread ~18 ms a frame on KDE Wayland).
+  Presentation (`rsx_vk_present.c`): the displayed surface is drawn into a composition image the size of the swap
+  chain (16:9 letterbox; `MNR_FXAA=1` uses rsx_d3d.c's FXAA shader ported to GLSL), the text-entry panel
+  (`osk_overlay`) and the HUD (push-to-talk, microphone, volume, friend notices) are drawn on the CPU with
+  `overlay_text.c` (rsx_d3d.c's layout, colours and sizes) and alpha-blended over it, and the result is blitted onto the
+  swap chain image. `MNR_BBSHOT=<flip>,..` saves the composed picture (`bb_<flip>.bmp`; headless: composed at the
+  picture's size for those flips only); debug `MNR_VK_OSK_TEST=<text>` / `MNR_VK_HUD_TEST=1` show the overlays with
+  sample contents. `MNR_RESOLUTION=<h>` / `MNR_RES_SCALE=<f>` as in D3D: the main scene's 1280x720 / 2560x720 targets
+  are larger images, viewports/scissors/clears scaled, `wps` for programs reading WPOS, CPU loads stretched (colour:
+  GPU blit with linear filtering, depth: nearest), write-backs resampled by `rsxc_surf_write`.
   Caches: `shadercache/<hash>.spv`,
   `shadercache/vk_pipelines.bin` (relative to the working directory, like programs.bin and the D3D .cso files).
 

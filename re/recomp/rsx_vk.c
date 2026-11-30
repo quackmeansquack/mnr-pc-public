@@ -11,8 +11,11 @@
  * that wrote and whatever follows); render passes (dynamic rendering) last until the targets change or a transfer is
  * needed; texture uploads and write-backs happen before the draw's render pass begins. The lazy write-back's fault
  * handler is a signal handler (it hands the work to the RSX thread, below); surfaces written back eagerly at a sync are
- * batched into one GPU round trip; depth surfaces are read back by a compute shader (rb_record). Not yet:
- * MNR_RESOLUTION scaling, the text-entry and HUD overlays, FXAA, the LUT compute copy (the CPU path is used). */
+ * batched into one GPU round trip; depth surfaces are read back by a compute shader (rb_record). MNR_RESOLUTION /
+ * MNR_RES_SCALE as in D3D: the main scene's 1280x720 / 2560x720 targets get larger images (pw x ph), viewports, scissors
+ * and clears are scaled, fragment programs reading WPOS get wps, loads are stretched (surf_update) and write-backs
+ * resampled to the game's size (rsxc_surf_write). Presentation, FXAA and the text-entry and HUD overlays:
+ * rsx_vk_present.c. Not yet: the LUT compute copy (the CPU path is used). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,6 +101,12 @@ static int stage(uint32_t n, stage_t *st) {   /* n bytes to copy from: the ring,
     vkb_destroy(&tb);   /* (freed once this command buffer is done) */
     return 1;
 }
+uint8_t *vk_stage(uint32_t n, VkBuffer *buf, VkDeviceSize *off) {   /* (rsx_vk.h: rsx_vk_present.c's uploads) */
+    stage_t st;
+    if (!stage(n, &st)) return NULL;
+    *buf = st.buf; *off = st.off;
+    return st.p;
+}
 static uint64_t img_tag(const vkimg_t *im, int kind) { return (uint64_t)im->w << 48 | (uint64_t)im->h << 32 | (uint64_t)im->fmt << 8 | (uint64_t)kind | (im->aspect != VK_IMAGE_ASPECT_COLOR_BIT); }
 static void copy_in(const vkimg_t *im, const stage_t *st, const VkBufferImageCopy *r, uint32_t n) {
     vk_xfer();
@@ -121,7 +130,7 @@ typedef struct {
     uint64_t dirty_gen;   /* its memory's generation at its first draw each frame (surf_drawn) */
     long drawn_flip;
     vkimg_t fb;           /* copy for draws that sample their own target */
-    uint32_t pw, ph;      /* image size (= w, h: no resolution scaling yet) */
+    uint32_t pw, ph;      /* image size: w, h, or larger for the main scene at a higher resolution (MNR_RESOLUTION, res_scale) */
     uint64_t uid;         /* identity for the render-pass key (pointers get reused) */
     uint32_t ver;         /* contents version: + 1 on every change (the sync's batched read-back checks it) */
     int rb_ok; uint32_t rb_ver; VkDeviceSize rb_off;   /* read back in the current sync batch */
@@ -155,13 +164,12 @@ static uint32_t host_bpp(const surf_t *s) {   /* bytes per texel of the image as
                          case VK_FORMAT_R32G32B32A32_SFLOAT: return 16; default: return 4; }
 }
 
-/* rows y0..y1 of host texels (rsxc_surf_read's layout) into the image */
+/* image rows y0..y1, columns 0..w of host texels (rsxc_surf_read's layout, w texels a row) into the image */
 static int surf_load_why;
-static void surf_update(surf_t *s, uint32_t y0, uint32_t y1, const void *buf, uint32_t bpp) {
-    uint32_t rows = y1 - y0, n = s->w * rows;
-    VkBufferImageCopy r[2] = {{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)y0, 0}, {s->w, rows, 1}}};
+static void surf_copy_rows(surf_t *s, uint32_t w, uint32_t y0, uint32_t y1, const void *buf, uint32_t bpp) {
+    uint32_t rows = y1 - y0, n = w * rows;
+    VkBufferImageCopy r[2] = {{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)y0, 0}, {w, rows, 1}}};
     int nr = 1; stage_t st;
-    s->ver++;
     if (!s->depth || s->rsx_fmt == 1) {   /* colour, Z16: as is */
         if (!stage(n * bpp, &st)) return;
         memcpy(st.p, buf, (size_t)n * bpp);
@@ -177,6 +185,59 @@ static void surf_update(surf_t *s, uint32_t y0, uint32_t y1, const void *buf, ui
         r[1] = r[0]; r[1].bufferOffset = st.off + sa; r[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT; nr = 2;
     }
     copy_in(&s->im, &st, r, (uint32_t)nr);
+}
+/* A surface drawn larger than the game's size (MNR_RESOLUTION) loaded from guest memory: colour rows are stretched
+ * smoothly on the GPU (copied into a game-size image, then blitted with linear filtering; nearest made 1.5x uneven and
+ * blocky, rsx_d3d.c surf_upscale_gpu). The rows just outside the loaded ones get copies of the edge rows, so the
+ * filter doesn't reach into stale ones. */
+static int surf_upscale_gpu(surf_t *s, uint32_t y0, uint32_t y1, const void *buf, uint32_t bpp) {
+    static vkimg_t tmp[4]; static int next;
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (y1 <= y0 || !vk_format_has(s->im.fmt, need)) return 0;
+    int k = 0; while (k < 4 && !(tmp[k].img && tmp[k].w == s->w && tmp[k].h == s->h && tmp[k].fmt == s->im.fmt)) k++;
+    if (k == 4) {
+        k = next++ & 3;
+        vki_destroy(&tmp[k]);
+        if (!vki_create(&tmp[k], s->im.fmt, s->w, s->h, 1, 1, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return 0;
+    }
+    uint32_t rows = y1 - y0, rb = s->w * bpp;
+    stage_t st;
+    if (!stage(rows * rb, &st)) return 0;
+    memcpy(st.p, buf, (size_t)rows * rb);
+    VkBufferImageCopy r[3] = {{st.off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, (int32_t)y0, 0}, {s->w, rows, 1}}};
+    uint32_t nr = 1;
+    if (y0 > 0) { r[nr] = r[0]; r[nr].imageOffset.y = (int32_t)y0 - 1; r[nr].imageExtent.height = 1; nr++; }
+    if (y1 < s->h) { r[nr] = r[0]; r[nr].bufferOffset = st.off + (VkDeviceSize)(rows - 1) * rb; r[nr].imageOffset.y = (int32_t)y1; r[nr].imageExtent.height = 1; nr++; }
+    copy_in(&tmp[k], &st, r, nr);
+    uint32_t py0 = (uint32_t)((uint64_t)y0 * s->ph / s->h), py1 = y1 == s->h ? s->ph : (uint32_t)((uint64_t)y1 * s->ph / s->h);
+    if (py1 <= py0) return 1;
+    vk_xfer();
+    VkImageBlit bl = {{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, (int32_t)y0, 0}, {(int32_t)s->w, (int32_t)y1, 1}},
+                      {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {{0, (int32_t)py0, 0}, {(int32_t)s->pw, (int32_t)py1, 1}}};
+    vkCmdBlitImage(vk_cb, tmp[k].img, VK_IMAGE_LAYOUT_GENERAL, s->im.img, VK_IMAGE_LAYOUT_GENERAL, 1, &bl, VK_FILTER_LINEAR);
+    vk_wrote();
+    return 1;
+}
+/* rows y0..y1 of the game-size image in buf (rsxc_surf_read's layout) into the image (stretched when the image is
+ * larger: smoothly on the GPU for colour, nearest for depth and anything the GPU path can't take; rsx_d3d.c) */
+static void surf_update(surf_t *s, uint32_t y0, uint32_t y1, const void *buf, uint32_t bpp) {
+    s->ver++;
+    if (s->pw == s->w && s->ph == s->h) { surf_copy_rows(s, s->w, y0, y1, buf, bpp); return; }
+    if (!s->depth && surf_upscale_gpu(s, y0, y1, buf, bpp)) return;
+    uint32_t py0 = (uint32_t)((uint64_t)y0 * s->ph / s->h), py1 = (uint32_t)(((uint64_t)y1 * s->ph + s->h - 1) / s->h);
+    if (py1 > s->ph) py1 = s->ph;
+    if (py1 <= py0) return;
+    uint8_t *o = malloc((size_t)s->pw * (py1 - py0) * bpp); uint32_t *xs = malloc(4 * s->pw);
+    if (!o || !xs) { free(o); free(xs); return; }
+    for (uint32_t x = 0; x < s->pw; x++) xs[x] = (uint32_t)((uint64_t)x * s->w / s->pw) * bpp;
+    for (uint32_t py = py0; py < py1; py++) {
+        uint32_t y = (uint32_t)((uint64_t)py * s->h / s->ph); if (y < y0) y = y0; if (y >= y1) y = y1 - 1;
+        const uint8_t *r = (const uint8_t *)buf + (size_t)(y - y0) * s->w * bpp; uint8_t *p = o + (size_t)(py - py0) * s->pw * bpp;
+        if (bpp == 4) for (uint32_t x = 0; x < s->pw; x++) memcpy(p + 4 * x, r + xs[x], 4);
+        else for (uint32_t x = 0; x < s->pw; x++) memcpy(p + bpp * x, r + xs[x], bpp);
+    }
+    surf_copy_rows(s, s->pw, py0, py1, o, bpp);
+    free(o); free(xs);
 }
 static void surf_unprotect(surf_t *s);
 static void surf_load_rows(surf_t *s, uint32_t y0, uint32_t y1) {
@@ -204,7 +265,7 @@ static int dpack_on(const surf_t *s) {
     return s->depth && dpack_pipe[s->rsx_fmt == 1] && (s->rsx_fmt == 1 || s->im.sview) && !ENVFLAG("MNR_VK_DEPTH_COPY");
 }
 static VkDeviceSize rb_bytes(const surf_t *s) {
-    VkDeviceSize n = (VkDeviceSize)s->w * s->h;
+    VkDeviceSize n = (VkDeviceSize)s->pw * s->ph;   /* (the image's texels: rsxc_surf_write resamples a larger one) */
     if (dpack_on(s)) return n * 4;
     return s->depth && s->rsx_fmt != 1 ? ((n * 4 + 15) & ~(VkDeviceSize)15) + n : n * host_bpp(s);
 }
@@ -212,22 +273,22 @@ static void rb_record(const surf_t *s, VkBuffer buf, VkDeviceSize off) {   /* (a
     if (dpack_on(s)) {
         int z16 = s->rsx_fmt == 1;
         VkDescriptorImageInfo di[2] = {{dpack_smp, s->im.view, VK_IMAGE_LAYOUT_GENERAL}, {dpack_smp, s->im.sview, VK_IMAGE_LAYOUT_GENERAL}};
-        VkDescriptorBufferInfo bi = {buf, off, (VkDeviceSize)s->w * s->h * 4};
+        VkDescriptorBufferInfo bi = {buf, off, (VkDeviceSize)s->pw * s->ph * 4};
         VkWriteDescriptorSet w[3] = {{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di[0], NULL, NULL},
                                      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 2, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, NULL, &bi, NULL},
                                      {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &di[1], NULL, NULL}};
         vkCmdBindPipeline(vk_cb, VK_PIPELINE_BIND_POINT_COMPUTE, dpack_pipe[z16]);
         vk.PushDescriptorSet(vk_cb, VK_PIPELINE_BIND_POINT_COMPUTE, dpack_pl, 0, z16 ? 2 : 3, w);
-        uint32_t pc[2] = {s->w, s->h};
+        uint32_t pc[2] = {s->pw, s->ph};
         vkCmdPushConstants(vk_cb, dpack_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
-        vkCmdDispatch(vk_cb, (s->w + 7) / 8, (s->h + 7) / 8, 1);
+        vkCmdDispatch(vk_cb, (s->pw + 7) / 8, (s->ph + 7) / 8, 1);
         return;
     }
-    VkBufferImageCopy r[2] = {{off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {s->w, s->h, 1}}};
+    VkBufferImageCopy r[2] = {{off, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {s->pw, s->ph, 1}}};
     int nr = 1;
     if (s->depth) {
         r[0].imageSubresource.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
-        if (s->rsx_fmt != 1) { r[1] = r[0]; r[1].bufferOffset = off + (((VkDeviceSize)s->w * s->h * 4 + 15) & ~(VkDeviceSize)15); r[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT; nr = 2; }
+        if (s->rsx_fmt != 1) { r[1] = r[0]; r[1].bufferOffset = off + (((VkDeviceSize)s->pw * s->ph * 4 + 15) & ~(VkDeviceSize)15); r[1].imageSubresource.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT; nr = 2; }
     }
     vkCmdCopyImageToBuffer(vk_cb, s->im.img, VK_IMAGE_LAYOUT_GENERAL, buf, (uint32_t)nr, r);
 }
@@ -238,7 +299,7 @@ static void rb_host_barrier(void) {   /* the read-back's writes, visible to the 
 static const void *rb_result(const surf_t *s, const uint8_t *p, void **tofree) {   /* the copy as rsxc_surf_write wants it */
     *tofree = NULL;
     if (!s->depth) return p;
-    uint32_t n = s->w * s->h;
+    uint32_t n = s->pw * s->ph;
     if (dpack_on(s)) {
         if (s->rsx_fmt != 1) return p;   /* (Z24S8 words already) */
         uint16_t *o = malloc((size_t)n * 2); if (!o) return NULL;
@@ -521,11 +582,14 @@ static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, 
         if (victim->im.img) { wb_why = 4; surf_writeback(victim); surf_free(victim); }
         s = victim;
         s->addr = addr; s->depth = (uint32_t)depth; s->rsx_fmt = rsx_fmt; s->w = w; s->h = h; s->pitch = pitch; s->aa_x = aax; s->aa_y = aay; s->swizzled = (uint32_t)swizzled;
-        s->pw = w; s->ph = h; s->uid = ++uid_clock;
+        {   /* MNR_RESOLUTION: the main scene's targets (1280x720, 2560x720 with AA) larger (rsx_d3d.c) */
+            float S = rsxc_res_scale(); int big = S != 1.0f && !swizzled && h == 720 && (w == 1280 || w == 2560);
+            s->pw = big ? (uint32_t)(w * S + 0.5f) : w; s->ph = big ? (uint32_t)(h * S + 0.5f) : h; }
+        s->uid = ++uid_clock;
         VkFormat f = depth ? (rsx_fmt == 1 ? VK_FORMAT_D16_UNORM : vk.d24) : color_vk(rsx_fmt);
         VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                               (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        if (!vki_create(&s->im, f, w, h, 1, 1, 1, u)) { memset(s, 0, sizeof *s); return NULL; }
+        if (!vki_create(&s->im, f, s->pw, s->ph, 1, 1, 1, u)) { memset(s, 0, sizeof *s); return NULL; }
         s->rgba8 = f == VK_FORMAT_R8G8B8A8_UNORM;
         surf_load_why = 0; surf_load(s);
         s->guest_gen = rsx_range_gen_now(addr, surf_bytes(s));
@@ -704,7 +768,7 @@ static void upload_levels(const vkimg_t *im, int u, uint32_t levels, uint32_t la
 static struct { uint32_t addr, w, h, d; uint64_t gen; vkimg_t im; int gpu; uint32_t ver, opaque; } t3[16];
 static const vkimg_t *tex3d_gpu(const rsx_texinfo_t *ti) {
     surf_t *o = ENVFLAG("MNR_D3D_LUT_CPU") ? NULL : surf_find(ti->addr, 0);
-    if (!o || !o->gpu_dirty || o->swizzled || o->aa_x != 1 || o->aa_y != 1 || !o->rgba8 || !(o->rsx_fmt == 8 || o->rsx_fmt == 4 || o->rsx_fmt == 5) ||
+    if (!o || !o->gpu_dirty || o->swizzled || o->pw != o->w || o->aa_x != 1 || o->aa_y != 1 || !o->rgba8 || !(o->rsx_fmt == 8 || o->rsx_fmt == 4 || o->rsx_fmt == 5) ||
         !(ti->fmt == 0x85 || ti->fmt == 0x9E) || o->w != ti->w || o->h < ti->h * ti->depth || o->pitch != ti->w * 4 || ti->depth < 2) return NULL;
     uint32_t opaque = o->rsx_fmt == 4 || o->rsx_fmt == 5;
     int slot = -1;
@@ -1437,7 +1501,7 @@ void rsx_gpu_present(uint32_t buffer) {
     }
     double ms = 0;
     rsx_gpu_gpu_frames++;
-    if (!vk_present(src, sw, sh, &ms)) vk_submit(0);   /* (no window: the frame's work still goes to the GPU) */
+    vkp_present(src, sw, sh, &ms);   /* (rsx_vk_present.c: composed with the overlays; presented, or at least submitted) */
     rsx_gpu_present_ms += ms;
     vk_pcache_save(0);
     if (ENVFLAG("MNR_VK_STATS") && rsx_flips % 300 == 0) {   /* debug: per frame over the last 300 */
@@ -1453,6 +1517,7 @@ void rsx_gpu_present(uint32_t buffer) {
             if (t == VK_TAG_HEAD) snprintf(what, sizeof what, "command buffer start .. first span");
             else if (t == VK_TAG_GAP) snprintf(what, sizeof what, "between spans (barriers, untagged transfers)");
             else if (t == VK_TAG_TAIL) snprintf(what, sizeof what, "last span .. command buffer end (present blit, ...)");
+            else if (t == VK_TAG_PRESENT) snprintf(what, sizeof what, "composing the window's picture (FXAA, overlays)");
             else if ((t & VK_TAG_KIND) == VK_TAG_PASS) snprintf(what, sizeof what, "passes into %ux%u fmt %u%s", w, h, f, t & 1 ? " +depth" : "");
             else if ((t & VK_TAG_KIND) == VK_TAG_WB_BATCH) snprintf(what, sizeof what, "sync write-back copies (%u surfaces)", w);
             else snprintf(what, sizeof what, "%s %ux%u vkfmt %u%s", (t & VK_TAG_KIND) == VK_TAG_WB ? "write-back copy from" : "upload into", w, h, f, t & 1 ? " depth" : "");
