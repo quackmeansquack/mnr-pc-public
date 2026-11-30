@@ -15,7 +15,7 @@ SDL3, shaderc and Vulkan development packages, and runs that.
 | `launcher/MNRLauncher` | the WPF launcher | unchanged; frozen until the cut-over (below) |
 | `launcher/MNRSetupCli` | command-line setup for Linux (disc, update, EBOOT) | unchanged |
 | `launcher/MNRLauncher.Core` | **new** class library, `net10.0`, no UI framework, no packages | the platform layer done: `IPlatform` + Windows/Linux implementations, `IniFile`, `ISecretStore`, `IToolchain`, `IJoysticks`/`IMicrophones`, `VirtualKeys`, `Themes` (data), `Edition` |
-| `launcher/MNRLauncher.Core.Tests` | **new** console test runner (no packages) | 207 checks pass on Fedora 45, incl. a differential test of `IniFile` against the game's own `pcsettings.c` |
+| `launcher/MNRLauncher.Core.Tests` | **new** console test runner (no packages) | 207 checks on the platform layer on Fedora 45, incl. a differential test of `IniFile` against the game's own `pcsettings.c`; 5.2c adds the Core port's (`CoreTests.cs`) |
 | `launcher/MNRLauncher.Avalonia` | **new** app, `net10.0`, Avalonia 12.1.6 + Fluent | skeleton: App, theme applier, main window with the sidebar and placeholder pages, `IDialogs` contract, `KeyMap`. Assembly name `MNRLauncher`. Builds; starts on Linux (KDE Wayland). |
 
 Run the tests: `dotnet run --project launcher/MNRLauncher.Core.Tests` (add `-- devices` to list this PC's controllers
@@ -121,7 +121,8 @@ launcher/
     Platform/Windows/              WindowsPlatform, DpapiSecretStore, WinmmDevices, WindowsToolchain
     Platform/Linux/                LinuxPlatform, FileKeySecretStore, Sdl3Devices, LinuxToolchain
     IniFile.cs  VirtualKeys.cs  Themes.cs  Edition.cs
-    (5.2 adds: the Core files, linked or ported, section 4)
+    Core/  (5.2c) the Core files of the WPF launcher, ported here (PathCase, Paths, Settings, GameRunner...); the unchanged
+           ones are linked from ../MNRLauncher/Core in the csproj (section 4)
   MNRLauncher.Core.Tests/        console test runner (no packages)
   MNRLauncher.Avalonia/          the app (AssemblyName MNRLauncher), net10.0, Avalonia 12.1.6
     Program.cs  App.axaml(.cs)  MainWindow.axaml(.cs)
@@ -295,24 +296,35 @@ so both launchers share one copy and a fix lands in both. Files that must change
 `MNRLauncher.Core/Core/`, keeping the same public API wherever possible so the linked files compile unchanged. At
 the cut-over the linked files are moved (`git mv`) into `MNRLauncher.Core/Core/` and the WPF project is deleted.
 
-| File | Plan | Notes |
+| File | State (5.2c) | Notes |
 |---|---|---|
-| IsoReader, PkgInstaller, SelfDecrypter | link | already linked by MNRSetupCli |
-| Rpcn, RevivalApi | link | no OS-specific code |
-| CreationDownload, CreationSync | link | call CreationInstaller (ported, same API); case-sensitivity audit, if a change is needed the file becomes "port" |
-| Profiles, SaveBackup, ModManager, Accounts | link | Accounts uses `Settings.Unprotect` (kept); audit as above |
-| Paths | port | `GameExe` per platform; `RootPointerFile` via `UserConfigDir` |
-| Settings | port | `Protect/Unprotect` → `Platform.Current.Secrets`; JSON format unchanged |
-| PcSettings | port | `IniFile` + `Platform.Current.Microphones` |
-| ControlMap | port | `VirtualKeys.Name`; `Describe(IEnumerable<JoystickInfo>, Func<int,string> axisName)` |
-| Joystick | drop | replaced by `IJoysticks` |
-| GameRunner | port | exe, console, exit codes (3.7) |
-| GameSetup | port | `Toolchain.Provision/BuildProcess`, `FreeBytes`; disc/update stages unchanged |
-| Updater | port | 3.8 |
-| BugReport | port | `Make`/`LastCrash` in Core; `MakeAndShow` moves to the app |
-| CreationInstaller | port | SkiaSharp thumbnails |
-| CreationStore | port | no `ThumbnailImage` |
+| SelfDecrypter, Rpcn, RevivalApi | **linked** | no OS-specific code |
+| Profiles, SaveBackup, Accounts | **linked** | audited: they only use `ModManager.SafeName` (the ported copy), `Settings.Unprotect` (kept) and `ApplicationData` (`~/.config` on Linux, where RPCS3 keeps `rpcn.yml`) |
+| IsoReader, PkgInstaller | **ported copy** | one line each: the "stay inside the folder" check used `OrdinalIgnoreCase` (`PathCase.IsInside`). The WPF originals stay linked by `MNRSetupCli` |
+| ModManager | **ported copy** | `mod.json`, `files`, `patches.txt`, `preview.png` are found in any case (`PathCase.Child`: mods are made on Windows; the game itself finds `files/` case-insensitively but opens `patches.txt` by the exact path in `MNR_MOD_PATCHES`); import resolves folder spellings and uses `IsInside`; `SafeName` forbids Windows' characters on every OS |
+| CreationSync, CreationDownload | **ported copy** | `*.CMD` patterns match any case, `File.Exists(stem + ".SAV")` and writes go through `PathCase`, folders are created/reused through `PathCase.CreateDir` (no `Vehicle` next to `VEHICLE`), data dir = `Paths.CreationsData` |
+| Paths | **ported** | `GameExe` via `GameExeRelative`; `RootPointerFile` via `UserConfigDir`; new `ConfigDir`, `CreationsData`; `GameData`, `InstalledUsrdir`, `CreationsDir` resolve case on Linux; `GameExeMarch` default is `haswell` on Windows, `x86-64-v2` on Linux |
+| Settings | **ported** | `Protect/Unprotect` delegate to `Platform.Current.Secrets` (same names, same JSON) |
+| PcSettings | **ported** | `IniFile` with `IPlatform.IniEncoding`; `Microphones()` = `Platform.Current.Microphones.List()` |
+| ControlMap | **ported** | `KeyName` = `VirtualKeys.Name`; `Binding.Describe(IEnumerable<JoystickInfo> devices, Func<int,string>? axisName = null)` |
+| Joystick | **dropped** | `Platform.Current.Joysticks` |
+| GameRunner | **ported** | per-platform exe, `MakeExecutable`, always logs to `logs/last_run.txt` when `!HasGameConsoleWindow`, `ArgumentList`, `ExitMeaning` via the platform, `NotX64Problem()`; **fix**: `EnableRaisingEvents` is switched on after the `Exited` handlers are attached (a game that dies in milliseconds, e.g. exit 127, never raised `EarlyExit`) |
+| GameSetup | **ported** | stage 4 is `Toolchain.Provision` (new `CheckTools()`), stage 5 `Toolchain.BuildProcess`; a build that fails because the compiler can't read `mnr_race.profdata` is retried without `--pgo-use` (open question 5); disc folders are found in any case |
+| Updater | **interim port** | Paths, GameSetup and BugReport call it, so it had to compile: token via `Settings.Protect`, `AppDataDir` = `Paths.ConfigDir`, `FreeBytes`, `PathCase.IsInside`, `MakeExecutable` on the new launcher, `Restart()` without WPF. **5.2d continues from this file** (manifest `launchers`, pack `platforms`, publishing) |
+| BugReport | **ported** | `Make()` and `LastCrash()`; `MakeAndShow` is gone (app: `Platform.Current.RevealFile(BugReport.Make())` + `IDialogs.Message`); `MainWindow.LauncherVersion` is `AppInfo.LauncherVersion` |
+| CreationInstaller | **ported** | SkiaSharp thumbnails (`PngSize` reads the PNG header); every PS3 name found through `PathCase`; names forbid Windows' characters on every OS |
+| CreationStore | **ported** | no `ThumbnailImage` (`Thumbnail` is the path); import resolves folder spellings, `IsInside` |
+| PathCase, AppInfo | **new** | `PathCase`: case-insensitive `Files/Resolve/FileExists/DirExists/CreateDir/DeleteFile`, `IsInside`, `InvalidFileNameChars`; `AppInfo.LauncherVersion` |
 | Themes | done | data only in Core; `ThemeApplier` in the app |
+
+**Case sensitivity (1.1), what the audit found.** Linux file names are case-sensitive, .NET's `GetFiles(dir, "*.CMD")` and
+`File.Exists` too, but the game resolves every path case-insensitively (`host.c fs_ci_resolve`) and creates files in the
+spelling it is asked for ("00001661_WildDuck.sav" next to the launcher's ".SAV"; `Data/Local` or `DATA/LOCAL`). So: (1) every
+search pattern naming a PS3 file matches any case; (2) every existence check, delete, move and overwrite of a PS3 file goes
+through `PathCase.Resolve` (component by component, like the game); (3) a folder is created through `PathCase.CreateDir` so
+`VEHICLE` is reused for `Vehicle`; (4) "is this path inside that folder" uses the file system's comparison, never
+`OrdinalIgnoreCase`: on Linux `MODS/x` is not inside `mods/x`, and `../../MODS/x` was an escape from an archive extraction;
+(5) comparisons between names the game treats as one file (`stem` equality, conflicts between mods) stay case-insensitive.
 
 ---
 
@@ -366,15 +378,20 @@ start with 5.2c in parallel if they stick to those names.
   containers (`LinuxToolchain.Families`). Decide clang/python minimum versions (open question 4) and add them to
   `Check`. Optional: libsecret store.
 
-### 5.2c — Core port
-* Files to create in `MNRLauncher.Core/Core/`: `Paths.cs`, `Settings.cs`, `PcSettings.cs`, `ControlMap.cs`,
-  `GameRunner.cs`, `GameSetup.cs`, `BugReport.cs`, `CreationInstaller.cs`, `CreationStore.cs` (ported copies, section 4).
-* `MNRLauncher.Core.csproj`: links for `IsoReader, PkgInstaller, SelfDecrypter, Rpcn, RevivalApi, CreationDownload,
-  CreationSync, Profiles, SaveBackup, ModManager, Accounts`; `PackageReference SkiaSharp 3.119.4`.
-* Case-sensitivity audit of all Core files (section 1.1); any linked file that needs a change becomes a ported copy.
-* Tests: Paths per platform, Settings secrets round trip and old-JSON compatibility, PcSettings with IniFile,
-  ControlMap load/save round trip (existing `controls.cfg`), thumbnails (128x128 PNG out), GameRunner environment.
-* Acceptance: `dotnet build` of Core on Linux with no Windows-only API reachable from Linux paths (CA1416 clean).
+### 5.2c — Core port (done)
+* Files created in `MNRLauncher.Core/Core/`: `Paths, Settings, PcSettings, ControlMap, GameRunner, GameSetup, BugReport,
+  CreationInstaller, CreationStore` (as planned), plus what the audit and the dependencies needed: `PathCase`, `AppInfo`,
+  ported copies of `IsoReader, PkgInstaller, ModManager, CreationSync, CreationDownload`, and the interim `Updater`
+  (section 4). Linked: `SelfDecrypter, Rpcn, RevivalApi, Profiles, SaveBackup, Accounts`.
+* `MNRLauncher.Core.csproj`: `SkiaSharp` 3.119.4 and `SkiaSharp.NativeAssets.Linux` 3.119.4 (SkiaSharp itself carries only
+  the Windows and macOS libraries; Avalonia.Skia pulls the same two, so the app has one copy).
+* Tests (`MNRLauncher.Core.Tests/CoreTests.cs`, 300+ checks, a throw-away MNR folder and config folder): Paths per platform
+  (a fake `IPlatform`), Settings (secrets round trip, a WPF-written settings.json and its migrations), PcSettings, ControlMap
+  (a CRLF controls.cfg from Windows), thumbnails (128x128 out of PNG/JPEG, 64x64 redone), CreationInstaller/Store/Sync/Download
+  and ModManager with lower-case and mixed-case names, GameRunner (environment, exit codes, a stand-in game that dies with 127
+  and is started without +x), GameSetup (a lower-case disc dump), BugReport (secrets blanked), the linked files, Updater.
+* Acceptance met: `dotnet build launcher/MNRLauncher.Core` (also `-p:Edition=Public`) 0 warnings, CA1416 clean;
+  `dotnet run --project launcher/MNRLauncher.Core.Tests` all pass.
 
 ### 5.2d — Updater and publishing
 * Files: `MNRLauncher.Core/Core/Updater.cs` (port), `launcher/publish_release.py`, `launcher/publish_public.py`,

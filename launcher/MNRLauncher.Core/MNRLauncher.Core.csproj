@@ -19,8 +19,23 @@
     <OutputPath>bin\Public\$(Configuration)\</OutputPath>
   </PropertyGroup>
 
-  <!-- Step 5.2 adds here: the platform-neutral Core files of the WPF launcher, linked (not copied) while that launcher
-       still exists, e.g. <Compile Include="../MNRLauncher/Core/IsoReader.cs" Link="Core/IsoReader.cs" />, and the
-       ported copies of the files that had to change. The list is in PORTING_LAUNCHER.md, "Core files". -->
+  <!-- The WPF launcher's platform-neutral Core files, linked (not copied) while that launcher still exists: a fix lands
+       in both. Files that had to change (Windows-only APIs, or the case-sensitivity audit, PORTING_LAUNCHER.md 1.1 and 4)
+       are ported copies in Core/. At the cut-over the linked files are moved (git mv) into Core/. -->
+  <ItemGroup>
+    <Compile Include="../MNRLauncher/Core/SelfDecrypter.cs" Link="Core/SelfDecrypter.cs" />
+    <Compile Include="../MNRLauncher/Core/Rpcn.cs" Link="Core/Rpcn.cs" />
+    <Compile Include="../MNRLauncher/Core/RevivalApi.cs" Link="Core/RevivalApi.cs" />
+    <Compile Include="../MNRLauncher/Core/Profiles.cs" Link="Core/Profiles.cs" />
+    <Compile Include="../MNRLauncher/Core/SaveBackup.cs" Link="Core/SaveBackup.cs" />
+    <Compile Include="../MNRLauncher/Core/Accounts.cs" Link="Core/Accounts.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 128x128 _SMALL.PNG thumbnails; the version Avalonia.Skia 12.1.6 requires, so the app gets one copy of Skia -->
+    <PackageReference Include="SkiaSharp" Version="3.119.4" />
+    <!-- the Linux native library (SkiaSharp itself ships Windows and macOS only); Avalonia.Skia pulls the same version in -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
+  </ItemGroup>
 
 </Project>

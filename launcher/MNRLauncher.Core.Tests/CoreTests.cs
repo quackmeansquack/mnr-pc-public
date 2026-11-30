@@ -1,0 +1,767 @@
+using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json.Nodes;
+using MNRLauncher.Core;
+using MNRLauncher.Core.Platform;
+using SkiaSharp;
+
+// Tests of the ported Core files (work item 5.2c): Paths, Settings, PcSettings, ControlMap, GameRunner, GameSetup,
+// BugReport, CreationInstaller, CreationStore, the case-sensitivity audit (PathCase, ModManager, CreationSync,
+// CreationDownload) and the interim Updater. They run against a throw-away MNR folder (MNR_ROOT, set by Program.cs
+// before anything touches Paths) and a throw-away config folder, never the player's.
+
+/// <summary>The real platform with a few members changed, for testing per-platform behaviour on whatever OS runs the tests.</summary>
+sealed class TestPlatform(IPlatform inner, string configRoot) : IPlatform
+{
+    public OsKind Os { get; init; } = inner.Os;
+    public string Rid => inner.Rid;
+    public string BuildTarget => inner.BuildTarget;
+    public string GameExeRelative { get; init; } = inner.GameExeRelative;
+    public string LauncherFileName => inner.LauncherFileName;
+    public IToolchain Toolchain => inner.Toolchain;
+    public bool HasGameConsoleWindow { get; init; } = inner.HasGameConsoleWindow;
+    public Func<int, string?>? Explain { get; init; }
+    public string? ExplainExitCode(int code) => Explain != null ? Explain(code) : inner.ExplainExitCode(code);
+    public void MakeExecutable(string path) => inner.MakeExecutable(path);
+    public void OpenFolder(string path) { }
+    public void RevealFile(string path) { }
+    public void OpenUrl(string url) { }
+    public string UserConfigDir(string appName) => Path.Combine(configRoot, appName);
+    public long FreeBytes(string path) => inner.FreeBytes(path);
+    public System.Text.Encoding IniEncoding => inner.IniEncoding;
+    public StringComparison PathComparison { get; init; } = inner.PathComparison;
+    public ISecretStore Secrets => inner.Secrets;
+    public IJoysticks Joysticks => inner.Joysticks;
+    public IMicrophones Microphones => inner.Microphones;
+}
+
+sealed class CoreTests(string tmp)
+{
+    public int Passed, Failed;
+    readonly string root = Paths.Root;
+    readonly string cfg = Path.Combine(tmp, "cfg");
+    readonly IPlatform real = Platform.Current;
+
+    void Check(bool ok, string what) { if (ok) Passed++; else { Failed++; Console.WriteLine("FAIL " + what); } }
+    void Eq<T>(T got, T want, string what) => Check(EqualityComparer<T>.Default.Equals(got, want), $"{what}: got «{Show(got)}», want «{Show(want)}»");
+    void Eq<T>(T[] got, T[] want, string what) => Check(got.SequenceEqual(want), $"{what}: got «{Show(got)}», want «{Show(want)}»");
+    static string Show(object? o) => o is IEnumerable<string> l ? "[" + string.Join(", ", l) + "]" : o?.ToString()?.Replace("\r", "\\r").Replace("\n", "\\n") ?? "null";
+
+    /// <summary>An empty MNR folder (the same path every time: Paths.Root is fixed for the process).</summary>
+    void Reset()
+    {
+        foreach (var e in Directory.GetFileSystemEntries(root))
+            if (Directory.Exists(e)) Directory.Delete(e, true); else File.Delete(e);
+    }
+
+    static string Mk(params string[] parts) { var p = Path.Combine(parts); Directory.CreateDirectory(Path.GetDirectoryName(p)!); return p; }
+    static string Write(string path, string text = "x") { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllText(path, text); return path; }
+    static string[] Names(string dir) => Directory.Exists(dir) ? Directory.GetFileSystemEntries(dir).Select(Path.GetFileName).OfType<string>().OrderBy(x => x, StringComparer.Ordinal).ToArray() : [];
+
+    public void RunAll()
+    {
+        Platform.Use(new TestPlatform(real, cfg));
+        try
+        {
+            PathsTests(); Reset();
+            PathCaseTests(); Reset();
+            SettingsTests(); Reset();
+            PcSettingsTests(); Reset();
+            ControlMapTests(); Reset();
+            GameRunnerTests(); Reset();
+            GameSetupTests(); Reset();
+            ThumbnailAndInstallerTests(); Reset();
+            CreationStoreTests(); Reset();
+            ModTests(); Reset();
+            CreationSyncTests(); Reset();
+            BugReportTests(); Reset();
+            LinkedFileTests(); Reset();
+            UpdaterTests(); Reset();
+        }
+        finally { Platform.Use(real); }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ Paths
+    void PathsTests()
+    {
+        Eq(Paths.Root, root, "paths: MNR_ROOT is the root");
+        Eq(Paths.ReDir, Path.Combine(root, "re"), "paths: re");
+        Eq(Paths.LauncherData, Path.Combine(root, "launcher", "data"), "paths: launcher data");
+        Eq(Paths.SettingsFile, Path.Combine(root, "launcher", "data", "settings.json"), "paths: settings file");
+        Eq(Paths.Eboot, Path.Combine(root, "re", "bin_v111", "EBOOT.elf"), "paths: eboot");
+        Eq(Paths.Hdd0, Path.Combine(root, "hdd0"), "paths: hdd0");
+        Eq(Paths.CreationsDir, Path.Combine(root, "hdd0", "game", "BCUS98167_UCC", "USRDIR"), "paths: creations dir");
+        Eq(Paths.CreationsData, Path.Combine(root, "hdd0", "game", "BCUS98167_UCC", "USRDIR", "1", "DATA"), "paths: creations data");
+        Eq(Paths.ModsDir, Path.Combine(root, "mods"), "paths: mods");
+
+        // the game executable per platform
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Windows, GameExeRelative = Path.Combine("out_v111", "mnr.exe") });
+        Eq(Paths.GameExe, Path.Combine(root, "re", "recomp", "out_v111", "mnr.exe"), "paths: Windows game exe");
+        Eq(Paths.GameExeMarch, "haswell", "paths: a Windows build without march.txt is an old Haswell one");
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Linux, GameExeRelative = Path.Combine("out_v111_linux", "mnr") });
+        Eq(Paths.GameExe, Path.Combine(root, "re", "recomp", "out_v111_linux", "mnr"), "paths: Linux game exe");
+        Eq(Paths.GameExeMarch, "x86-64-v2", "paths: a Linux build without march.txt is x86-64-v2");
+        Write(Path.Combine(root, "re", "recomp", "out_v111_linux", "march.txt"), "x86-64-v2 linux O2 pgo-use\n");
+        Eq(Paths.GameExeMarch, "x86-64-v2 linux O2 pgo-use", "paths: march.txt beside the game");
+        Platform.Use(new TestPlatform(real, cfg));
+        Check(Paths.GameExe.EndsWith(real.GameExeRelative), "paths: the real platform's game exe");
+
+        // the install pointer lives in the launcher's config folder for the edition
+        var cfgDir = Path.Combine(cfg, Edition.ConfigDirName);
+        Eq(Paths.ConfigDir, cfgDir, "paths: config dir");
+        Eq(Paths.RootPointerFile, Path.Combine(cfgDir, "root.txt"), "paths: root.txt in the config dir");
+        Eq(Paths.ChosenRoot(), null, "paths: no chosen root yet");
+        var chosen = Path.Combine(tmp, "chosen");
+        Paths.SetChosenRoot(chosen);
+        Eq(Paths.ChosenRoot(), chosen, "paths: chosen root round trip");
+        Write(Paths.RootPointerFile, "  \n");
+        Eq(Paths.ChosenRoot(), null, "paths: an empty root.txt means none");
+        File.Delete(Paths.RootPointerFile);
+
+        // Installed needs the exe and the game data
+        Check(!Paths.Installed, "paths: not installed");
+        Write(Paths.GameExe);
+        Check(!Paths.Installed, "paths: exe alone isn't installed");
+        Directory.CreateDirectory(Paths.GameData);
+        Check(Paths.Installed, "paths: installed");
+        Paths.EnsureFolders();
+        Check(Directory.Exists(Paths.ModsDir) && Directory.Exists(Paths.LogsDir) && Directory.Exists(Paths.LauncherData) && Directory.Exists(Paths.DownloadsDir), "paths: EnsureFolders");
+        if (PathCase.CaseSensitive)
+        {   // a disc dump kept in lower case is found as it's spelled
+            Directory.Delete(Paths.GameData, true);
+            Directory.CreateDirectory(Path.Combine(root, "extracted", "ps3_game"));
+            Eq(Paths.GameData, Path.Combine(root, "extracted", "ps3_game"), "paths: game data found in lower case");
+            Check(Paths.Installed, "paths: installed with a lower-case disc folder");
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ PathCase
+    void PathCaseTests()
+    {
+        var d = Path.Combine(root, "Data", "Local");
+        Directory.CreateDirectory(d);
+        Write(Path.Combine(d, "a.cmd")); Write(Path.Combine(d, "B.Cmd")); Write(Path.Combine(d, "c.sav"));
+        Eq(PathCase.Files(d, "*.CMD").Select(Path.GetFileName).Order().ToArray(), new[] { "B.Cmd", "a.cmd" }.Order().ToArray(), "pathcase: *.CMD finds any case");
+        Eq(PathCase.Files(Path.Combine(root, "DATA", "LOCAL"), "*.cmd").Length, 2, "pathcase: the folder in any case");
+        Eq(PathCase.Files(Path.Combine(root, "nothing"), "*").Length, 0, "pathcase: missing folder");
+        Write(Path.Combine(d, "sub", "deep.CMD"));
+        Eq(PathCase.Files(Path.Combine(root, "data"), "*.cmd", true).Length, 3, "pathcase: recursive");
+        Check(PathCase.FileExists(Path.Combine(root, "DATA", "LOCAL", "A.CMD")), "pathcase: file exists in any case");
+        Check(!PathCase.FileExists(Path.Combine(root, "DATA", "LOCAL", "zz.CMD")), "pathcase: missing file");
+        Check(PathCase.DirExists(Path.Combine(root, "dAtA")), "pathcase: dir exists in any case");
+        Eq(PathCase.Resolve(Path.Combine(root, "DATA", "LOCAL", "A.CMD")), PathCase.CaseSensitive ? Path.Combine(root, "Data", "Local", "a.cmd") : Path.Combine(root, "DATA", "LOCAL", "A.CMD"), "pathcase: resolve to the spelling on disk");
+        Eq(PathCase.Resolve(Path.Combine(root, "DATA", "LOCAL", "New", "x.SAV")), PathCase.CaseSensitive ? Path.Combine(root, "Data", "Local", "New", "x.SAV") : Path.Combine(root, "DATA", "LOCAL", "New", "x.SAV"), "pathcase: resolve keeps what doesn't exist");
+        var made = PathCase.CreateDir(Path.Combine(root, "DATA", "LOCAL", "CHARACTER"));
+        Check(Directory.Exists(made), "pathcase: create dir");
+        Eq(Names(Path.Combine(root)).Count(n => n.Equals("data", StringComparison.OrdinalIgnoreCase)), 1, "pathcase: no second DATA folder");
+        PathCase.DeleteFile(Path.Combine(root, "DATA", "LOCAL", "C.SAV"));
+        Check(!File.Exists(Path.Combine(d, "c.sav")), "pathcase: delete in any case");
+        PathCase.DeleteFile(Path.Combine(root, "DATA", "LOCAL", "nothing.SAV"));   // no throw
+        // "inside" follows the file system
+        var mods = Path.Combine(root, "mods", "x");
+        Check(PathCase.IsInside(Path.Combine(mods, "files", "a.bin"), mods), "pathcase: inside");
+        Check(!PathCase.IsInside(Path.Combine(mods, "..", "y", "a.bin"), mods), "pathcase: outside");
+        Check(!PathCase.IsInside(mods + "2", mods), "pathcase: a sibling with the same prefix is outside");
+        Check(!PathCase.IsInside(mods, mods), "pathcase: the folder itself isn't inside it");
+        Eq(PathCase.IsInside(Path.Combine(root, "MODS", "X", "f"), mods), !PathCase.CaseSensitive, "pathcase: MODS/X is inside mods/x only on a case-insensitive file system");
+        Eq(ModManager.SafeName("a:b/c*d?"), "a_b_c_d_", "pathcase: portable folder names");
+        Eq(ModManager.SafeName("  "), "mod", "pathcase: empty name");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ Settings
+    void SettingsTests()
+    {
+        var s = new Settings();
+        Eq(s.FpsCap, 30, "settings: defaults"); Check(s.ShowFps && s.UseController && s.KeepConsole && s.AllowRemix, "settings: default flags");
+        Eq(s.Theme, Themes.Default, "settings: theme");
+        Eq(s.Resolution, 720, "settings: resolution"); Eq(s.RacePort, 3658, "settings: race port");
+
+        // the password never reaches the file in plain text
+        s.FpsCap = 60; s.PlayerName = "Quäck"; s.RpcnUser = "quack"; s.RpcnPassword = "hunter2 ✓"; s.EnabledMods.Add("mod-a");
+        s.Accounts.Add(new Account { RpcnUser = "second", RpcnPasswordProtected = Settings.Protect("pw2"), SaveProfile = "p1" });
+        s.Save();
+        var text = File.ReadAllText(Paths.SettingsFile);
+        Check(!text.Contains("hunter2") && !text.Contains("pw2"), "settings: no plain password in settings.json");
+        var j = JsonNode.Parse(text)!.AsObject();
+        Check(j.ContainsKey("RpcnPasswordProtected") && !j.ContainsKey("RpcnPassword"), "settings: json has the protected field only");
+        Check(((string)j["RpcnPasswordProtected"]!).Length > 0, "settings: protected password written");
+        var l = Settings.Load();
+        Eq(l.FpsCap, 60, "settings: round trip fps"); Eq(l.PlayerName, "Quäck", "settings: round trip unicode");
+        Eq(l.RpcnPassword, "hunter2 ✓", "settings: password round trip");
+        Eq(l.EnabledMods.ToArray(), new[] { "mod-a" }, "settings: mods round trip");
+        Eq(l.Accounts.Count, 1, "settings: accounts round trip");
+        Eq(Accounts.Password(l.Accounts[0]), "pw2", "settings: account password round trip (Accounts uses Settings.Unprotect)");
+        Eq(Settings.Protect(""), "", "settings: empty protects to empty"); Eq(Settings.Unprotect(""), "", "settings: empty unprotects to empty");
+        Eq(Settings.Unprotect("not a protected value at all"), "", "settings: garbage opens as empty, no throw");
+        // a value the WPF launcher's DPAPI made (copied from Windows) opens as "": the player signs in again
+        const string dpapi = "AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAAkF2YtRQEx0eRabzStvVcrAAAAAACAAAAAAAQZgAAAAEAACAAAAD3FbZqW0ZfZ8vMYcnXAsJmM7wU6IK1p6/ZWYSXL4mbkAAAAAAOgAAAAAIAACAAAABN5vUXl3aF7+j4sXLB2YxYbV4wYjcQ6v6u3rQ5sSVg6wAAAA";
+        Eq(Settings.Unprotect(dpapi), OperatingSystem.IsWindows() ? Settings.Unprotect(dpapi) : "", "settings: a Windows DPAPI value from another PC/OS opens as empty");
+
+        // a settings.json as the WPF launcher wrote it (version 0: the old server address, graphics flags in the extra environment)
+        File.WriteAllText(Paths.SettingsFile, """
+            {
+              "FpsCap": 60,
+              "ShowFps": false,
+              "Mute": true,
+              "UseController": false,
+              "KeepConsole": false,
+              "ExtraEnvironment": "MNR_RESOLUTION=1440\r\nMNR_ANISO=8\r\nMNR_FXAA=1\r\nFOO=bar",
+              "Theme": "Boost",
+              "ServerAddress": "45.32.179.33",
+              "RpcnUser": "quack",
+              "RpcnPasswordProtected": "AQAAANCMnd8BFdERjHoAwE/Cl+sBAAAA",
+              "Accounts": [ { "Id": "abc", "RpcnUser": "quack", "RpcnPasswordProtected": "AQAAANCMnd8B", "RpcnToken": "", "RpcnHost": "np.rpcs3.net:31313", "PlayerName": "", "SaveProfile": null } ],
+              "ActiveAccount": "abc",
+              "SomethingNewerLaunchersWrote": 1
+            }
+            """);
+        l = Settings.Load();
+        Eq(l.FpsCap, 60, "settings: old json fps"); Check(!l.ShowFps && l.Mute && !l.UseController && !l.KeepConsole, "settings: old json flags");
+        Eq(l.Theme, "Boost", "settings: old json theme");
+        Eq(l.ServerAddress, "mnr.quackcraft.net", "settings: migration v0 to v1 moves the old server address");
+        Eq(l.Resolution, 1440, "settings: migration v1 to v2 resolution"); Eq(l.Anisotropy, 8, "settings: migration aniso"); Check(l.Fxaa, "settings: migration fxaa");
+        Eq(l.ExtraEnvironment, "FOO=bar", "settings: migration keeps the other lines");
+        Eq(l.SettingsVersion, 2, "settings: migrated to version 2");
+        Eq(l.RpcnPassword, "", "settings: an old DPAPI password opens as empty here (no throw)");
+        Eq(l.Accounts.Single().RpcnUser, "quack", "settings: old accounts kept"); Eq(l.ActiveAccount, "abc", "settings: active account kept");
+        File.WriteAllText(Paths.SettingsFile, "{ this is not json");
+        Eq(Settings.Load().FpsCap, 30, "settings: a corrupt file falls back to defaults");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ PcSettings
+    void PcSettingsTests()
+    {
+        Eq(PcSettings.File, Path.Combine(root, "pc_settings.ini"), "pcsettings: file");
+        Eq(PcSettings.Get("voice", "mic", "dflt"), "dflt", "pcsettings: missing file gives the default");
+        Eq(PcSettings.GetInt("audio", "volume", 100), 100, "pcsettings: missing int");
+        PcSettings.Set("voice", "mic", "Blue Yeti");
+        PcSettings.Set("audio", "volume", "80");
+        Eq(PcSettings.Get("voice", "mic", ""), "Blue Yeti", "pcsettings: round trip"); Eq(PcSettings.GetInt("audio", "volume", 100), 80, "pcsettings: int round trip");
+        File.WriteAllText(PcSettings.File, "; the game wrote this\n[voice]\npush_to_talk=1\n  mic = \"Mic One\"  \n[audio]\nvolume=12abc\n");
+        Eq(PcSettings.Get("VOICE", "MIC", ""), "Mic One", "pcsettings: the game's reader rules (case, blanks, quotes)");
+        Eq(PcSettings.GetInt("audio", "volume", 100), 12, "pcsettings: strtol like the game");
+        PcSettings.Set("voice", "mic_boost", "150");
+        Eq(File.ReadAllText(PcSettings.File), "; the game wrote this\n[voice]\npush_to_talk=1\n  mic = \"Mic One\"  \nmic_boost=150\n[audio]\nvolume=12abc\n", "pcsettings: only the new key's line is added");
+        PcSettings.Set("voice", "mic", null);
+        Check(!File.ReadAllText(PcSettings.File).Contains("Mic One"), "pcsettings: null deletes");
+        if (!OperatingSystem.IsWindows()) Check(!File.ReadAllBytes(PcSettings.File).Take(3).SequenceEqual(new byte[] { 0xEF, 0xBB, 0xBF }), "pcsettings: no BOM");
+        PcSettings.Set("voice", "mic", "Ünïcode Mic");
+        Eq(PcSettings.Get("voice", "mic", ""), "Ünïcode Mic", "pcsettings: non-ASCII round trip in the platform's encoding");
+        Check(PcSettings.Microphones() != null, "pcsettings: microphones list (no throw)");
+
+        Eq(PcSettings.VoiceCodec().state, "missing", "pcsettings: codec missing");
+        Write(Path.Combine(root, "PS3UPDAT.PUP"));
+        Eq(PcSettings.VoiceCodec().state, "found", "pcsettings: update file found");
+        Write(Path.Combine(root, "firmware", "libcelpenc.prx")); Write(Path.Combine(root, "firmware", "LIBCELPDEC.PRX"));
+        Eq(PcSettings.VoiceCodec().state, "ready", "pcsettings: codec ready (found in any case)");
+        Check(PcSettings.UpdateFileCandidates().Any(c => c.EndsWith(Path.Combine("Downloads", "PS3UPDAT.PUP"))), "pcsettings: Downloads candidate");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ ControlMap
+    void ControlMapTests()
+    {
+        Eq(ControlMap.File, Path.Combine(root, "launcher", "data", "controls.cfg"), "controlmap: file");
+        Check(!ControlMap.Saved, "controlmap: not saved yet");
+        var keys = ControlMap.Load();
+        Eq(keys.Count, ControlMap.KeyControls.Sum(c => c.Keys.Length), "controlmap: no file gives the default keyboard");
+        Check(keys.All(b => b.IsKey && b.Device == "keyboard"), "controlmap: defaults are keys");
+        Eq(ControlMap.LoadOptions().WheelDegrees, 900.0, "controlmap: default wheel degrees");
+
+        // a controls.cfg as the launcher wrote it (CRLF from Windows, comments, options)
+        File.WriteAllText(Mk(ControlMap.File), string.Join("\r\n",
+            "# control | device | kind | index | invert | deadzone | low | high   (written by the launcher; see re\\recomp\\input.c)",
+            "lx | 046D:C262 | axis | 0 | 0 | 0.05 | 0 | 65535",
+            "r2 | 046D:C262 | axis | 1 | 1 | 0 | 65535 | 0   # pedals",
+            "cross | 046D:C262 | button | 4 | 0 | 0 | 0 | 65535",
+            "up | 046D:C262 | pov | 0 | 0 | 0 | 0 | 65535",
+            "left | keyboard | key | 37",
+            "option | keys | 1", "option | wheel_degrees | 540", "option | steer_lock | 0", "option | steer_boost | 12.5",
+            "option | ffb | 1", "option | ffb_spring | 40", "option | ffb_damper | 10", ""));
+        Check(ControlMap.Saved, "controlmap: saved");
+        var b = ControlMap.Load();
+        Eq(b.Count, 5, "controlmap: parsed bindings");
+        Eq(b[0].Control, "lx", "controlmap: control"); Eq(b[0].Deadzone, 0.05, "controlmap: deadzone"); Eq(b[1].Invert, true, "controlmap: invert");
+        Eq(b[1].Low, 65535.0, "controlmap: low"); Eq(b[1].High, 0.0, "controlmap: high"); Eq(b[2].Index, 4, "controlmap: button index");
+        Eq(b[3].Kind, "pov", "controlmap: pov"); Check(b[4].IsKey && b[4].Index == 37, "controlmap: key binding");
+        var o = ControlMap.LoadOptions();
+        Eq(o.WheelDegrees, 540.0, "controlmap: wheel degrees"); Eq(o.SteerLock, 270.0, "controlmap: steer lock 0 means 270"); Eq(o.SteerBoost, 12.5, "controlmap: boost");
+        Check(o.ForceFeedback, "controlmap: ffb"); Eq(o.Spring, 40.0, "controlmap: spring"); Eq(o.Damper, 10.0, "controlmap: damper");
+
+        // saving writes what loading reads, in the invariant culture
+        var saved = File.ReadAllText(ControlMap.File);
+        ControlMap.Save(b, o);
+        var again = ControlMap.Load(); var o2 = ControlMap.LoadOptions();
+        Eq(again.Count, b.Count, "controlmap: save/load count");
+        for (int i = 0; i < b.Count; i++)
+            Eq($"{again[i].Control}|{again[i].Device}|{again[i].Kind}|{again[i].Index}|{again[i].Invert}|{again[i].Deadzone}|{again[i].Low}|{again[i].High}",
+               $"{b[i].Control}|{b[i].Device}|{b[i].Kind}|{b[i].Index}|{b[i].Invert}|{b[i].Deadzone}|{b[i].Low}|{b[i].High}", $"controlmap: binding {i} round trip");
+        Eq($"{o2.WheelDegrees} {o2.SteerLock} {o2.SteerBoost} {o2.ForceFeedback} {o2.Spring} {o2.Damper}", $"{o.WheelDegrees} {o.SteerLock} {o.SteerBoost} {o.ForceFeedback} {o.Spring} {o.Damper}", "controlmap: options round trip");
+        var text = File.ReadAllText(ControlMap.File);
+        Check(text.Contains("option | keys | 1") && text.Contains("lx | 046D:C262 | axis | 0 | 0 | 0.05 | 0 | 65535") && text.Contains("option | steer_boost | 12.5"), "controlmap: file format");
+        Check(text.Contains("re/recomp/input.c") && !text.Contains("\\recomp"), "controlmap: header without Windows paths");
+        Check(saved.Contains("046D:C262"), "controlmap: sanity");
+        ControlMap.Save(b);   // keeps the options
+        Eq(ControlMap.LoadOptions().WheelDegrees, 540.0, "controlmap: Save(list) keeps the options");
+
+        // a file from before the keyboard page has no keyboard layout: the built-in one is added
+        File.WriteAllText(ControlMap.File, "lx | 046D:C262 | axis | 0 | 0 | 0 | 0 | 65535\n");
+        var old = ControlMap.Load();
+        Eq(old.Count(x => !x.IsKey), 1, "controlmap: old file keeps its wheel binding"); Eq(old.Count(x => x.IsKey), ControlMap.KeyControls.Sum(c => c.Keys.Length), "controlmap: old file gets the default keys");
+
+        // describing bindings
+        var devs = new[] { new JoystickInfo(0, 0x046D, 0xC262, "Logitech G920", 6, 25, 1) };
+        Eq(new Binding { Kind = "key", Index = 0x25 }.Describe(devs), "Left arrow", "controlmap: key description");
+        Eq(new Binding { Device = "046d:c262", Kind = "axis", Index = 2 }.Describe(devs, i => "AX" + i), "axis AX2  ·  Logitech G920", "controlmap: axis description with an axis namer");
+        Eq(new Binding { Device = "046D:C262", Kind = "axis", Index = 0, Invert = true, Low = 65535, High = 0 }.Describe(devs, i => "X"), "axis X (reversed) inverted  ·  Logitech G920", "controlmap: reversed and inverted");
+        Eq(new Binding { Device = "046D:C262", Kind = "button", Index = 4 }.Describe(devs), "button 5  ·  Logitech G920", "controlmap: button description");
+        Eq(new Binding { Device = "046D:C262", Kind = "pov", Index = 1 }.Describe(devs), "hat right  ·  Logitech G920", "controlmap: hat description");
+        Eq(new Binding { Device = "1234:5678", Kind = "button", Index = 0 }.Describe(devs), "button 1  ·  1234:5678 (not connected)", "controlmap: device not connected");
+        Check(new Binding { Device = "046D:C262", Kind = "axis", Index = 9 }.Describe(devs, i => $"#{i}").Contains("#9"), "controlmap: axis numbers beyond 5 aren't clamped");
+        Eq(ControlMap.KeyName(0x41), "A", "controlmap: key name"); Eq(ControlMap.KeyName(0x70), "F1", "controlmap: F1 (was a WPF Key name)");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ GameRunner
+    void GameRunnerTests()
+    {
+        var s = new Settings { ServerAddress = "" };
+        var env = GameRunner.Environment(s, []);
+        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT" }, "runner: default environment");
+        Eq(env["MNR_HLE_LENIENT"], "1", "runner: lenient");
+        s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
+                           UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
+        env = GameRunner.Environment(s, []);
+        Eq(env["MNR_FPS_CAP"], "60", "runner: fps cap"); Eq(env["MNR_NO_FPS"], "1", "runner: no fps"); Eq(env["MNR_MUTE"], "1", "runner: mute");
+        Eq(env["MNR_GAME_LOG"], "1", "runner: game log"); Eq(env["MNR_SAVEDATA_LOG"], "1", "runner: savedata log");
+        Eq(env["MNR_NO_XINPUT"], "1", "runner: controller off");
+        Eq(env["MNR_RESOLUTION"], "1080", "runner: resolution"); Eq(env["MNR_ANISO"], "16", "runner: aniso"); Eq(env["MNR_FXAA"], "1", "runner: fxaa");
+        Eq(env["MNR_UNLOCK_TRACKS"], "1", "runner: unlock"); Check(!env.ContainsKey("MNR_ALLOW_REMIX"), "runner: remix off");
+        Eq(env["MNR_LOW_DETAIL"], "1", "runner: extra environment"); Eq(env["FOO"], "bar baz", "runner: extra environment trimmed");
+        Check(!env.ContainsKey("noequals") && !env.ContainsKey("# comment"), "runner: bad extra lines skipped");
+        Check(!env.ContainsKey("MNR_INPUT_CONFIG"), "runner: no input config before the Controls page saved one");
+        ControlMap.Save(ControlMap.DefaultKeys());
+        Eq(GameRunner.Environment(s, [])["MNR_INPUT_CONFIG"], ControlMap.File, "runner: input config once saved");
+        s.ServerAddress = "127.0.0.1"; s.ServerHost = " my.host ";
+        Eq(GameRunner.Environment(s, [])["MNR_HOSTS"], "my.host=127.0.0.1", "runner: hosts override");
+        s.OnlineEnabled = true; s.RacePort = 4000;
+        env = GameRunner.Environment(s, []);
+        Eq(env["MNR_NET"], "1", "runner: net"); Eq(env["MNR_P2P_PORT"], "4000", "runner: race port"); Eq(env["MNR_NET_LOG"], "1", "runner: net log"); Check(!env.ContainsKey("MNR_NP_ID"), "runner: no sign-in without a user");
+        // mods: folders and their patches, in load order
+        var m1 = Mk(root, "mods", "one", "x"); Directory.CreateDirectory(Path.Combine(root, "mods", "one")); Write(Path.Combine(root, "mods", "one", "patches.txt"));
+        Directory.CreateDirectory(Path.Combine(root, "mods", "two"));
+        var mods = new[] { new Mod { Folder = Path.Combine(root, "mods", "one") }, new Mod { Folder = Path.Combine(root, "mods", "two") } };
+        env = GameRunner.Environment(s, mods);
+        Eq(env["MNR_MODS"], Path.Combine(root, "mods", "one") + ";" + Path.Combine(root, "mods", "two"), "runner: mods, ';' separated on every OS (the game splits on ';')");
+        Eq(env["MNR_MOD_PATCHES"], Path.Combine(root, "mods", "one", "patches.txt"), "runner: mod patches");
+        _ = m1;
+
+        // exit codes
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Windows, Explain = c => c == 3 ? "Direct3D 11 couldn't start" : null });
+        Eq(GameRunner.ExitMeaning(3), "Direct3D 11 couldn't start", "runner: platform explanation");
+        Eq(GameRunner.ExitMeaning(-1073741819), "The game stopped with exit code 0xC0000005.", "runner: Windows codes in hex");
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Linux, Explain = c => c == 139 ? "segfault" : null });
+        Eq(GameRunner.ExitMeaning(139), "segfault", "runner: Linux explanation"); Eq(GameRunner.ExitMeaning(2), "The game stopped with exit code 2.", "runner: Linux codes in decimal");
+        Platform.Use(new TestPlatform(real, cfg));
+        if (OperatingSystem.IsLinux()) Check(GameRunner.ExitMeaning(127).Contains("library"), "runner: real Linux platform explains 127");
+
+        // pre-flight
+        Check(GameRunner.Problem()!.Contains("isn't installed"), "runner: not installed");
+        Write(Paths.GameExe); Check(GameRunner.Problem()!.Contains("EBOOT"), "runner: eboot missing");
+        Write(Paths.Eboot); Check(GameRunner.Problem()!.Contains("game files are missing"), "runner: game data missing");
+        Directory.CreateDirectory(Paths.GameData);
+        Write(Path.Combine(Path.GetDirectoryName(Paths.GameExe)!, "march.txt"), "x86-64-v2 linux O2");
+        Eq(GameRunner.Problem(), GameRunner.NotX64Problem(), "runner: a universal build only needs x86-64 (no AVX2 check)");
+        Write(Path.Combine(Path.GetDirectoryName(Paths.GameExe)!, "march.txt"), "haswell");
+        var cpu = GameRunner.CpuProblem();
+        Eq(GameRunner.Problem() is null, cpu is null && GameRunner.NotX64Problem() is null, "runner: an old haswell build checks the CPU");
+
+        if (!OperatingSystem.IsLinux()) return;
+        // start a stand-in game (a shell script that isn't executable yet): +x is set, the log goes to logs/last_run.txt, an early exit is explained
+        Reset();
+        var exe = Write(Paths.GameExe, "#!/bin/sh\necho \"args: $@\"\necho \"cwd: $(pwd)\"\necho \"lenient: $MNR_HLE_LENIENT\"\necho \"boom\" >&2\nexit 127\n");
+        File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Write(Paths.Eboot, "elf");
+        var early = new ManualResetEventSlim(); string? msg = null;
+        void On(string m) { msg = m; early.Set(); }
+        GameRunner.EarlyExit += On;
+        try
+        {
+            var p = GameRunner.Start(new Settings { ServerAddress = "" }, []);
+            Check(p.WaitForExit(10000), "runner: the stand-in game ran");
+            Check(early.Wait(10000), "runner: early exit raised; log: " + (File.Exists(Path.Combine(Paths.LogsDir, "last_run.txt")) ? File.ReadAllText(Path.Combine(Paths.LogsDir, "last_run.txt")) : "none") + " exited " + p.HasExited);
+            Check((File.GetUnixFileMode(exe) & UnixFileMode.UserExecute) != 0, "runner: made the game executable");
+            Eq(p.ExitCode, 127, "runner: exit code");
+            var log = File.ReadAllText(Path.Combine(Paths.LogsDir, "last_run.txt"));
+            Check(log.Contains($"args: {Paths.Eboot} --boot"), "runner: arguments (EBOOT path, --boot): " + log.Replace("\n", "|"));
+            Check(log.Contains("cwd: " + Paths.ReDir), "runner: working directory is re/"); Check(log.Contains("lenient: 1"), "runner: environment passed");
+            Check(log.Contains("boom"), "runner: stderr in the log too");
+            Check(msg != null && msg.Contains("library") && msg.Contains("Last lines of") && msg.Contains("args:"), "runner: early exit message explains and shows the log: " + msg);
+        }
+        finally { GameRunner.EarlyExit -= On; }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ GameSetup
+    static byte[] Sfo(string titleId)
+    {
+        var key = "TITLE_ID\0"u8.ToArray(); var val = Encoding.UTF8.GetBytes(titleId + "\0");
+        var b = new List<byte> { 0, (byte)'P', (byte)'S', (byte)'F', 1, 1, 0, 0 };
+        int keys = 0x14 + 16;
+        b.AddRange(BitConverter.GetBytes(keys)); b.AddRange(BitConverter.GetBytes(keys + key.Length)); b.AddRange(BitConverter.GetBytes(1));
+        b.AddRange(BitConverter.GetBytes((ushort)0)); b.AddRange(BitConverter.GetBytes((ushort)0x0204));
+        b.AddRange(BitConverter.GetBytes(val.Length)); b.AddRange(BitConverter.GetBytes(val.Length)); b.AddRange(BitConverter.GetBytes(0));
+        b.AddRange(key); b.AddRange(val);
+        return b.ToArray();
+    }
+
+    void GameSetupTests()
+    {
+        Eq(GameSetup.ToolsDir, Path.Combine(root, "tools"), "setup: tools dir");
+        Check(!GameSetup.DiscDone && !GameSetup.UpdateDone && !GameSetup.BuildDone && !GameSetup.Complete, "setup: nothing done");
+        Check(GameSetup.FreeBytes() > 0, "setup: free bytes");
+        Check(GameSetup.CheckTools().Items.Count > 0, "setup: tools report");
+        // a disc dump folder in lower case (as a tool that lower-cases names leaves it)
+        var dump = Path.Combine(tmp, "dump");
+        Write(Path.Combine(dump, "ps3_game", "param.sfo")); File.WriteAllBytes(Path.Combine(dump, "ps3_game", "param.sfo"), Sfo("BCUS98167"));
+        File.WriteAllBytes(Mk(dump, "ps3_game", "usrdir", "eboot.bin"), "SCEx"u8.ToArray());
+        Write(Path.Combine(dump, "ps3_game", "usrdir", "data", "rom", "x.bin"), "data");
+        Write(Path.Combine(dump, "other", "ignored.txt"));
+        var lines = new List<string>();
+        GameSetup.InstallDisc(dump, (t, f) => lines.Add(t), CancellationToken.None).GetAwaiter().GetResult();
+        Check(GameSetup.DiscDone, "setup: a lower-case disc folder is installed and found");
+        Check(PathCase.FileExists(Path.Combine(Paths.GameData, "USRDIR", "DATA", "ROM", "X.BIN")), "setup: its files copied");
+        Check(!Directory.Exists(Path.Combine(root, "extracted", "other")), "setup: only the disc's folders copied");
+        Check(lines.Last().Contains("copied") || lines.Last().Contains("already"), "setup: reports");
+        // the folder given as the PS3_GAME folder itself
+        Reset();
+        var dump2 = Path.Combine(tmp, "dump2");
+        File.WriteAllBytes(Mk(dump2, "PS3_GAME", "PARAM.SFO"), Sfo("BCES00000"));
+        File.WriteAllBytes(Mk(dump2, "PS3_GAME", "USRDIR", "EBOOT.BIN"), "SCEx"u8.ToArray());
+        try { GameSetup.InstallDisc(Path.Combine(dump2, "PS3_GAME"), (_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(false, "setup: wrong game should throw"); }
+        catch (InvalidDataException e) { Check(e.Message.Contains("BCES00000"), "setup: wrong disc named: " + e.Message); }
+        try { GameSetup.InstallDisc(Path.Combine(tmp, "nope"), (_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(false, "setup: missing source should throw"); }
+        catch (FileNotFoundException) { Check(true, "setup: missing source"); }
+        // update / build / voice
+        Write(Paths.Eboot); Write(Path.Combine(Paths.InstalledUsrdir, "eboot.bin"));
+        Check(GameSetup.UpdateDone, "setup: update found (any case)");
+        Write(Paths.GameExe); Check(GameSetup.BuildDone, "setup: build done");
+        Check(!GameSetup.VoiceReady, "setup: voice not ready");
+        var pup = Path.Combine(tmp, "PS3UPDAT.PUP"); File.WriteAllBytes(pup, "SCEUFxxxx"u8.ToArray());
+        GameSetup.UseSystemUpdate(pup);
+        Check(GameSetup.VoiceReady && File.Exists(Path.Combine(root, "firmware", "PS3UPDAT.PUP")), "setup: system update copied");
+        File.WriteAllBytes(pup, "NOTAPUPFILE"u8.ToArray());
+        try { GameSetup.UseSystemUpdate(pup); Check(false, "setup: not a PUP should throw"); } catch (InvalidDataException) { Check(true, "setup: not a PUP"); }
+        if (OperatingSystem.IsLinux())
+        {   // Linux never downloads: with everything present Provision is silent, with something missing it throws the report
+            var rep = GameSetup.CheckTools();
+            try { GameSetup.EnsureTools((_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(rep.ReadyToBuild, "setup: EnsureTools passes only when the toolchain is ready"); }
+            catch (ToolchainMissingException e) { Check(!rep.ReadyToBuild && e.Report.Missing.Any(), "setup: EnsureTools throws the report when something is missing"); }
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ thumbnails, installer
+    static byte[] Png(int w, int h, SKColor c, SKEncodedImageFormat fmt = SKEncodedImageFormat.Png)
+    {
+        using var bmp = new SKBitmap(w, h); bmp.Erase(c);
+        using var img = SKImage.FromBitmap(bmp); using var d = img.Encode(fmt, 90);
+        return d.ToArray();
+    }
+    static (int w, int h) Decoded(string file) { using var b = SKBitmap.Decode(file); return (b.Width, b.Height); }
+
+    static byte[] Cmd(uint id, string name, uint type = 2)
+    {
+        var c = new byte[0xB8];
+        c[0] = 0xBF; c[1] = 0xDB; c[2] = 0x1A; c[3] = 0xCD;
+        Encoding.Latin1.GetBytes(name).CopyTo(c, 0x2C);
+        for (int i = 0; i < 4; i++) { c[0x60 + i] = (byte)(id >> (24 - 8 * i)); c[0x84 + i] = (byte)(type >> (24 - 8 * i)); }
+        return c;
+    }
+    static byte[] Cth(byte[] cmd)
+    {
+        var body = Encoding.ASCII.GetBytes("QCMPxxxxxxxxxxxxxxxx");
+        var d = new List<byte> { (byte)'C', (byte)'T', (byte)'H', 1 };
+        foreach (var n in new[] { body.Length, cmd.Length }) d.AddRange(new[] { (byte)(n >> 24), (byte)(n >> 16), (byte)(n >> 8), (byte)n });
+        d.AddRange(body); d.AddRange(cmd);
+        return d.ToArray();
+    }
+
+    void ThumbnailAndInstallerTests()
+    {
+        // 128x128 PNG out, whatever came in
+        var big = Path.Combine(tmp, "big.png"); File.WriteAllBytes(big, Png(300, 200, SKColors.Orange));
+        var small = Path.Combine(tmp, "small.png");
+        CreationInstaller.WriteSmallFrom(big, small);
+        Eq(CreationInstaller.PngSize(small), (128, 128), "thumb: 300x200 becomes 128x128 (PNG header)"); Eq(Decoded(small), (128, 128), "thumb: decodes as 128x128");
+        using (var b = SKBitmap.Decode(small)) { var px = b.GetPixel(64, 64); Check(px.Red > 200 && px.Green > 100 && px.Green < 200 && px.Blue < 60 && px.Alpha == 255, $"thumb: colours kept ({px})"); }
+        File.WriteAllBytes(big, Png(64, 64, SKColors.Blue)); CreationInstaller.WriteSmallFrom(big, small);
+        Eq(CreationInstaller.PngSize(small), (128, 128), "thumb: 64x64 is enlarged to 128x128");
+        File.WriteAllBytes(big, Png(128, 128, SKColors.Green)); CreationInstaller.WriteSmallFrom(big, small);
+        Eq(CreationInstaller.PngSize(small), (128, 128), "thumb: 128x128 stays");
+        File.WriteAllBytes(big, Png(200, 100, SKColors.Red, SKEncodedImageFormat.Jpeg)); CreationInstaller.WriteSmallFrom(big, small);
+        Eq(CreationInstaller.PngSize(small), (128, 128), "thumb: a JPEG is read too");
+        File.WriteAllText(big, "not a picture");
+        try { CreationInstaller.WriteSmallFrom(big, small); Check(false, "thumb: garbage should throw"); } catch (InvalidDataException) { Check(true, "thumb: garbage throws"); }
+        Eq(CreationInstaller.PngSize(big), (0, 0), "thumb: PngSize of a non-PNG"); Eq(CreationInstaller.PngSize(Path.Combine(tmp, "missing.png")), (0, 0), "thumb: PngSize of a missing file");
+
+        // parsing
+        var cmd = Cmd(0x1661, "WildDuck");
+        var p = CreationInstaller.Parse(Cth(cmd));
+        Eq(p.LocalId, 0x1661u, "installer: id"); Eq(p.Name, "WildDuck", "installer: name");
+        try { CreationInstaller.Parse([1, 2, 3]); Check(false, "installer: junk should throw"); } catch (InvalidDataException) { Check(true, "installer: junk throws"); }
+        Eq(CreationInstaller.Folder("KART"), "VEHICLE", "installer: kart folder");
+
+        // install a download: the game's files appear, the small picture is 128x128
+        var dl = Path.Combine(tmp, "dl"); Directory.CreateDirectory(dl);
+        File.WriteAllBytes(Path.Combine(dl, "data.bin"), Cth(cmd)); File.WriteAllBytes(Path.Combine(dl, "preview.png"), Png(300, 200, SKColors.Purple));
+        File.WriteAllBytes(Path.Combine(dl, "preview_small.png"), Png(64, 64, SKColors.Purple));
+        var rc = new RemoteCreation { Id = 1234, Type = "CHARACTER", Name = "Wild: Duck" };
+        var stem = CreationInstaller.Install(rc, dl);
+        var dir = Path.Combine(Paths.CreationsData, "LOCAL", "CHARACTER");
+        Eq(stem, Path.Combine(dir, "00001661_WildDuck"), "installer: stem named by the .CMD's id and name");
+        Eq(Names(dir), new[] { "00001661_WildDuck.CMD", "00001661_WildDuck.PNG", "00001661_WildDuck.SAV", "00001661_WildDuck_SMALL.PNG" }, "installer: files written");
+        Eq(CreationInstaller.PngSize(stem + "_SMALL.PNG"), (128, 128), "installer: _SMALL.PNG is 128x128"); Eq(Decoded(stem + ".PNG"), (300, 200), "installer: the big picture is kept");
+        Eq(CreationInstaller.Installed(rc), stem, "installer: installed");
+        // the game renames creations in lower case: still found, checked, replaced and removed
+        foreach (var f in Directory.GetFiles(dir)) File.Move(f, Path.Combine(dir, Path.GetFileName(f).Replace("00001661_WildDuck", "00001661_wildduck").Replace(".CMD", ".cmd").Replace(".SAV", ".sav").Replace(".PNG", ".png")));
+        Eq(CreationInstaller.Installed(rc), stem, "installer: installed in other case");
+        var report = CreationInstaller.Check();
+        Check(report[0].Contains("Checked 1 creation") && report[0].Contains("Everything is in order") || !PathCase.CaseSensitive, "installer: check finds lower-case files: " + string.Join(" | ", report));
+        stem = CreationInstaller.Install(rc, dl);
+        Eq(Names(dir).Length, 4, "installer: re-install replaces the lower-case files instead of doubling them: " + string.Join(",", Names(dir)));
+        CreationInstaller.Remove(rc);
+        Eq(Names(dir).Length, 0, "installer: remove deletes every file"); Eq(CreationInstaller.Installed(rc), null, "installer: not installed after remove");
+        // another creation with the same id
+        Write(Path.Combine(dir, "00001661_Other.cmd"));
+        try { CreationInstaller.Install(rc, dl); Check(false, "installer: same id should throw"); } catch (IOException e) { Check(e.Message.Contains("already uses"), "installer: same id refused (found in lower case)"); }
+        File.Delete(Path.Combine(dir, "00001661_Other.cmd"));
+
+        // 64x64 thumbnails from old launchers are redone; a cut name is renamed
+        stem = CreationInstaller.Install(rc, dl);
+        File.WriteAllBytes(stem + "_SMALL.PNG", Png(64, 64, SKColors.Gray));
+        Eq(CreationInstaller.FixSmallThumbnails(), 1, "installer: old 64x64 thumbnail redone"); Eq(CreationInstaller.PngSize(stem + "_SMALL.PNG"), (128, 128), "installer: now 128x128");
+        Eq(CreationInstaller.FixSmallThumbnails(), 0, "installer: nothing left to fix");
+        Eq(CreationInstaller.FixCutNames(), 0, "installer: no cut names");
+        File.WriteAllBytes(Path.Combine(dl, "data.bin"), Cth(Cmd(0x1661, "WildDuckLonger")));
+        // (an index entry whose files carry a shorter name than the .CMD says)
+        foreach (var f in Directory.GetFiles(dir)) File.Move(f, f.Replace("WildDuck", "WildDu"));
+        var ixFile = Path.Combine(Paths.LauncherData, "installed.json"); File.WriteAllText(ixFile, File.ReadAllText(ixFile).Replace("WildDuck", "WildDu"));
+        File.WriteAllBytes(Path.Combine(dir, "00001661_WildDu.CMD"), Cmd(0x1661, "WildDuckLonger"));
+        Eq(CreationInstaller.FixCutNames(), 1, "installer: a cut name is renamed"); Check(File.Exists(Path.Combine(dir, "00001661_WildDuckLonger.SAV")), "installer: renamed files");
+        File.Delete(Path.Combine(dir, "00001661_WildDuckLonger.CMD"));
+        Check(CreationInstaller.Check().Any(n => n.Contains("the creation's info") || n.Contains("missing") || n.Contains("Checked")), "installer: check runs on damaged files");
+        Eq(CreationInstaller.UndoRemixPatches(), 0, "installer: no remix patches");
+        Eq(CreationInstaller.OldInstalls().Count, 0, "installer: no old installs (their .CMD is gone)");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ CreationStore
+    void CreationStoreTests()
+    {
+        var dir = Path.Combine(Paths.CreationsData, "LOCAL", "CHARACTER");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "00001661_WildDuck.sav"), new byte[100]); File.WriteAllBytes(Path.Combine(dir, "00001661_WildDuck.cmd"), Cmd(0x1661, "WildDuck"));
+        File.WriteAllBytes(Path.Combine(dir, "00001661_WildDuck.png"), Png(20, 20, SKColors.Red)); File.WriteAllBytes(Path.Combine(dir, "00001661_WildDuck_SMALL.PNG"), Png(10, 10, SKColors.Red));
+        Write(Path.Combine(Paths.CreationsData, "DOWNLOAD", "VEHICLE", "00002000_Kart.SAV"));
+        var list = CreationStore.Scan();
+        Eq(list.Count, 2, "store: two creations");
+        var c = list.Single(x => x.Name == "00001661_WildDuck");
+        Eq(c.Source, "Mine", "store: source"); Eq(c.Kind, "Character", "store: kind"); Eq(c.Files.Count, 4, "store: files grouped (lower and upper case together)");
+        Check(c.Thumbnail != null && c.Thumbnail.EndsWith(".png"), "store: thumbnail is the biggest PNG"); Check(c.Summary.Contains("Mine Character"), "store: summary");
+        Eq(list.Single(x => x.Name == "00002000_Kart").Source, "Downloaded", "store: downloaded source (path classification)");
+        // export, collisions, import (including a folder spelled differently and an escape attempt)
+        var arch = Path.Combine(tmp, "wild.mnrcreation");
+        CreationStore.Export(c, arch, "me", "a duck");
+        var man = CreationStore.ReadManifest(arch);
+        Eq(man.Name, "00001661_WildDuck", "store: manifest name"); Eq(man.Author, "me", "store: manifest author"); Check(man.Files.All(f => !f.Contains('\\')), "store: manifest files use /");
+        Eq(CreationStore.Collisions(arch).Count, 4, "store: every file collides with the installed ones");
+        Directory.Delete(Path.Combine(Paths.CreationsData, "LOCAL"), true);
+        Eq(CreationStore.Collisions(arch).Count, 0, "store: no collisions once removed");
+        CreationStore.Import(arch);
+        Eq(Names(dir).Length, 4, "store: imported");
+        using (var z = ZipFile.Open(arch, ZipArchiveMode.Update))
+        {
+            void Add(string name) { using var w = new StreamWriter(z.CreateEntry(name).Open()); w.Write("x"); }
+            Add("files/../../../evil.txt");
+            Add("files/1/data/local/character/Other.SAV");   // another spelling of the same folders
+        }
+        CreationStore.Import(arch);
+        Check(!File.Exists(Path.Combine(tmp, "evil.txt")) && !File.Exists(Path.Combine(root, "evil.txt")) && !File.Exists(Path.Combine(root, "hdd0", "evil.txt")), "store: no ../ escape");
+        Check(File.Exists(Path.Combine(dir, "Other.SAV")) || !PathCase.CaseSensitive, "store: files go into the folders that exist, whatever their case");
+        Check(!Directory.Exists(Path.Combine(Paths.CreationsDir, "1", "data")), "store: no second 'data' folder");
+        File.WriteAllText(arch + ".bad", "x");
+        try { CreationStore.ReadManifest(arch + ".bad"); Check(false, "store: not a zip should throw"); } catch (Exception) { Check(true, "store: not an archive throws"); }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ mods
+    void ModTests()
+    {
+        var s = new Settings();
+        var mod = Path.Combine(root, "mods", "duckmod");
+        Write(Path.Combine(mod, "Mod.json"), "{ \"name\": \"Duck Mod\", \"author\": \"me\" }");
+        Write(Path.Combine(mod, "Files", "DATA", "WORLD", "THEMEDEFS.XML")); Write(Path.Combine(mod, "Files", "DATA", "x.bin"));
+        Write(Path.Combine(mod, "Patches.txt")); Write(Path.Combine(mod, "Preview.PNG"));
+        var m = ModManager.Scan(s).Single();
+        Eq(m.DisplayName, "Duck Mod", "mods: Mod.json found in any case"); Eq(m.FileCount, 2, "mods: Files/ counted in any case"); Check(m.HasPatches, "mods: Patches.txt found");
+        Eq(m.PatchFile, Path.Combine(mod, PathCase.CaseSensitive ? "Patches.txt" : "patches.txt"), "mods: the patch file in its own spelling (the game opens that exact path)");
+        Eq(Path.GetFileName(m.Preview!), PathCase.CaseSensitive ? "Preview.PNG" : "preview.png", "mods: preview");
+        Eq(Path.GetFileName(m.FilesDir), PathCase.CaseSensitive ? "Files" : "files", "mods: files dir");
+        Eq(ModManager.Environment([m]).patches, m.PatchFile, "mods: environment uses the real spelling");
+        // conflicts compare paths ignoring case, as the game does
+        var mod2 = Path.Combine(root, "mods", "other");
+        Write(Path.Combine(mod2, "files", "data", "world", "themedefs.xml"));
+        var m2 = ModManager.Scan(s).Single(x => x.Id == "other");
+        Eq(ModManager.Conflicts([m, m2]).Count, 1, "mods: conflicts ignore case");
+        // import: a wrapped folder is unwrapped, folder spellings are merged, ../ is refused
+        var arch = Path.Combine(tmp, "pack.mnrmod");
+        using (var z = ZipFile.Open(arch, ZipArchiveMode.Create))
+        {
+            void Add(string name) { using var w = new StreamWriter(z.CreateEntry(name).Open()); w.Write("x"); }
+            Add("pack/mod.json"); Add("pack/Files/a.bin"); Add("pack/files/b.bin"); Add("pack/../../escape.txt"); Add("pack\\win\\c.bin");
+        }
+        var dest = ModManager.Import(arch);
+        Eq(dest, Path.Combine(root, "mods", "pack"), "mods: imported under the archive's name");
+        Check(File.Exists(Path.Combine(dest, "mod.json")), "mods: top folder stripped");
+        Eq(Names(dest).Count(n => n.Equals("files", StringComparison.OrdinalIgnoreCase)), 1, "mods: 'Files' and 'files' in one archive are one folder: " + string.Join(",", Names(dest)));
+        Check(!File.Exists(Path.Combine(root, "mods", "escape.txt")) && !File.Exists(Path.Combine(root, "escape.txt")), "mods: no ../ escape");
+        Check(File.Exists(Path.Combine(dest, "win", "c.bin")), "mods: backslashes in entry names are separators");
+        Eq(ModManager.Import(arch), dest + " (2)", "mods: a second import gets a free folder");
+        var created = ModManager.CreateEmpty("My Mod", "me");
+        Check(File.Exists(Path.Combine(created, "mod.json")) && Directory.Exists(Path.Combine(created, "files")), "mods: create empty");
+        var exp = Path.Combine(tmp, "out.mnrmod"); ModManager.Export(ModManager.Scan(s).First(x => x.Id == "duckmod"), exp);
+        using (var z = ZipFile.OpenRead(exp)) Check(z.Entries.Any(e => e.FullName.EndsWith("Mod.json")), "mods: export");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ CreationSync / CreationDownload
+    void CreationSyncTests()
+    {
+        var data = Paths.CreationsData;
+        // CreationDownload finds and removes creations in any case
+        var dl = Path.Combine(data, "DOWNLOAD", "VEHICLE");
+        Directory.CreateDirectory(dl);
+        File.WriteAllBytes(Path.Combine(dl, "0000ABCD_Kart.cmd"), Cmd(0xABCD, "Kart", 0)); Write(Path.Combine(dl, "0000ABCD_Kart.sav")); Write(Path.Combine(dl, "0000ABCD_Kart.PNG"));
+        Eq(CreationDownload.Installed(0xABCD), Path.Combine(dl, "0000ABCD_Kart"), "sync: a download is found by id (lower-case .cmd, 'VEHICLE' folder)");
+        Eq(CreationDownload.Installed(0xABCE), null, "sync: other id");
+        CreationDownload.Remove(0xABCD);
+        Eq(Names(dl).Length, 0, "sync: remove deletes every file of it");
+        Eq(CreationDownload.FileName("Wild Duck-2!"), "WILDDUCK2", "sync: game file name form");
+
+        // Prepare against a stand-in server that knows nothing: a download it doesn't know is set aside, one's own creation becomes local again
+        var port = ((IPEndPoint)new Func<EndPoint>(() => { var l = new TcpListener(IPAddress.Loopback, 0); l.Start(); var e = l.LocalEndpoint; l.Stop(); return e; })()).Port;
+        using var http = new HttpListener(); http.Prefixes.Add($"http://127.0.0.1:{port}/"); http.Start();
+        var serving = Task.Run(async () =>
+        {
+            while (http.IsListening)
+            {
+                HttpListenerContext ctx; try { ctx = await http.GetContextAsync(); } catch (Exception) { return; }
+                if (ctx.Request.Url!.AbsolutePath.StartsWith("/player_creations/"))
+                {
+                    var body = Encoding.UTF8.GetBytes("<ServerResponse><status><id>-1</id></status></ServerResponse>");
+                    ctx.Response.OutputStream.Write(body); ctx.Response.Close();
+                }
+                else { ctx.Response.StatusCode = 404; ctx.Response.Close(); }
+            }
+        });
+        Directory.CreateDirectory(Path.Combine(data, "LOCAL", "CHARACTER"));   // the spelling the game's own folders have
+        File.WriteAllBytes(Path.Combine(dl, "0000ABCD_Kart.cmd"), Cmd(0xABCD, "Kart", 0)); Write(Path.Combine(dl, "0000ABCD_Kart.sav")); Write(Path.Combine(dl, "0000ABCD_Kart.PNG"));
+        var up = Path.Combine(data, "UPLOAD", "CHARACTER"); Directory.CreateDirectory(up);
+        File.WriteAllBytes(Path.Combine(up, "00002710_Mine.cmd"), Cmd(10000, "Mine", 2)); Write(Path.Combine(up, "00002710_Mine.sav")); Write(Path.Combine(up, "00002710_Mine.png"));
+        var s = new Settings { OnlineEnabled = true, ServerAddress = "127.0.0.1", ServerPort = port };
+        var notes = CreationSync.Prepare(s).GetAwaiter().GetResult();
+        http.Stop();
+        Eq(notes.Count, 2, "sync: two things done: " + string.Join(" | ", notes));
+        Check(notes.Any(n => n.Contains("Kart") && n.Contains("isn't on this server: set aside")), "sync: the unknown download is set aside");
+        Check(notes.Any(n => n.Contains("Mine") && n.Contains("in your creations again")), "sync: one's own creation is local again");
+        Eq(Names(dl).Length, 0, "sync: the download's files are gone from DOWNLOAD");
+        var stash = Path.Combine(Paths.LauncherData, "server_creations", "_unavailable");
+        Eq(Directory.GetFiles(stash, "*", SearchOption.AllDirectories).Length, 3, "sync: its three files (cmd, sav, PNG) are in the stash");
+        Eq(s.CreationsServer, "127.0.0.1", "sync: server remembered");
+        var local = Path.Combine(data, "LOCAL");
+        Eq(Names(local), new[] { "CHARACTER" }, "sync: the existing LOCAL/CHARACTER folder is reused, no 'Character' beside it");
+        Eq(Names(Path.Combine(local, "CHARACTER")), new[] { "00001388_Mine.CMD", "00001388_Mine.png", "00001388_Mine.sav" }, "sync: local copy (id 5000), the .CMD rewritten, the other files kept as they were named");
+        Eq(Names(up).Length, 0, "sync: nothing left in UPLOAD");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ BugReport
+    void BugReportTests()
+    {
+        var s = new Settings { RpcnUser = "quack", RpcnPassword = "topsecret", RpcnToken = "tok123" };
+        s.Accounts.Add(new Account { RpcnUser = "a", RpcnPasswordProtected = Settings.Protect("pw-in-account"), RpcnToken = "acctok" });
+        s.Save();
+        Write(Path.Combine(Paths.LogsDir, "last_run.txt"), "line1\nline2\n");
+        Write(Path.Combine(Paths.LogsDir, "run_2026.txt"), "older\n");
+        Write(Path.Combine(Paths.LogsDir, "RPCN.log"), string.Join("\n", Enumerable.Range(0, 300)));
+        PcSettings.Set("voice", "mic", "x");
+        var zip = BugReport.Make();
+        Check(File.Exists(zip) && Path.GetDirectoryName(zip) == Paths.LogsDir && Path.GetFileName(zip).StartsWith("bug_report_"), "bugreport: zip made in logs");
+        using var z = ZipFile.OpenRead(zip);
+        string T(string n) { using var r = new StreamReader(z.GetEntry(n)!.Open()); return r.ReadToEnd(); }
+        var names = z.Entries.Select(e => e.FullName).ToArray();
+        Check(names.Contains("last_run.txt") && names.Contains("run_2026.txt") && names.Contains("pc_settings.ini") && names.Contains("launcher_settings.json") && names.Contains("versions.txt"), "bugreport: contents: " + string.Join(",", names));
+        var settings = T("launcher_settings.json");
+        Check(!settings.Contains("topsecret") && !settings.Contains("tok123") && !settings.Contains("acctok") && settings.Contains("(removed)"), "bugreport: passwords and tokens blanked");
+        Check(!settings.Contains(s.RpcnPasswordProtected) && !settings.Contains(s.Accounts[0].RpcnPasswordProtected), "bugreport: nor their encrypted forms");
+        Check(settings.Contains("quack"), "bugreport: the rest of the settings kept");
+        var v = T("versions.txt");
+        Check(v.Contains("launcher ") && v.Contains(real.Rid) && v.Contains("installed release ?") && v.Contains("game exe missing") && v.Contains("logical cores"), "bugreport: versions: " + v.Replace("\n", "|"));
+        Check(!OperatingSystem.IsLinux() || v.Contains("Linux"), "bugreport: names the OS");
+        Eq(T("rpcn.log").Split('\n').Length, 200, "bugreport: the last 200 rpcn lines");
+        // crash detection reads the newest log
+        Eq(BugReport.LastCrash(), null, "bugreport: no crash");
+        Write(Path.Combine(Paths.LogsDir, "last_run.txt"), "started\n*** host exception 0xC0000005 at ...\n");
+        File.SetLastWriteTimeUtc(Path.Combine(Paths.LogsDir, "run_2026.txt"), DateTime.UtcNow.AddDays(-1));
+        Eq(BugReport.LastCrash()?.file, "last_run.txt", "bugreport: crash found in the newest log");
+        Write(Path.Combine(Paths.LogsDir, "last_run.txt"), "dispatch: no recompiled function for 0x1234");
+        Eq(BugReport.LastCrash()?.file, "last_run.txt", "bugreport: unrecompiled jump found");
+        Directory.Delete(Paths.LogsDir, true);
+        Eq(BugReport.LastCrash(), null, "bugreport: no logs folder");
+        Check(AppInfo.LauncherVersion.Length > 0, "appinfo: version");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ linked files
+    void LinkedFileTests()
+    {
+        var s = new Settings();
+        var list = Profiles.List(s);
+        Eq(list.Count, 1, "linked: default profile only"); Check(list[0].IsDefault && list[0].Active, "linked: default is active");
+        Eq(list[0].Folder, Path.Combine(root, "hdd0", "home", "00000001", "savedata"), "linked: default save folder");
+        var folder = Profiles.Create("Test: 1", null);
+        Eq(Path.GetFileName(folder), "Test_ 1", "linked: profile folder names are portable");
+        Write(Path.Combine(folder, "SAVE", "DATA.BIN"));
+        var made = SaveBackup.Make(Profiles.List(s).Single(p => !p.IsDefault), "test");
+        Check(made != null && File.Exists(made) && made.StartsWith(SaveBackup.Dir), "linked: save backup zip");
+        Eq(SaveBackup.Make(list[0], "t"), null, "linked: nothing to back up");
+        s.ActiveProfile = "Test_ 1";
+        Eq(Profiles.Active(s).Folder, folder, "linked: active profile");
+        Eq(Accounts.ExportName(new Settings { PlayerName = "Duck" }), "Duck", "linked: export name");
+        Check(Accounts.FindRpcs3Config() == null || File.Exists(Accounts.FindRpcs3Config()), "linked: rpcs3 config lookup");
+        var y = Path.Combine(tmp, "rpcn.yml"); File.WriteAllText(y, "Host: np.example.org:31313\nNPID: \"duck\"\nPassword: abc\nToken: t\n");
+        Eq(Accounts.ReadRpcs3Config(y), ("duck", "abc", "t", "np.example.org:31313"), "linked: rpcn.yml parsed");
+        var r = new RevivalApi(new Settings { BrowserUrl = "https://example.org/" });
+        Eq(r.PreviewUrl(5), "https://example.org/player_creations/5/preview_image.png", "linked: revival preview url");
+        Eq(RpcnClient.ValidEmail("a@b.co"), true, "linked: rpcn email check");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ Updater (interim port)
+    void UpdaterTests()
+    {
+        Eq(Updater.AppDataDir, Paths.ConfigDir, "updater: config dir");
+        var a = new Updater.Account { Repo = "owner/name" };
+        a.Token = "ghp_secret";
+        Check(a.TokenProtected.Length > 0 && !a.TokenProtected.Contains("ghp_secret"), "updater: token stored protected");
+        Eq(a.Token, "ghp_secret", "updater: token round trip");
+        Updater.SaveAccount(a);
+        var text = File.ReadAllText(Path.Combine(Paths.ConfigDir, "github.json"));
+        Check(!text.Contains("ghp_secret") && text.Contains("TokenProtected"), "updater: github.json has no plain token");
+        var l = Updater.LoadAccount();
+        Eq(l.Token, "ghp_secret", "updater: account round trip");
+        Eq(Edition.IsPublic ? l.Repo : "owner/name", Edition.IsPublic ? Updater.PublicRepo : l.Repo, "updater: repo");
+        // Compare: a pack whose files are all there needs nothing, and the release is recorded
+        Write(Path.Combine(root, "re", "x.txt"), "hello");
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("hello"u8)).ToLowerInvariant();
+        var m = new Updater.Manifest { Version = "2026.11.30.0000", Packs = [new Updater.Pack { Name = "p", Files = [new Updater.FileEntry { Path = "re/x.txt", Size = 5, Sha256 = sha }] }] };
+        var plan = Updater.Compare(root, m);
+        Check(plan.UpToDate && plan.Packs.Count == 0, "updater: up to date");
+        Eq(Updater.InstalledRelease(root), "2026.11.30.0000", "updater: release recorded");
+        m.Packs[0].Files[0].Sha256 = "00";
+        Eq(Updater.Compare(root, m).Packs.Count, 1, "updater: changed file needs its pack");
+    }
+}

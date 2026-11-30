@@ -10,6 +10,10 @@ void Eq<T>(T got, T want, string what) => Check(EqualityComparer<T>.Default.Equa
 static string Show(object? o) => o?.ToString()?.Replace("\r", "\\r").Replace("\n", "\\n") ?? "null";
 
 var tmp = Directory.CreateTempSubdirectory("mnr-core-tests-").FullName;
+// the ported Core files (CoreTests.cs) work on a throw-away MNR folder and config folder: set before anything reads Paths.Root
+var testRoot = Path.Combine(tmp, "root"); Directory.CreateDirectory(testRoot);
+Environment.SetEnvironmentVariable("MNR_ROOT", testRoot);
+if (!OperatingSystem.IsWindows()) Environment.SetEnvironmentVariable("XDG_CONFIG_HOME", Path.Combine(tmp, "xdg"));
 try
 {
     IniTests();
@@ -17,6 +21,9 @@ try
     SecretTests();
     KeyTests();
     PlatformTests();
+    var core = new CoreTests(tmp);
+    try { core.RunAll(); } catch (Exception e) { core.Failed++; Console.WriteLine("FAIL core tests crashed: " + e); }
+    passed += core.Passed; failed += core.Failed;
     if (args.Contains("devices")) Devices();
 }
 finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
