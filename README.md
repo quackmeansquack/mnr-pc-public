@@ -74,7 +74,9 @@ has no SDL3 package; use a newer release or build SDL3 yourself.
 ## Credits
 
 The Linux port (platform layer, Vulkan renderer, SDL3 front end and the Avalonia launcher) is by
-[PlayingKarrde](https://github.com/PlayingKarrde). The launcher's icons are Microsoft's Fluent System Icons (MIT
+[PlayingKarrde](https://github.com/PlayingKarrde). The creations you browse and download in the launcher come from
+[MNR Revival](https://mnrrevival.derole.net), who run the community's creation archive and let this launcher use
+it. The launcher's icons are Microsoft's Fluent System Icons (MIT
 licence, see `launcher/MNRLauncher.Avalonia/THIRD_PARTY_NOTICES.txt`).
 
 ModNation is a trademark of Sony Computer Entertainment America LLC. This project is not affiliated with or
