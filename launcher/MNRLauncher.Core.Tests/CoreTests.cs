@@ -587,7 +587,7 @@ sealed class CoreTests(string tmp)
         CreationStore.Import(arch);
         Check(!File.Exists(Path.Combine(tmp, "evil.txt")) && !File.Exists(Path.Combine(root, "evil.txt")) && !File.Exists(Path.Combine(root, "hdd0", "evil.txt")), "store: no ../ escape");
         Check(File.Exists(Path.Combine(dir, "Other.SAV")) || !PathCase.CaseSensitive, "store: files go into the folders that exist, whatever their case");
-        Check(!Directory.Exists(Path.Combine(Paths.CreationsDir, "1", "data")), "store: no second 'data' folder");
+        Check(!PathCase.CaseSensitive || !Directory.Exists(Path.Combine(Paths.CreationsDir, "1", "data")), "store: no second 'data' folder");   // (Windows: 'data' is 'DATA')
         File.WriteAllText(arch + ".bad", "x");
         try { CreationStore.ReadManifest(arch + ".bad"); Check(false, "store: not a zip should throw"); } catch (Exception) { Check(true, "store: not an archive throws"); }
     }
@@ -639,7 +639,8 @@ sealed class CoreTests(string tmp)
         var dl = Path.Combine(data, "DOWNLOAD", "VEHICLE");
         Directory.CreateDirectory(dl);
         File.WriteAllBytes(Path.Combine(dl, "0000ABCD_Kart.cmd"), Cmd(0xABCD, "Kart", 0)); Write(Path.Combine(dl, "0000ABCD_Kart.sav")); Write(Path.Combine(dl, "0000ABCD_Kart.PNG"));
-        Eq(CreationDownload.Installed(0xABCD), Path.Combine(dl, "0000ABCD_Kart"), "sync: a download is found by id (lower-case .cmd, 'VEHICLE' folder)");
+        Check(string.Equals(CreationDownload.Installed(0xABCD), Path.Combine(dl, "0000ABCD_Kart"), PathCase.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase),
+              "sync: a download is found by id (lower-case .cmd, 'VEHICLE' folder)");   // (Windows: the folder's own spelling comes back)
         Eq(CreationDownload.Installed(0xABCE), null, "sync: other id");
         CreationDownload.Remove(0xABCD);
         Eq(Names(dl).Length, 0, "sync: remove deletes every file of it");
@@ -712,6 +713,7 @@ sealed class CoreTests(string tmp)
         Eq(BugReport.LastCrash()?.file, "last_run.txt", "bugreport: crash found in the newest log");
         Write(Path.Combine(Paths.LogsDir, "last_run.txt"), "dispatch: no recompiled function for 0x1234");
         Eq(BugReport.LastCrash()?.file, "last_run.txt", "bugreport: unrecompiled jump found");
+        z.Dispose();   // (the report is in the logs folder: Windows can't delete a folder with an open file in it)
         Directory.Delete(Paths.LogsDir, true);
         Eq(BugReport.LastCrash(), null, "bugreport: no logs folder");
         Check(AppInfo.LauncherVersion.Length > 0, "appinfo: version");
