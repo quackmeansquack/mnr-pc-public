@@ -1,0 +1,34 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="MNRLauncher.App"
+             RequestedThemeVariant="Dark">
+    <!-- The colour keys the pages use (DynamicResource): ThemeApplier replaces them when the theme changes.
+         Defaults: the "Pit lane" theme. The WPF App.xaml's styles (H1, H2, Sub, Card, Primary, Nav, ListBox) are in
+         Styles/Launcher.axaml, the sidebar icons in Styles/Icons.axaml. -->
+    <Application.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.MergedDictionaries>
+            <ResourceInclude Source="avares://MNRLauncher/Styles/Icons.axaml"/>
+        </ResourceDictionary.MergedDictionaries>
+        <Color x:Key="BgColor">#FF1F1F21</Color>
+        <SolidColorBrush x:Key="Bg" Color="#FF1F1F21"/>
+        <SolidColorBrush x:Key="Panel" Color="#FF19191B"/>
+        <SolidColorBrush x:Key="PanelHi" Color="#FF2A2A2D"/>
+        <SolidColorBrush x:Key="Line" Color="#FF3A3A3E"/>
+        <SolidColorBrush x:Key="Text" Color="#FFF3F1EC"/>
+        <SolidColorBrush x:Key="SubText" Color="#FFA9A6A0"/>
+        <SolidColorBrush x:Key="Accent" Color="#FFF59A00"/>
+        <SolidColorBrush x:Key="AccentHi" Color="#FFFFB233"/>
+        <SolidColorBrush x:Key="OnAccent" Color="#FF2B1800"/>
+        <SolidColorBrush x:Key="Accent2" Color="#FFFFC94A"/>
+        <SolidColorBrush x:Key="Good" Color="#FF4CC38A"/>
+        <SolidColorBrush x:Key="Warn" Color="#FFF0B429"/>
+        <FontFamily x:Key="TitleFont">avares://MNRLauncher/Assets/Fonts#ModNation Title</FontFamily>
+        <FontFamily x:Key="BodyFont">avares://MNRLauncher/Assets/Fonts#ModNation Body</FontFamily>
+        </ResourceDictionary>
+    </Application.Resources>
+    <Application.Styles>
+        <FluentTheme/>
+        <StyleInclude Source="avares://MNRLauncher/Styles/Launcher.axaml"/>
+    </Application.Styles>
+</Application>

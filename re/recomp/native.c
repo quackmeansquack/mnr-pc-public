@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <windows.h>
+#include "plat.h"
 #include "runtime.h"
 
 void f_007c08f8_orig(ctx_t *restrict c);
@@ -20,8 +20,8 @@ static int native_mode(void) {   /* 0 originals, 1 native, 2 verify */
     return m;
 }
 static void verify_report(const char *what, long *calls, long *bad, int ok) {
-    InterlockedIncrement(calls);
-    if (!ok && InterlockedIncrement(bad) <= 20) printf("[native] %s: MISMATCH (call %ld)\n", what, *calls);
+    PLAT_ATOMIC_INC(calls);
+    if (!ok && PLAT_ATOMIC_INC(bad) <= 20) printf("[native] %s: MISMATCH (call %ld)\n", what, *calls);
     if (*calls % 20000 == 0) printf("[native] %s: %ld calls checked, %ld mismatched\n", what, *calls, *bad);
 }
 

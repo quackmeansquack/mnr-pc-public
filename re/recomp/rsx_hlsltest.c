@@ -1,3 +1,5 @@
+/* Windows-only for now; Linux: rsx_glsl test (4.x) */
+#ifdef _WIN32
 /* MNR_HLSL_TEST=1: while the software renderer draws, translate every distinct vertex/fragment program
  * to HLSL and compile it with D3DCompile (d3dcompiler_47.dll, loaded at runtime). Failures are counted
  * and their source is written to hlsl_fail_<n>.txt; a summary line is printed every 200 new programs. */
@@ -73,3 +75,4 @@ void rsx_hlsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *
         printf("[hlsl] VS ok %d fail %d unsupported %d | PS ok %d fail %d unsupported %d\n", ok_vs, fail_vs, unsup_vs, ok_ps, fail_ps, unsup_ps);
     }
 }
+#endif /* _WIN32 */

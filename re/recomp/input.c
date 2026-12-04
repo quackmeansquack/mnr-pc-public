@@ -1,3 +1,5 @@
+/* Windows-only for now; Linux: input_sdl.c (3.3) */
+#ifdef _WIN32
 /* Game controllers through the Windows joystick API (winmm): wheels, pedal sets, sticks, button boxes - anything
  * Windows lists as a game controller (DirectInput devices included; Xbox pads keep using XInput in host.c).
  * MNR_INPUT_CONFIG=<file> (written by the launcher's Controls page) maps their axes and buttons onto the PS3 pad:
@@ -294,3 +296,4 @@ static DWORD WINAPI ff_thread(void *p) {
     return 0;
 }
 static void ffb_start(void) { CreateThread(NULL, 0, ff_thread, NULL, 0, NULL); }
+#endif /* _WIN32 */

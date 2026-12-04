@@ -1,0 +1,685 @@
+/* API-neutral half of the RSX GPU backends (rsx_gpu.h): what rsx_d3d.c and rsx_vk.c would otherwise both carry.
+ * Selection and stats counters, RSX state decoded into plain structs (targets, blend/depth/raster), primitive expansion,
+ * the fragment-program decode cache, vertex staging layout, surface pixel conversion between guest memory and host
+ * texels, the shader cache with its background compile queue and shader list, and the occlusion report bookkeeping.
+ * No graphics API and no Win32 here: threads, locks and files go through plat.h. Builds on both targets. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "plat.h"
+#include "runtime.h"
+#include "host.h"
+#include "rsx.h"
+#include "rsx_gpu.h"
+/* a debug switch read once (getenv is far too slow for per-draw checks) */
+#define ENVFLAG(name) ({ static int v_ = -1; if (v_ < 0) v_ = getenv(name) != NULL; v_; })
+#define REG(m) rsx_reg(0, (m))
+
+/* ------------------------------------------------------------------ selection */
+int rsx_use_gpu = -1;   /* Direct3D 11 (Windows) / Vulkan (Linux) unless MNR_RSX=sw */
+int rsx_gpu_select(void) {
+    if (rsx_use_gpu < 0) { const char *e = getenv("MNR_RSX"); rsx_use_gpu = !(e && !strcmp(e, "sw")); }
+    return rsx_use_gpu;
+}
+
+/* ------------------------------------------------------------------ stats (rsx_gpu.h) */
+double rsx_gpu_gpu_ms, rsx_gpu_present_ms; long rsx_gpu_gpu_frames;
+volatile long rsx_gpu_sh_compiles, rsx_gpu_sh_compile_us, rsx_gpu_sh_skipped, rsx_gpu_sh_waited;
+uint64_t rsx_gpu_wb_count, rsx_gpu_wb_pixels;
+uint64_t rsx_gpu_wb_why[10], rsx_gpu_wb_why_px[10]; double rsx_gpu_wb_s;
+uint32_t rsx_gpu_last_flush[5], rsx_gpu_flush_from;
+uint64_t rsx_gpu_ld_count[3], rsx_gpu_ld_pixels;
+double rsx_gpu_compile_s, rsx_gpu_upload_s; long rsx_gpu_compiles, rsx_gpu_uploads, rsx_gpu_skip_vs, rsx_gpu_skip_ps;
+long long rsx_gpu_vbytes, rsx_gpu_vbig;
+long rsx_gpu_zq_draws, rsx_gpu_zq_enables, rsx_gpu_zq_clears;
+volatile long rsx_gpu_lazy_req;   /* a page another thread faulted on, + 1; < 0 a range flush; 0 none */
+
+/* ------------------------------------------------------------------ resolution scale */
+/* MNR_RESOLUTION=1080 (1440, 2160, ...; or MNR_RES_SCALE=<factor>): the main scene's targets (1280x720 and its 2560x720
+ * 2x-wide copy, colour and depth) are drawn with that many times the pixels. Everything else keeps the game's sizes and
+ * reads them by normalised coordinates; viewports, scissors and clears scale with the target, CPU copies in and out
+ * resample (nearest), and fragment programs see screen positions in the game's pixels (wps). */
+static float res_scale = -1;
+float rsxc_res_scale(void) {
+    if (res_scale < 0) {
+        const char *e = getenv("MNR_RES_SCALE"), *r = getenv("MNR_RESOLUTION");
+        res_scale = e ? (float)atof(e) : r ? (float)atoi(r) / 720.0f : 1.0f;
+        if (!(res_scale >= 0.5f && res_scale <= 4.0f)) res_scale = 1.0f;
+        if (res_scale != 1.0f) printf("[gpu] main scene at %.0fx%.0f (x%.2f)\n", 1280 * res_scale, 720 * res_scale, res_scale);
+    }
+    return res_scale;
+}
+int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f; }   /* the emitters: fragment programs scale wpos */
+
+/* ------------------------------------------------------------------ surface formats and pixels */
+int rsxc_color_format(uint32_t f) {
+    switch (f) {
+    case 9: return RSXC_FMT_R8;
+    case 0xA: return RSXC_FMT_RG8;
+    case 0xB: return RSXC_FMT_RGBA16F;
+    case 0xC: return RSXC_FMT_RGBA32F;
+    case 0xD: return RSXC_FMT_R32F;
+    default: return RSXC_FMT_RGBA8;   /* A8R8G8B8, X8R8G8B8, R5G6B5 (widened), X8B8G8R8... */
+    }
+}
+/* Limiting write-backs to the drawn rows is switched off (whole surfaces, as before) unless MNR_D3D_DIRTYROWS=1: it
+ * didn't cure the post-race ModSpot load (the terrain target really is drawn in full) and that path builds track terrain
+ * (positions read back as vertices), so a mistake here leaves tracks empty. dirty_h is still tracked for the experiment. */
+int rsxc_dirty_rows_on(void) { static int on = -1; if (on < 0) on = getenv("MNR_D3D_DIRTYROWS") != NULL; return on; }
+
+static uint32_t swz_off(uint32_t x, uint32_t y, uint32_t lw, uint32_t lh) {
+    uint32_t off = 0, bit = 0, lmin = lw < lh ? lw : lh;
+    for (uint32_t i = 0; i < lmin; i++) { off |= ((x >> i) & 1) << bit++; off |= ((y >> i) & 1) << bit++; }
+    if (lw > lh) for (uint32_t i = lmin; i < lw; i++) off |= ((x >> i) & 1) << bit++;
+    else for (uint32_t i = lmin; i < lh; i++) off |= ((y >> i) & 1) << bit++;
+    return off;
+}
+static uint32_t ilog2u(uint32_t v) { uint32_t l = 0; while ((1u << l) < v) l++; return l; }
+/* Byte offsets of each column and row: the swizzle interleaves x and y bits, so it separates into
+   an x part and a y part that are simply added. */
+static int f16rev(void) { static int v = -1; if (v < 0) v = getenv("MNR_D3D_F16REV") != NULL; return v; }   /* float RGBA surfaces stored W,Z,Y,X */
+static void pix_tables(const rsxc_surf_desc_t *s, uint32_t bpp, uint32_t *xo, uint32_t *yo) {
+    if (s->swizzled) {
+        uint32_t lw = ilog2u(s->w), lh = ilog2u(s->h);
+        for (uint32_t x = 0; x < s->w; x++) xo[x] = swz_off(x, 0, lw, lh) * bpp;
+        for (uint32_t y = 0; y < s->h; y++) yo[y] = swz_off(0, y, lw, lh) * bpp;
+    } else {
+        for (uint32_t x = 0; x < s->w; x++) xo[x] = x * bpp;
+        for (uint32_t y = 0; y < s->h; y++) yo[y] = y * s->pitch;
+    }
+}
+void *rsxc_surf_read(const rsxc_surf_desc_t *s, uint32_t y0, uint32_t y1, int rgba8, uint32_t *bpp_out) {
+    uint32_t rows = y1 - y0, n = s->w * rows, f = s->rsx_fmt;
+    uint32_t bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
+    uint32_t *xo = malloc(4 * (s->w + s->h)), *yo = xo + s->w;
+    pix_tables(s, bpp, xo, yo);
+    const uint8_t *g = gp(s->addr);
+    void *out;
+    if (s->depth) {   /* depth: Z24S8 (D24_UNORM_S8_UINT: 24 bit depth low, stencil high) or Z16 */
+        if (f == 1) {
+            uint16_t *buf = malloc(n * 2);
+            for (uint32_t y = y0; y < y1; y++) { const uint8_t *r = g + yo[y]; uint16_t *o = buf + (y - y0) * s->w;
+                for (uint32_t x = 0; x < s->w; x++) { uint16_t v; memcpy(&v, r + xo[x], 2); o[x] = __builtin_bswap16(v); } }
+            out = buf; *bpp_out = 2;
+        } else {
+            uint32_t *buf = malloc(n * 4);
+            for (uint32_t y = y0; y < y1; y++) { const uint8_t *r = g + yo[y]; uint32_t *o = buf + (y - y0) * s->w;
+                for (uint32_t x = 0; x < s->w; x++) { uint32_t z; memcpy(&z, r + xo[x], 4); z = __builtin_bswap32(z); o[x] = (z >> 8) | (z & 0xFF) << 24; } }
+            out = buf; *bpp_out = 4;
+        }
+        free(xo);
+        return out;
+    }
+    if (rgba8) {
+        uint8_t *buf = malloc(n * 4);
+        for (uint32_t y = y0; y < y1; y++) {
+            const uint8_t *r = g + yo[y]; uint8_t *o = buf + 4 * (y - y0) * s->w;
+            if (f == 3) for (uint32_t x = 0; x < s->w; x++, o += 4) { const uint8_t *a = r + xo[x]; uint16_t c = (uint16_t)(a[0] << 8 | a[1]);
+                o[0] = (uint8_t)((c >> 11) * 255 / 31); o[1] = (uint8_t)(((c >> 5) & 63) * 255 / 63); o[2] = (uint8_t)((c & 31) * 255 / 31); o[3] = 255; }
+            else if (f >= 0xE) for (uint32_t x = 0; x < s->w; x++, o += 4) { uint32_t v; memcpy(&v, r + xo[x], 4); memcpy(o, &v, 4); o[0] = (uint8_t)(v >> 24); o[1] = (uint8_t)(v >> 16); o[2] = (uint8_t)(v >> 8); o[3] = (uint8_t)v; }
+            else for (uint32_t x = 0; x < s->w; x++, o += 4) { uint32_t v; memcpy(&v, r + xo[x], 4); uint32_t rgba = v >> 8 | v << 24; memcpy(o, &rgba, 4); }
+        }
+        out = buf; *bpp_out = 4;
+    } else {   /* other formats: byte-swap element-wise into place */
+        uint32_t ebytes = f == 0xB ? 2 : f == 0xC || f == 0xD ? 4 : 1;
+        uint8_t *buf = malloc(n * bpp);
+        for (uint32_t y = y0; y < y1; y++) for (uint32_t x = 0; x < s->w; x++) {
+            const uint8_t *a = g + yo[y] + xo[x]; uint8_t *o = buf + bpp * ((y - y0) * s->w + x);
+            for (uint32_t e = 0; e < bpp; e += ebytes) { uint32_t me = f16rev() && ebytes < bpp ? bpp - ebytes - e : e;
+                for (uint32_t k = 0; k < ebytes; k++) o[e + k] = a[me + ebytes - 1 - k]; }
+        }
+        out = buf; *bpp_out = bpp;
+    }
+    free(xo);
+    return out;
+}
+void rsxc_surf_write(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
+    uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
+    uint32_t *xo = malloc(4 * (s->w + s->h)), *yo = xo + s->w;
+    pix_tables(s, bpp, xo, yo);
+    uint8_t *g = gp(s->addr);
+    uint32_t ebytes = f == 0xB ? 2 : f == 0xC || f == 0xD ? 4 : 1;
+    uint8_t *srow = pw != s->w ? malloc((size_t)s->w * 16) : NULL;   /* a larger texture: its row at the game's positions */
+    for (uint32_t y = 0; y < (s->swizzled ? s->h : rows); y++) {
+        const uint8_t *row = (const uint8_t *)data + (size_t)(ph == s->h ? y : (uint32_t)((uint64_t)y * ph / s->h)) * row_pitch;
+        if (srow) { uint32_t pb = s->depth ? (f == 1 ? 2 : 4) : (rgba8 ? 4 : bpp);
+                    for (uint32_t x = 0; x < s->w; x++) memcpy(srow + (size_t)pb * x, row + (size_t)pb * (uint32_t)((uint64_t)x * pw / s->w), pb);
+                    row = srow; }
+        uint8_t *r = g + yo[y];
+        if (s->depth) {
+            if (f == 1) for (uint32_t x = 0; x < s->w; x++) { uint16_t v = __builtin_bswap16(((const uint16_t *)row)[x]); memcpy(r + xo[x], &v, 2); }
+            else for (uint32_t x = 0; x < s->w; x++) { uint32_t v = ((const uint32_t *)row)[x]; v = __builtin_bswap32((v & 0xFFFFFF) << 8 | v >> 24); memcpy(r + xo[x], &v, 4); }
+            continue;
+        }
+        if (rgba8) {
+            for (uint32_t x = 0; x < s->w; x++) {
+                const uint8_t *p = row + 4 * x; uint8_t *a = r + xo[x];
+                if (f == 3) { uint16_t c = (uint16_t)((uint32_t)(p[0] >> 3) << 11 | (uint32_t)(p[1] >> 2) << 5 | (p[2] >> 3)); a[0] = (uint8_t)(c >> 8); a[1] = (uint8_t)c; }
+                else if (f >= 0xE) { a[0] = p[3]; a[1] = p[2]; a[2] = p[1]; a[3] = p[0]; }
+                else { a[0] = f == 4 || f == 5 ? 0xFF : p[3]; a[1] = p[0]; a[2] = p[1]; a[3] = p[2]; }
+            }
+        } else {
+            for (uint32_t x = 0; x < s->w; x++) {
+                const uint8_t *p = row + bpp * x; uint8_t *a = r + xo[x];
+                for (uint32_t e = 0; e < bpp; e += ebytes) { uint32_t me = f16rev() && ebytes < bpp ? bpp - ebytes - e : e;
+                    for (uint32_t k = 0; k < ebytes; k++) a[me + k] = p[e + ebytes - 1 - k]; }
+            }
+        }
+    }
+    free(xo); free(srow);
+}
+
+/* ------------------------------------------------------------------ render targets */
+int rsxc_targets(rsxc_targets_t *t) {
+    memset(t, 0, sizeof *t);
+    uint32_t fmt = REG(0x0208), aa = (fmt >> 12) & 15;
+    t->cf = fmt & 31; t->zf = (fmt >> 5) & 7; t->aa = aa; t->swizzled = ((fmt >> 8) & 15) == 2;
+    t->aax = aa >= 3 ? 2 : 1; t->aay = aa >= 4 ? 2 : 1;
+    uint32_t ch = REG(0x0200), cv = REG(0x0204);
+    uint32_t w = (ch & 0xFFFF) + (ch >> 16), h = (cv & 0xFFFF) + (cv >> 16);
+    if (t->swizzled) { w = 1u << ((fmt >> 16) & 0xFF); h = 1u << ((fmt >> 24) & 0xFF); }
+    if (!w || !h || w > 4096 || h > 4096) return 0;
+    t->w = w * t->aax; t->h = h * t->aay;
+    static const uint32_t offs[4] = {0x0210, 0x0218, 0x0288, 0x028C}, pitches[4] = {0x020C, 0x021C, 0x0280, 0x0284}, dmas[4] = {0x0194, 0x018C, 0x01B4, 0x01B8};
+    uint32_t idx[4], n = 0;
+    t->target = REG(0x0220);
+    switch (t->target) {
+    case 0x01: idx[n++] = 0; break;
+    case 0x02: idx[n++] = 1; break;
+    case 0x13: idx[n++] = 0; idx[n++] = 1; break;
+    case 0x17: idx[n++] = 0; idx[n++] = 1; idx[n++] = 2; break;
+    case 0x1F: idx[n++] = 0; idx[n++] = 1; idx[n++] = 2; idx[n++] = 3; break;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = idx[i], off = REG(offs[k]);
+        t->addr[i] = REG(dmas[k]) == 0xFEED0001 ? gcm_io_to_ea_pub(off) : RSX_LOCAL_BASE + off;
+        t->pitch[i] = REG(pitches[k]);
+    }
+    t->n = n;
+    {   uint32_t off = REG(0x0214); t->zaddr = REG(0x0198) == 0xFEED0001 ? gcm_io_to_ea_pub(off) : RSX_LOCAL_BASE + off; t->zpitch = REG(0x022C); }
+    int x0 = ch & 0xFFFF, x1 = x0 + (int)(ch >> 16), y0 = cv & 0xFFFF, y1 = y0 + (int)(cv >> 16);
+    uint32_t sx = REG(0x08C0), sy = REG(0x08C4);
+    if (sx >> 16) { int a = sx & 0xFFFF, b = a + (int)(sx >> 16); if (a > x0) x0 = a; if (b < x1) x1 = b; }
+    if (sy >> 16) { int a = sy & 0xFFFF, b = a + (int)(sy >> 16); if (a > y0) y0 = a; if (b < y1) y1 = b; }
+    if (t->swizzled) { x0 = 0; y0 = 0; x1 = (int)w; y1 = (int)h; }
+    t->clip_x0 = x0 * (int)t->aax; t->clip_x1 = x1 * (int)t->aax; t->clip_y0 = y0 * (int)t->aay; t->clip_y1 = y1 * (int)t->aay;
+    return 1;
+}
+
+/* ------------------------------------------------------------------ fixed-function state */
+void rsxc_state(rsxc_state_t *st, uint32_t fmt0) {
+    memset(st, 0, sizeof *st);
+    uint32_t cm = REG(0x0324);
+    st->blend_en = REG(0x0310) & 1;
+    uint32_t sf = REG(0x0314), df = REG(0x0318), eq = REG(0x0320);
+    st->src_rgb = sf & 0xFFFF; st->dst_rgb = df & 0xFFFF; st->eq_rgb = eq & 0xFFFF;
+    st->src_a = sf >> 16; st->dst_a = df >> 16; st->eq_a = eq >> 16;
+    st->wmask = (cm >> 16 & 1) | (cm >> 8 & 1) << 1 | (cm & 1) << 2 | (cm >> 24 & 1) << 3;
+    {   /* test: float RGBA targets (W16Z16Y16X16, W32Z32Y32X32) with the R and B mask bits exchanged */
+        static int sw = -1; if (sw < 0) sw = getenv("MNR_D3D_F16MASKSWAP") != NULL;
+        if (sw && (fmt0 == 0xB || fmt0 == 0xC)) { uint32_t m = st->wmask; st->wmask = (m & 0xA) | (m & 1) << 2 | (m >> 2 & 1); }
+    }
+    st->blend_color = REG(0x031C);
+
+    st->depth_en = REG(0x0A74) & 1;
+    { static int nd = -1; if (nd < 0) nd = getenv("MNR_D3D_NODEPTH") != NULL; if (nd) st->depth_en = 0; }   /* debug */
+    st->depth_write = REG(0x0A70) & 1;
+    st->depth_func = REG(0x0A6C) & 0xF;
+    if (!st->depth_en && st->depth_write) { st->depth_en = 1; st->depth_func = 7; }   /* RSX writes depth even when the test is off */
+    /* stencil: front at 0x328 (enable, write mask, func, ref, func mask, fail/zfail/zpass ops), 0x348 the
+     * two-sided enable with the back face's set after it (one read/write mask for both) */
+    st->stencil_en = REG(0x0328) & 1;
+    st->stencil_read = REG(0x0338) & 0xFF; st->stencil_write = REG(0x032C) & 0xFF;
+    st->front.func = REG(0x0330) & 0xF; st->front.fail = REG(0x033C); st->front.zfail = REG(0x0340); st->front.zpass = REG(0x0344);
+    if (REG(0x0348) & 1) { st->back.func = REG(0x0350) & 0xF; st->back.fail = REG(0x035C); st->back.zfail = REG(0x0360); st->back.zpass = REG(0x0364); }
+    else st->back = st->front;
+    st->stencil_ref = REG(0x0334) & 0xFF;
+
+    if (REG(0x183C) & 1) {
+        uint32_t cf = REG(0x1830);
+        st->cull = cf == 0x0404 ? 1 : cf == 0x0405 ? 2 : 0;
+    }
+    int origin_bottom = (REG(0x1D88) >> 12) & 1, ccw = REG(0x1834) == 0x0901;
+    st->front_ccw = ccw != origin_bottom;   /* verified on the race scene: the opposite culls every visible face */
+    { static int flip = -1; if (flip < 0) { const char *e = getenv("MNR_D3D_FLIPCULL"); flip = e && *e == '1'; } if (flip) st->front_ccw = !st->front_ccw; }
+    { static int nc = -1; if (nc < 0) nc = getenv("MNR_D3D_NOCULL") != NULL; if (nc) st->cull = 0; }   /* debug */
+    if (REG(0x0A68) & 1) {   /* POLYGON_OFFSET_FILL: factor (0x0A78) and bias (0x0A7C) in depth-buffer units, as in GL */
+        float fac, bias; uint32_t a = REG(0x0A78), b = REG(0x0A7C); memcpy(&fac, &a, 4); memcpy(&bias, &b, 4);
+        static int n; if (n < 12 && ENVFLAG("MNR_D3D_POFSLOG")) { n++; printf("[d3d] polygon offset factor %g bias %g (0x%08x 0x%08x)\n", fac, bias, a, b); }
+        st->offset_en = 1; st->offset_factor = fac; st->offset_bias = bias;
+    }
+}
+
+/* ------------------------------------------------------------------ primitives */
+uint32_t *rsxc_idx; static uint32_t idx_cap;
+uint32_t rsxc_to_list(unsigned prim, const uint32_t *e, uint32_t n, int *topo) {
+    uint32_t need = n * 3 + 6;
+    if (need > idx_cap) { idx_cap = need * 2; rsxc_idx = realloc(rsxc_idx, idx_cap * 4); }
+    uint32_t *o = rsxc_idx, m = 0;
+    *topo = RSXC_TOPO_TRIS;
+    switch (prim) {
+    case 1: *topo = RSXC_TOPO_POINTS; memcpy(o, e, n * 4); return n;
+    case 2: *topo = RSXC_TOPO_LINES; memcpy(o, e, (n & ~1u) * 4); return n & ~1u;
+    case 3: *topo = RSXC_TOPO_LINES;
+        for (uint32_t i = 0; i < n; i++) { o[m++] = e[i]; o[m++] = e[(i + 1) % n]; } return n > 1 ? m : 0;
+    case 4: *topo = RSXC_TOPO_LINES;
+        for (uint32_t i = 0; i + 1 < n; i++) { o[m++] = e[i]; o[m++] = e[i + 1]; } return m;
+    case 5: memcpy(o, e, (n - n % 3) * 4); return n - n % 3;
+    case 6: for (uint32_t i = 0; i + 2 < n; i++) {
+        if (i & 1) { o[m++] = e[i + 1]; o[m++] = e[i]; } else { o[m++] = e[i]; o[m++] = e[i + 1]; }
+        o[m++] = e[i + 2];
+    } return m;
+    case 7: case 10: for (uint32_t i = 1; i + 1 < n; i++) { o[m++] = e[0]; o[m++] = e[i]; o[m++] = e[i + 1]; } return m;
+    case 8: for (uint32_t i = 0; i + 3 < n; i += 4) {
+        o[m++] = e[i]; o[m++] = e[i + 1]; o[m++] = e[i + 2];
+        o[m++] = e[i]; o[m++] = e[i + 2]; o[m++] = e[i + 3];
+    } return m;
+    case 9: for (uint32_t i = 0; i + 3 < n; i += 2) {
+        o[m++] = e[i]; o[m++] = e[i + 1]; o[m++] = e[i + 3];
+        o[m++] = e[i]; o[m++] = e[i + 3]; o[m++] = e[i + 2];
+    } return m;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ fragment program decode cache */
+/* Decoding every draw's program field by field showed in race profiles (13% of the RSX thread). The game copies each
+ * program into a ring before drawing (a new address nearly every draw) and rewrites its inline constants, so the cache is
+ * keyed by the instruction words alone: a quick scan reads only what decides the length (the end bit, constant sources),
+ * hashes the instructions, and on a hit just the constants are reloaded from this copy. */
+#define FPC_SLOTS 1024
+static struct { uint64_t hash; int n; uint32_t nins; uint8_t *ins; fp_insn_t *prog; } fpc[FPC_SLOTS];
+static long fpc_hit, fpc_miss;
+int rsxc_fp_cached(uint32_t addr, const fp_insn_t **out) {
+    static uint8_t ins[FP_MAX_INSNS * 16]; static uint32_t coff[FP_MAX_INSNS]; static int cidx[FP_MAX_INSNS];
+    uint32_t a = addr, ni = 0; int n = 0, nc = 0; uint64_t h = RSXC_FNV_BASIS;
+    while (n < FP_MAX_INSNS) {
+        const uint8_t *p = gp(a);
+        uint32_t d = ld_u32(a), s0 = ld_u32(a + 4), s1 = ld_u32(a + 8), s2 = ld_u32(a + 12);
+        d = d >> 16 | d << 16; s0 = s0 >> 16 | s0 << 16; s1 = s1 >> 16 | s1 << 16; s2 = s2 >> 16 | s2 << 16;   /* as fp_word */
+        memcpy(ins + ni, p, 16); ni += 16;
+        uint64_t w[2]; memcpy(w, p, 16);
+        h = (h ^ w[0]) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; h = (h ^ w[1]) * 0x9E3779B97F4A7C15ull; h ^= h >> 29;
+        int op = (int)((d >> 24 & 63) | (s1 >> 31) << 6);
+        a += 16;
+        if (!(op & 0x40) && ((s0 & 3) == 2 || (s1 & 3) == 2 || (s2 & 3) == 2)) { coff[nc] = a; cidx[nc++] = n; a += 16; }
+        n++;
+        if (d & 1) break;
+    }
+    unsigned slot = (unsigned)(h >> 54) & (FPC_SLOTS - 1);
+    if (ENVFLAG("MNR_FPC_STATS") && (fpc_hit + fpc_miss) % 100000 == 99999) printf("[fpc] hit %ld, decoded %ld\n", fpc_hit, fpc_miss);
+    if (fpc[slot].prog && fpc[slot].hash == h && fpc[slot].nins == ni && !memcmp(fpc[slot].ins, ins, ni)) {
+        fp_insn_t *prog = fpc[slot].prog;
+        for (int k = 0; k < nc; k++)   /* this copy's constants, halfword-swapped as fp_decode reads them */
+            for (int j = 0; j < 4; j++) { uint32_t v = ld_u32(coff[k] + 4 * j); v = v >> 16 | v << 16; memcpy(&prog[cidx[k]].constant[j], &v, 4); }
+        fpc_hit++; *out = prog; return fpc[slot].n;
+    }
+    fpc_miss++;
+    if (!fpc[slot].prog) fpc[slot].prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS);
+    int m = fp_decode(addr, fpc[slot].prog, FP_MAX_INSNS);
+    free(fpc[slot].ins); fpc[slot].ins = malloc(ni ? ni : 1); memcpy(fpc[slot].ins, ins, ni);
+    fpc[slot].hash = h; fpc[slot].nins = ni; fpc[slot].n = m;
+    if (m != n) fpc[slot].prog = fpc[slot].prog, fpc[slot].nins = 0;   /* scan and decode disagree: never reuse this slot's entry */
+    *out = fpc[slot].prog; return m;
+}
+/* Only the units the fragment program samples: a unit left enabled but unused is never read by the RSX, but setting it
+ * up can cost a GPU->CPU write-back and a re-upload. Returning to the ModSpot, the paint jobs left a 2048x2048 B8 texture
+ * enabled over the 512x512 FP16 target they draw into: every draw wrote the target back and re-uploaded 16 MB, about
+ * 13 ms a draw, and the load took 100-150 s. */
+uint32_t rsxc_fp_tex_used(const fp_insn_t *prog, int n) {
+    uint32_t used = 0;
+    for (int i = 0; i < n; i++) { uint8_t op = prog[i].op; if (op == 0x17 || op == 0x18 || op == 0x19 || op == 0x2F || op == 0x31) used |= 1u << prog[i].tex; }
+    { static int all = -1; if (all < 0) all = getenv("MNR_D3D_ALL_TEX_UNITS") != NULL; if (all) used = 0xFFFF; }   /* A/B test: the old behaviour */
+    return used;
+}
+
+/* ------------------------------------------------------------------ vertex staging layout */
+static inline float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+void rsxc_vertex_layout(uint32_t lo, uint32_t hi, rsx_gpu_draw_cb_t *dc, rsxc_vtx_t *v) {
+    memset(dc, 0, sizeof *dc);
+    rsxc_span_t *span = v->span, *grp = v->grp; int *gidx = v->gidx;
+    uint32_t total = 0, inmask = REG(0x1FF0);
+    for (int a = 0; a < 16; a++) {
+        uint32_t f = REG(0x1740 + 4 * a), size = (f >> 4) & 15, type = f & 15, stride = (f >> 8) & 255;
+        span[a].size = 0;
+        for (int k = 0; k < 4; k++) dc->aconst[a][k] = u2f(REG(0x1C00 + 16 * a + 4 * k));
+        if (!size || !(inmask >> a & 1)) continue;
+        uint32_t off = REG(0x1680 + 4 * a);
+        uint32_t base = (off >> 31) ? gcm_io_to_ea_pub((off & 0x7FFFFFFF) + REG(0x1738)) : RSX_LOCAL_BASE + (off & 0x7FFFFFFF) + REG(0x1738);
+        if (!base) continue;
+        static const uint8_t tsize[8] = {0, 2, 4, 2, 1, 2, 4, 1};
+        uint32_t esz = type == 6 ? 4 : tsize[type & 7] * size;
+        /* frequency divider (instancing): format bits 16..31; FREQUENCY_DIVIDER_OPERATION bit a: 1 = index % freq, 0 = index / freq */
+        uint32_t freq = f >> 16, modulo = (REG(0x1FC0) >> a) & 1, alo = lo, ahi = hi;
+        { static int n; if (ENVFLAG("MNR_D3D_FREQLOG") && n < 60 && (f >> 16) != 0) { n++; printf("[d3d] attr %d fmt 0x%08x freq %u op %u lo %u hi %u\n", a, f, f >> 16, modulo, lo, hi); } }
+        if (freq > 1) {
+            if (modulo) { if (hi - lo + 1 >= freq || lo % freq > hi % freq) { alo = 0; ahi = freq - 1; } else { alo = lo % freq; ahi = hi % freq; } }
+            else { alo = lo / freq; ahi = hi / freq; }
+            dc->abase[a][1] = (int32_t)freq; dc->abase[a][2] = (int32_t)modulo;
+        }
+        span[a].addr = base + stride * alo; span[a].size = stride * (ahi - alo) + esz; span[a].off = total;
+        dc->afmt[a][0] = type; dc->afmt[a][1] = size; dc->afmt[a][2] = stride; dc->afmt[a][3] = 1;
+        span[a].off = 0; dc->abase[a][0] = -(int32_t)(stride * alo);   /* + the span's place in the staging buffer, below */
+    }
+    int ngrp = 0;
+    memset(gidx, 0, sizeof v->gidx);
+    {   /* attributes interleaved in one vertex buffer overlap: stage each overlapping run of memory once (copying every
+         * attribute's whole range on its own moved tens of MB a frame) */
+        int ord[16], n = 0;
+        for (int a = 0; a < 16; a++) if (span[a].size) {
+            int k = n++; while (k > 0 && span[ord[k - 1]].addr > span[a].addr) { ord[k] = ord[k - 1]; k--; } ord[k] = a;
+        }
+        uint32_t gaddr = 0, gend = 0, goff = 0; int open = 0;
+        for (int k = 0; k < n; k++) {
+            int a = ord[k];
+            if (open && span[a].addr <= gend) { if (span[a].addr + span[a].size > gend) gend = span[a].addr + span[a].size; }
+            else {
+                if (open) { grp[ngrp].addr = gaddr; grp[ngrp].size = gend - gaddr; grp[ngrp++].off = goff; total += (gend - gaddr + 3) & ~3u; }
+                gaddr = span[a].addr; gend = gaddr + span[a].size; goff = total; open = 1;
+            }
+            span[a].off = goff + (span[a].addr - gaddr); gidx[a] = ngrp;
+        }
+        if (open) { grp[ngrp].addr = gaddr; grp[ngrp].size = gend - gaddr; grp[ngrp++].off = goff; total += (gend - gaddr + 3) & ~3u; }
+        for (int a = 0; a < 16; a++) if (span[a].size) dc->abase[a][0] += (int32_t)span[a].off;
+    }
+    v->ngrp = ngrp; v->total = total;
+}
+
+/* ------------------------------------------------------------------ textures and display */
+/* Safety net of the texture cache: a texture can be uploaded before the game finished writing it, and that later write
+ * was sometimes not seen. A sample of its bytes, compared at uses, catches that. */
+uint64_t rsxc_tex_sample(const rsx_texinfo_t *ti, int check) {
+    uint64_t h = RSXC_FNV_BASIS; const uint8_t *b = gp(ti->addr);
+    /* (512 single bytes: 128 eight-byte reads from the same span missed partial updates the 512 caught, 65 in a race) */
+    uint32_t want = check ? 4096 : 512, step = ti->bytes > want ? ti->bytes / want : 1;
+    /* (the same bytes in four independent chains: one chain of 512 dependent multiplies was ~8% of the RSX thread) */
+    uint64_t h1 = h ^ 1, h2 = h ^ 2, h3 = h ^ 3; uint32_t i = 0;
+    for (; i + 3 * step < ti->bytes; i += 4 * step) {
+        h = (h ^ b[i]) * 1099511628211ull; h1 = (h1 ^ b[i + step]) * 1099511628211ull;
+        h2 = (h2 ^ b[i + 2 * step]) * 1099511628211ull; h3 = (h3 ^ b[i + 3 * step]) * 1099511628211ull;
+    }
+    for (; i < ti->bytes; i += step) h = (h ^ b[i]) * 1099511628211ull;
+    h ^= h1 * 3 ^ h2 * 5 ^ h3 * 7;
+    return h | 1;   /* never 0: 0 = not sampled */
+}
+uint8_t *rsxc_display_rgba(uint32_t addr, const rsx_display_t *d) {
+    uint8_t *buf = malloc((size_t)d->width * d->height * 4);
+    for (uint32_t y = 0; y < d->height; y++) for (uint32_t x = 0; x < d->width; x++) {
+        uint32_t a = addr + y * d->pitch + x * 4; uint8_t *o = buf + 4 * (y * d->width + x);
+        o[0] = ld_u8(a + 1); o[1] = ld_u8(a + 2); o[2] = ld_u8(a + 3); o[3] = 255;
+    }
+    return buf;
+}
+
+/* ------------------------------------------------------------------ shader cache */
+#define NSHADER 8192
+static rsxc_shader_t shaders[NSHADER];
+rsxc_shader_t *rsxc_shader_slot(uint64_t key) {
+    uint32_t i = (uint32_t)(key % NSHADER);
+    for (int k = 0; k < NSHADER; k++, i = (i + 1) % NSHADER) {
+        if (shaders[i].key == key) return &shaders[i];
+        if (!shaders[i].key) { shaders[i].key = key; return &shaders[i]; }
+    }
+    return NULL;
+}
+uint64_t rsxc_vp_key(uint32_t start, uint32_t end) {
+    return rsxc_hash64(&rsx_vp[start], (end - start + 1) * 16, rsxc_fnv(&start, 4, RSXC_FNV_BASIS)) | 1;
+}
+uint64_t rsxc_fp_key(uint32_t fp_addr, const fp_insn_t *prog, int n, uint32_t ctl, const uint8_t dims[16]) {
+    uint64_t key = RSXC_FNV_BASIS ^ 0x5053;
+    uint32_t a = fp_addr;
+    for (int i = 0; i < n; i++) {   /* (a word-wise mix: the byte-wise FNV of every draw's program showed in race profiles) */
+        uint64_t w[2]; memcpy(w, gp(a), 16);
+        key = (key ^ w[0]) * 0x9E3779B97F4A7C15ull; key ^= key >> 29; key = (key ^ w[1]) * 0x9E3779B97F4A7C15ull; key ^= key >> 29;
+        a += prog[i].has_const ? 32 : 16;
+    }
+    key = rsxc_fnv(&ctl, 4, rsxc_fnv(dims, 16, key)) & ~1ull;
+    return key ? key : 2;
+}
+static const rsxc_sh_backend_t *sh_be;
+void rsxc_sh_register(const rsxc_sh_backend_t *b) { sh_be = b; }
+int rsxc_sh_skip, rsxc_sh_wait_pending;
+
+/* Background compiles. A shader not in the disk cache is compiled (D3DCompile, tens of ms) on a worker thread instead of
+ * inside the draw, which made the first race on a track hitch. Meanwhile draws into the main scene are skipped (the
+ * object shows a frame or two late, once); draws into other targets wait for it, since some run only once (textures the
+ * game renders at load time, avatar pictures). MNR_D3D_SYNC_SHADERS=1 compiles in the draw as before. */
+typedef struct sh_job { struct sh_job *next; rsxc_shader_t *s; char *src; int ps; } sh_job_t;
+static sh_job_t *sh_head, *sh_tail; static plat_rwlock_t sh_lock = PLAT_RWLOCK_INIT; static plat_cond_t sh_cv = PLAT_COND_INIT;
+static int sh_async = -1;
+static void sh_list_load(void);   /* (the shader list, below) */
+static int sh_worker(void *arg) {
+    (void)arg;
+    for (;;) {
+        plat_rwlock_lock(&sh_lock);
+        while (!sh_head) plat_cond_wait_rw(&sh_cv, &sh_lock, PLAT_INFINITE);
+        sh_job_t *j = sh_head; sh_head = j->next; if (!sh_head) sh_tail = NULL;
+        plat_rwlock_unlock(&sh_lock);
+        if (!sh_be->build(j->s, j->src, j->ps)) j->s->bad = 1;
+        PLAT_FENCE();
+        PLAT_ATOMIC_XCHG(&j->s->pending, 0);
+        free(j->src); free(j);
+    }
+    return 0;
+}
+int rsxc_sh_submit(rsxc_shader_t *s, int ps, const char *src) {
+    if (!sh_be) return 0;
+    if (sh_async < 0) {
+        sh_async = getenv("MNR_D3D_SYNC_SHADERS") == NULL;
+        if (sh_async) { sh_list_load(); int n = plat_cpu_count() >= 8 ? 3 : 2;
+            for (int i = 0; i < n; i++) { plat_thread_t *h; if (plat_thread_create(&h, sh_worker, NULL, 0, 0)) { plat_thread_set_priority(h, PLAT_PRIO_BELOW_NORMAL); plat_thread_release(h); } } }
+    }
+    if (!sh_async) return 0;
+    if (sh_be->cached(src, ps)) return 0;   /* in the disk cache: quick, load it here */
+    sh_job_t *j = malloc(sizeof *j); if (!j) return 0;
+    size_t len = strlen(src) + 1;
+    j->src = malloc(len); if (!j->src) { free(j); return 0; }
+    memcpy(j->src, src, len);
+    j->s = s; j->ps = ps; j->next = NULL;
+    s->pending = 1;
+    plat_rwlock_lock(&sh_lock);
+    if (sh_tail) sh_tail->next = j; else sh_head = j;
+    sh_tail = j;
+    plat_rwlock_unlock(&sh_lock);
+    plat_cond_signal(&sh_cv);
+    return 1;
+}
+/* a shader still compiling: 0 = skip the draw (main scene), or wait for it (other targets: rsxc_sh_wait_pending) */
+int rsxc_sh_ready(rsxc_shader_t *s) {
+    if (!s->pending) return 1;
+    if (!rsxc_sh_wait_pending) return 0;
+    PLAT_ATOMIC_INC(&rsx_gpu_sh_waited);
+    while (s->pending) plat_sleep_ms(0);
+    return 1;
+}
+/* Shader list (re\shadercache\programs.bin): every program the game drew with, as the RSX program and the state the
+ * translation depends on - not compiled code. At startup a background thread translates them all with the current
+ * translator and compiles what isn't in the disk cache yet, so after an update that changed the translation the
+ * shaders are rebuilt at the title screen instead of mid-race. Records: {u8 kind (1 VP, 2 FP), u8 pad[3], u32 size}
+ * then VP {u32 start, u32 nwords, words[4*n] as in rsx_vp} / FP {u32 ctl, u8 dims[16], bytes}. */
+#define SH_LIST "shadercache" PLAT_SEP_STR "programs.bin"
+static uint64_t sh_seen[16384]; static int sh_seen_n; static plat_rwlock_t sh_list_lock = PLAT_RWLOCK_INIT;
+static int sh_seen_add(uint64_t k) {   /* 1 if new (open addressing on the key) */
+    uint32_t i = (uint32_t)(k % 16384);
+    for (int t = 0; t < 16384; t++, i = (i + 1) % 16384) { if (sh_seen[i] == k) return 0; if (!sh_seen[i]) { if (sh_seen_n > 15000) return 0; sh_seen[i] = k; sh_seen_n++; return 1; } }
+    return 0;
+}
+static void sh_list_add(int kind, uint64_t key, const void *head, uint32_t hn, const void *body, uint32_t bn) {
+    static int off = -1; if (off < 0) off = getenv("MNR_D3D_SYNC_SHADERS") != NULL;
+    if (off || !key) return;
+    plat_rwlock_lock(&sh_list_lock);
+    if (sh_seen_add(key)) {
+        plat_mkdir("shadercache");
+        FILE *f = fopen(SH_LIST, "ab");
+        if (f) { uint8_t h[8] = {(uint8_t)kind}; uint32_t sz = hn + bn; memcpy(h + 4, &sz, 4); fwrite(h, 8, 1, f); fwrite(head, hn, 1, f); fwrite(body, bn, 1, f); fclose(f); }
+    }
+    plat_rwlock_unlock(&sh_list_lock);
+}
+void rsxc_sh_list_vp(uint32_t start, uint32_t end) {
+    uint32_t hd[2] = {start, end - start + 1};
+    sh_list_add(1, rsxc_vp_key(start, end), hd, 8, &rsx_vp[start], (end - start + 1) * 16);
+}
+void rsxc_sh_list_fp(uint32_t fp_addr, const fp_insn_t *prog, int n, uint32_t ctl, const uint8_t dims[16]) {
+    uint32_t nb = fp_bytes(prog, n); const uint8_t *g = gp(fp_addr);   /* the program and its state */
+    uint8_t hd[20]; memcpy(hd, &ctl, 4); memcpy(hd + 4, dims, 16);
+    uint8_t *rec = malloc(20 + nb);
+    if (rec) { memcpy(rec, hd, 20); memcpy(rec + 20, g, nb); sh_list_add(2, rsxc_fnv(rec, 20 + nb, 0x5053) | 2, rec, 20 + nb, NULL, 0); free(rec); }
+}
+static int sh_precompile(void *arg) {   /* the startup pass over the list */
+    (void)arg;
+    FILE *f = fopen(SH_LIST, "rb"); if (!f) return 0;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *d = n > 0 ? malloc((size_t)n) : NULL;
+    if (!d || fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); fclose(f); return 0; }
+    fclose(f);
+    char *src = malloc(1 << 20); fp_insn_t *prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS); uint32_t (*vp)[4] = calloc(512, 16);
+    long done = 0, built = 0; double t0 = plat_seconds();
+    for (long o = 0; src && prog && vp && o + 8 <= n; ) {
+        int kind = d[o]; uint32_t sz; memcpy(&sz, d + o + 4, 4); const uint8_t *p = d + o + 8;
+        if (o + 8 + (long)sz > n) break;
+        o += 8 + sz;
+        int ps = 0, ok = 0;
+        if (kind == 1 && sz >= 8) {
+            uint32_t start, nw; memcpy(&start, p, 4); memcpy(&nw, p + 4, 4);
+            if (start < 512 && nw && start + nw <= 512 && sz == 8 + nw * 16) {
+                memset(vp, 0, 512 * 16); memcpy(vp[start], p + 8, nw * 16);
+                ok = !sh_be->vp_source((const uint32_t (*)[4])vp, start, src, 1 << 20); ps = 0;
+            }
+        } else if (kind == 2 && sz > 20) {
+            uint32_t ctl; uint8_t dims[16]; memcpy(&ctl, p, 4); memcpy(dims, p + 4, 16);
+            int ni = fp_decode_buf(p + 20, sz - 20, prog, FP_MAX_INSNS), nc;
+            ok = ni > 0 && !sh_be->fp_source(prog, ni, ctl, dims, src, 1 << 20, &nc); ps = 1;
+        }
+        if (!ok) continue;
+        done++;
+        if (sh_be->cached(src, ps)) continue;
+        if (sh_be->compile(src, ps)) built++;
+    }
+    printf("[%s] shader list: %ld programs, %ld compiled ahead (%.1f s)\n", sh_be->name, done, built, plat_seconds() - t0);
+    free(src); free(prog); free(vp); free(d);
+    return 0;
+}
+static void sh_list_load(void) {   /* known keys, so the list isn't appended twice; then the precompile thread */
+    FILE *f = fopen(SH_LIST, "rb");
+    if (f) {
+        uint8_t h[8];
+        while (fread(h, 8, 1, f) == 1) {
+            uint32_t sz; memcpy(&sz, h + 4, 4); if (sz > (1u << 20)) break;
+            uint8_t *b = malloc(sz); if (!b || fread(b, 1, sz, f) != sz) { free(b); break; }
+            uint64_t k = 0;
+            if (h[0] == 1 && sz >= 8) { uint32_t start; memcpy(&start, b, 4); k = rsxc_hash64(b + 8, sz - 8, rsxc_fnv(&start, 4, RSXC_FNV_BASIS)) | 1; }
+            else if (h[0] == 2) k = rsxc_fnv(b, sz, 0x5053) | 2;
+            if (k) sh_seen_add(k);
+            free(b);
+        }
+        fclose(f);
+        plat_thread_t *t;
+        if (plat_thread_create(&t, sh_precompile, NULL, 0, 0)) { plat_thread_set_priority(t, PLAT_PRIO_LOWEST); plat_thread_release(t); }
+    }
+}
+
+/* ------------------------------------------------------------------ occlusion (ZPASS pixel count) reports
+ * SET_ZPASS_PIXEL_COUNT_ENABLE turns counting on and off, CLEAR_REPORT_VALUE (type 1) zeroes the count and GET_REPORT
+ * (type 1) reads it: the samples that passed the depth test meanwhile. Counted with the backend's occlusion queries
+ * (one per run of draws between those commands; reading waits for the GPU). The game sizes its sun glare from it: the
+ * constant "visible" answer this replaced made the sun hundreds of times too bright, and the exposure turned the scene
+ * black for a frame (MNR_D3D_ZPASS_FIXED=1 brings that back, for comparison). */
+/* Reading a query waits for the GPU to finish everything before it, which stalled this thread about twice a frame
+ * (~15% of its time in races). So a report is answered with the last value for that report slot and the real count
+ * is written into the report memory when the queries finish (polled without waiting): the glare is a frame late. */
+#define ZQ_POOL 64
+static const rsxc_zq_ops_t *zq_ops;
+void rsxc_zq_register(const rsxc_zq_ops_t *ops) { zq_ops = ops; }
+static uint8_t zq_own[ZQ_POOL], zq_ref[ZQ_POOL];   /* own: running or counted since the last clear; ref: pending reports */
+static int zq_cur = -1, zq_enabled;
+int rsxc_zq_running;
+static int zq_acc[32], zq_nacc; static uint64_t zq_acc_done;   /* runs since the last clear: their queries, plus counts read synchronously */
+static struct { uint32_t addr; int q[32]; int n; uint64_t sum; } zq_job[16]; static int zq_njob;
+static uint32_t zq_last[64]; static uint8_t zq_known[64];
+static uint64_t zq_wait(int i) { uint64_t n = 0; zq_ops->get(i, 1, &n); return n; }
+static int zq_job_poll(int k, int block) {   /* 1: done (value written to the report) */
+    for (int m = 0; m < zq_job[k].n; m++) {
+        int i = zq_job[k].q[m]; if (i < 0) continue;
+        uint64_t n = 0;
+        if (block) n = zq_wait(i);
+        else if (!zq_ops->get(i, 0, &n)) continue;
+        zq_job[k].sum += n; zq_job[k].q[m] = -1; zq_ref[i]--;
+    }
+    for (int m = 0; m < zq_job[k].n; m++) if (zq_job[k].q[m] >= 0) return 0;
+    uint32_t v = zq_job[k].sum > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)zq_job[k].sum, slot = (zq_job[k].addr >> 4) & 63;
+    st_u32(zq_job[k].addr, v); zq_last[slot] = v; zq_known[slot] = 1;
+    zq_job[k] = zq_job[--zq_njob];
+    return 1;
+}
+void rsx_gpu_zpass_poll(void) { if (!zq_ops) return; for (int k = 0; k < zq_njob; ) if (!zq_job_poll(k, 0)) k++; }
+static void zq_stop(void) {
+    if (zq_cur < 0) return;
+    zq_ops->end(zq_cur);
+    if (zq_nacc < 32) zq_acc[zq_nacc++] = zq_cur;
+    else { zq_acc_done += zq_wait(zq_cur); zq_own[zq_cur] = 0; }
+    zq_cur = -1; rsxc_zq_running = 0;
+}
+static void zq_start(void) {
+    if (zq_cur >= 0 || !zq_ops) return;
+    int i = -1;
+    for (int tries = 0; i < 0 && tries < 2; tries++) {
+        for (int k = 0; k < ZQ_POOL; k++) if (!zq_own[k] && !zq_ref[k]) { i = k; break; }
+        if (i < 0 && zq_njob) zq_job_poll(0, 1);   /* all in use: finish the oldest report */
+    }
+    if (i < 0) return;
+    if (!zq_ops->begin(i)) return;
+    zq_own[i] = 1; zq_cur = i; rsxc_zq_running = 1;
+}
+void rsx_gpu_zpass_enable(int on) {
+    if (!zq_ops) return;
+    if (on) rsx_gpu_zq_enables++;
+    zq_enabled = on;
+    if (on) zq_start(); else zq_stop();
+}
+void rsx_gpu_zpass_clear(void) {
+    if (!zq_ops) return;
+    rsx_gpu_zq_clears++;
+    zq_stop();
+    for (int m = 0; m < zq_nacc; m++) zq_own[zq_acc[m]] = 0;
+    zq_nacc = 0; zq_acc_done = 0;
+    if (zq_enabled) zq_start();
+}
+/* GET_REPORT (type 1) for the report value at guest address <addr>: returns what to write there now */
+uint32_t rsx_gpu_zpass_read_at(uint32_t addr) {
+    if (!zq_ops) return 0x10000;
+    zq_stop();
+    static int sync = -1; if (sync < 0) sync = getenv("MNR_D3D_ZPASS_SYNC") != NULL;   /* the old waiting read (A/B) */
+    if (zq_njob == 16) zq_job_poll(0, 1);
+    int k = zq_njob++;
+    zq_job[k].addr = addr; zq_job[k].n = zq_nacc; zq_job[k].sum = zq_acc_done;
+    for (int m = 0; m < zq_nacc; m++) { zq_job[k].q[m] = zq_acc[m]; zq_ref[zq_acc[m]]++; }
+    uint32_t slot = (addr >> 4) & 63, v;
+    int done = zq_job_poll(k, sync || !zq_known[slot]);
+    v = zq_last[slot];
+    if (!done) v = zq_last[slot];
+    if (zq_enabled) zq_start();
+    return v;
+}
+uint32_t rsx_gpu_zpass_read(void) { return 0x10000; }   /* (unused: see rsx_gpu_zpass_read_at) */
+
+/* ------------------------------------------------------------------ no backend (Linux until rsx_vk.c) */
+#ifndef _WIN32
+/* Weak: rsx_vk.c's definitions replace these at link time. With rsx_use_gpu 0 only flush_range and lazy_service (host.c,
+ * unconditional, cheap) are ever reached. */
+#define WEAK __attribute__((weak))
+WEAK int rsx_gpu_init(void *window) { (void)window; return -1; }
+WEAK int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) { (void)prim; (void)elems; (void)nelems; return 0; }
+WEAK int rsx_gpu_clear(uint32_t mask) { (void)mask; return 0; }
+WEAK int rsx_gpu_blit(uint32_t src, uint32_t spitch, uint32_t sfmt, uint32_t sw, uint32_t sh, float u0, float v0, float dsdx, float dtdy,
+                      uint32_t dst, uint32_t dpitch, uint32_t dfmt, int ox, int oy, int ow, int oh, int cx, int cy, int cw, int ch, uint32_t interp) {
+    (void)src; (void)spitch; (void)sfmt; (void)sw; (void)sh; (void)u0; (void)v0; (void)dsdx; (void)dtdy; (void)dst; (void)dpitch; (void)dfmt;
+    (void)ox; (void)oy; (void)ow; (void)oh; (void)cx; (void)cy; (void)cw; (void)ch; (void)interp; return 0;
+}
+WEAK void rsx_gpu_sync(void) {}
+WEAK void rsx_gpu_flush_range(uint32_t addr, uint32_t size) { (void)addr; (void)size; }
+WEAK void rsx_gpu_reload_range(uint32_t addr, uint32_t size) { (void)addr; (void)size; }
+WEAK void rsx_gpu_lazy_service(void) { rsx_gpu_lazy_req = 0; }
+WEAK void rsx_gpu_present(uint32_t buffer) { (void)buffer; }
+WEAK int rsx_gpu_read_display(uint32_t buffer, uint32_t *bgrx, uint32_t w, uint32_t h) { (void)buffer; (void)bgrx; (void)w; (void)h; return 0; }
+#undef WEAK
+#endif

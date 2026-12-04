@@ -20,7 +20,14 @@
 
 #define LS_SIZE 0x40000
 #define LS_MASK 0x3FFFF
-typedef struct { uint32_t w[4]; } q_t;   /* w[0] = bytes 0..3 (preferred slot), big-endian numeric words */
+typedef struct { uint32_t w[4]; } q_t;
+/* Helpers that pass q_t by value use the Win64 convention everywhere: SysV would split it into two i64 halves, and the
+ * resulting pack/unpack chains in the huge generated SPU functions took clang's JumpThreading/LVI hours per file */
+#ifndef _WIN32
+#define Q_ABI __attribute__((ms_abi))
+#else
+#define Q_ABI
+#endif   /* w[0] = bytes 0..3 (preferred slot), big-endian numeric words */
 
 typedef struct {
     uint8_t ls[LS_SIZE];
@@ -38,12 +45,12 @@ typedef struct {
 /* local store is big-endian: whole words/quadwords with a byte swap (a byte at a time was a large share of SPU time) */
 static inline uint32_t rd32(const spu_t *s, uint32_t a) { uint32_t v; memcpy(&v, s->ls + (a & LS_MASK), 4); return __builtin_bswap32(v); }
 static inline void wr32(spu_t *s, uint32_t a, uint32_t v) { v = __builtin_bswap32(v); memcpy(s->ls + (a & LS_MASK), &v, 4); }
-static inline q_t ldq(const spu_t *s, uint32_t a) {
+static inline Q_ABI q_t ldq(const spu_t *s, uint32_t a) {
     __m128i x = _mm_loadu_si128((const __m128i *)(s->ls + (a & LS_MASK & ~15u)));
     x = _mm_shuffle_epi8(x, _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12));
     q_t q; memcpy(&q, &x, 16); return q;
 }
-static inline void stq(spu_t *s, uint32_t a, q_t q) {
+static inline Q_ABI void stq(spu_t *s, uint32_t a, q_t q) {
     __m128i x; memcpy(&x, &q, 16);
     x = _mm_shuffle_epi8(x, _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12));
     _mm_storeu_si128((__m128i *)(s->ls + (a & LS_MASK & ~15u)), x);
@@ -94,7 +101,7 @@ static inline __m128i QV(const q_t *q) { __m128i x; memcpy(&x, q, 16); return x;
 static inline void QS(q_t *q, __m128i x) { memcpy(q, &x, 16); }
 static inline __m128i cmpgtu8(__m128i a, __m128i b) { const __m128i k = _mm_set1_epi8((char)0x80); return _mm_cmpgt_epi8(_mm_xor_si128(a, k), _mm_xor_si128(b, k)); }
 static inline __m128i cmpgtu16(__m128i a, __m128i b) { const __m128i k = _mm_set1_epi16((short)0x8000); return _mm_cmpgt_epi16(_mm_xor_si128(a, k), _mm_xor_si128(b, k)); }
-static inline q_t fsm_bytes(uint32_t m) {   /* byte i = 0xFF where bit 15 - i of m is set */
+static inline Q_ABI q_t fsm_bytes(uint32_t m) {   /* byte i = 0xFF where bit 15 - i of m is set */
     q_t r;
     for (int k = 0; k < 4; k++) { uint32_t n = (m >> (12 - 4 * k)) & 15;
         r.w[k] = (n & 8 ? 0xFF000000u : 0) | (n & 4 ? 0xFF0000u : 0) | (n & 2 ? 0xFF00u : 0) | (n & 1 ? 0xFFu : 0); }
@@ -226,9 +233,9 @@ static void wrch(spu_t *s, uint32_t ch, uint32_t v) {
 #include <tmmintrin.h>
 /* q_t words are host-endian numbers holding big-endian bytes: SPU byte i sits at host byte i ^ 3.
  * Byte permutations go through a "big-endian byte vector" (byte i at position i) and pshufb. */
-static inline __attribute__((always_inline)) __m128i q_be(q_t q) { return _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)q.w), _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)); }
-static inline __attribute__((always_inline)) q_t be_q(__m128i v) { q_t q; _mm_storeu_si128((__m128i *)q.w, _mm_shuffle_epi8(v, _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12))); return q; }
-static inline __attribute__((always_inline)) q_t shufb(q_t a, q_t b, q_t c) {
+static inline __attribute__((always_inline)) Q_ABI __m128i q_be(q_t q) { return _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)q.w), _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)); }
+static inline __attribute__((always_inline)) Q_ABI q_t be_q(__m128i v) { q_t q; _mm_storeu_si128((__m128i *)q.w, _mm_shuffle_epi8(v, _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12))); return q; }
+static inline __attribute__((always_inline)) Q_ABI q_t shufb(q_t a, q_t b, q_t c) {
     __m128i A = q_be(a), B = q_be(b), C = q_be(c);
     __m128i sel = _mm_and_si128(C, _mm_set1_epi8(0x1F)), b4 = _mm_set1_epi8(0x10), hi = _mm_set1_epi8((char)0x80);
     __m128i fromB = _mm_cmpeq_epi8(_mm_and_si128(sel, b4), b4);                       /* index 16..31 */
@@ -241,16 +248,16 @@ static inline __attribute__((always_inline)) q_t shufb(q_t a, q_t b, q_t c) {
     __m128i k = _mm_or_si128(_mm_andnot_si128(mE0, mC0), _mm_and_si128(mE0, hi));       /* 10: 00, 110: FF, 111: 80 */
     return be_q(_mm_or_si128(_mm_andnot_si128(m80, r), k));
 }
-static inline q_t qperm_bytes(q_t a, __m128i idx) { return be_q(_mm_shuffle_epi8(q_be(a), idx)); }   /* idx bit 7 = zero */
-static inline q_t qshl_bytes(q_t a, int n) {
+static inline Q_ABI q_t qperm_bytes(q_t a, __m128i idx) { return be_q(_mm_shuffle_epi8(q_be(a), idx)); }   /* idx bit 7 = zero */
+static inline Q_ABI q_t qshl_bytes(q_t a, int n) {
     __m128i i = _mm_add_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm_set1_epi8((char)(n > 16 ? 16 : n)));
     return qperm_bytes(a, _mm_or_si128(i, _mm_cmpgt_epi8(i, _mm_set1_epi8(15))));
 }
-static inline q_t qshr_bytes(q_t a, int n) {
+static inline Q_ABI q_t qshr_bytes(q_t a, int n) {
     __m128i i = _mm_sub_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm_set1_epi8((char)(n > 16 ? 16 : n)));
     return qperm_bytes(a, _mm_or_si128(i, _mm_cmplt_epi8(i, _mm_setzero_si128())));
 }
-static inline q_t qrot_bytes(q_t a, int n) {
+static inline Q_ABI q_t qrot_bytes(q_t a, int n) {
     __m128i i = _mm_and_si128(_mm_add_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm_set1_epi8((char)(n & 15))), _mm_set1_epi8(15));
     return qperm_bytes(a, i);
 }
@@ -286,7 +293,7 @@ static q_t qrot_bits(q_t a, int n) {
     for (int i = 0; i < 4; i++) r.w[i] = a.w[i] << n | a.w[(i + 1) & 3] >> (32 - n);
     return r;
 }
-static inline q_t gen_ctl(uint32_t t, int size) {   /* cbd/chd/cwd/cdd: insertion control for an element at byte t */
+static inline Q_ABI q_t gen_ctl(uint32_t t, int size) {   /* cbd/chd/cwd/cdd: insertion control for an element at byte t */
     q_t r = {{0x10111213u, 0x14151617u, 0x18191A1Bu, 0x1C1D1E1Fu}};
     if (size == 1) { int sh = 24 - 8 * (int)(t & 3); r.w[(t >> 2) & 3] = (r.w[(t >> 2) & 3] & ~(0xFFu << sh)) | 0x03u << sh; }
     else if (size == 2) { int sh = (t & 2) ? 0 : 16; r.w[(t >> 2) & 3] = (r.w[(t >> 2) & 3] & ~(0xFFFFu << sh)) | 0x0203u << sh; }

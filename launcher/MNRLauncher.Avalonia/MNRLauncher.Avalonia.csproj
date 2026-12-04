@@ -1,0 +1,50 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The launcher for Windows and Linux (Avalonia, Fluent theme). Replaces launcher/MNRLauncher (WPF) once it reaches
+       parity; see launcher/PORTING_LAUNCHER.md. Builds MNRLauncher(.exe), like the WPF launcher, so the updater and
+       publish_release.py keep their file names.
+       Publish: dotnet publish -c Release -r win-x64|linux-x64 -p:Edition=Public -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MNRLauncher</AssemblyName>
+    <RootNamespace>MNRLauncher</RootNamespace>
+    <ApplicationIcon>..\MNRLauncher\app.ico</ApplicationIcon>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Edition)' == 'Public'">
+    <DefineConstants>$(DefineConstants);PUBLIC_EDITION</DefineConstants>
+    <IntermediateOutputPath>obj\Public\$(Configuration)\</IntermediateOutputPath>
+    <OutputPath>bin\Public\$(Configuration)\</OutputPath>
+  </PropertyGroup>
+
+  <!-- single self-contained file per platform, as the WPF launcher is published (Avalonia's native Skia/HarfBuzz
+       libraries are unpacked from it on first start) -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' != ''">
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- the WPF launcher's icon and the game's fonts, shared (not copied) until the WPF project goes -->
+    <AvaloniaResource Include="..\MNRLauncher\app.ico" Link="Assets\app.ico" />
+    <AvaloniaResource Include="..\MNRLauncher\Fonts\ModNationTitle.ttf" Link="Assets\Fonts\ModNationTitle.ttf" />
+    <AvaloniaResource Include="..\MNRLauncher\Fonts\ModNationBody.ttf" Link="Assets\Fonts\ModNationBody.ttf" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.6" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MNRLauncher.Core\MNRLauncher.Core.csproj" />
+  </ItemGroup>
+
+</Project>

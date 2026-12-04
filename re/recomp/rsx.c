@@ -8,12 +8,12 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <windows.h>
+#include "plat.h"
 #include "runtime.h"
 #include "host.h"
 #include "rsx.h"
 #include "rsx_shader.h"
-#include "rsx_d3d.h"
+#include "rsx_gpu.h"
 #include "spu.h"
 /* a debug switch read once (getenv is far too slow for per-draw checks) */
 #define ENVFLAG(name) ({ static int v_ = -1; if (v_ < 0) v_ = getenv(name) != NULL; v_; })
@@ -48,44 +48,44 @@ static const char *prim_name(unsigned p) {
 static void frame_log(uint32_t buffer) {
     if (log_on < 0) { const char *e = getenv("MNR_RSX_LOG"); log_on = e && *e == '1'; }
     if (!log_on) return;
-    static LARGE_INTEGER last; LARGE_INTEGER now, f; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
-    if (rsx_flips % 60 != 1 && !(last.QuadPart && now.QuadPart - last.QuadPart > 5 * f.QuadPart)) return;   /* every 60 frames, or 5 s when slow */
+    static int64_t last; int64_t now = plat_ticks(), f = plat_ticks_freq();
+    if (rsx_flips % 60 != 1 && !(last && now - last > 5 * f)) return;   /* every 60 frames, or 5 s when slow */
     long frames = rsx_flips - (long)fs.last_log_flip; fs.last_log_flip = (uint32_t)rsx_flips;
-    double dt = last.QuadPart ? (double)(now.QuadPart - last.QuadPart) / f.QuadPart : 0;
+    double dt = last ? (double)(now - last) / f : 0;
     if (dt > 0) printf("[rsx] %.2f fps over the last %ld frames, %.0f%% of the time in draws, %llu writebacks (%llu kpx)\n", frames / dt, frames, 100 * rsx_draw_seconds / dt,
-                       (unsigned long long)rsx_d3d_wb_count, (unsigned long long)rsx_d3d_wb_pixels / 1000);
-    rsx_d3d_wb_count = rsx_d3d_wb_pixels = 0;
+                       (unsigned long long)rsx_gpu_wb_count, (unsigned long long)rsx_gpu_wb_pixels / 1000);
+    rsx_gpu_wb_count = rsx_gpu_wb_pixels = 0;
     {
       static const char *why[10] = {"other", "unprotect", "lazy fault", "re-created", "evicted", "frame sync", "range flush", "as texture", "as vertices", "screenshot"};
-      { if (rsx_d3d_wb_why[6]) printf("[rsx]   last range flush: surface 0x%08x %ux%u fmt %u (from %u)\n", rsx_d3d_last_flush[0], rsx_d3d_last_flush[1], rsx_d3d_last_flush[2], rsx_d3d_last_flush[3], rsx_d3d_last_flush[4]); }
-      if (rsx_d3d_wb_s > 0) { printf("[rsx]   writebacks took %.2f s:", rsx_d3d_wb_s);
-          for (int k = 0; k < 10; k++) if (rsx_d3d_wb_why[k]) printf(" %s %llu (%llu kpx)", why[k], (unsigned long long)rsx_d3d_wb_why[k], (unsigned long long)rsx_d3d_wb_why_px[k] / 1000);
+      { if (rsx_gpu_wb_why[6]) printf("[rsx]   last range flush: surface 0x%08x %ux%u fmt %u (from %u)\n", rsx_gpu_last_flush[0], rsx_gpu_last_flush[1], rsx_gpu_last_flush[2], rsx_gpu_last_flush[3], rsx_gpu_last_flush[4]); }
+      if (rsx_gpu_wb_s > 0) { printf("[rsx]   writebacks took %.2f s:", rsx_gpu_wb_s);
+          for (int k = 0; k < 10; k++) if (rsx_gpu_wb_why[k]) printf(" %s %llu (%llu kpx)", why[k], (unsigned long long)rsx_gpu_wb_why[k], (unsigned long long)rsx_gpu_wb_why_px[k] / 1000);
           printf("\n"); }
-      memset(rsx_d3d_wb_why, 0, sizeof rsx_d3d_wb_why); memset(rsx_d3d_wb_why_px, 0, sizeof rsx_d3d_wb_why_px); rsx_d3d_wb_s = 0; }
+      memset(rsx_gpu_wb_why, 0, sizeof rsx_gpu_wb_why); memset(rsx_gpu_wb_why_px, 0, sizeof rsx_gpu_wb_why_px); rsx_gpu_wb_s = 0; }
     {
-      printf("[rsx]   surface loads: %llu new, %llu CPU-modified, %llu copy targets (%llu kpx)\n", (unsigned long long)rsx_d3d_ld_count[0],
-             (unsigned long long)rsx_d3d_ld_count[1], (unsigned long long)rsx_d3d_ld_count[2], (unsigned long long)rsx_d3d_ld_pixels / 1000);
-      memset(rsx_d3d_ld_count, 0, sizeof rsx_d3d_ld_count); rsx_d3d_ld_pixels = 0; }
+      printf("[rsx]   surface loads: %llu new, %llu CPU-modified, %llu copy targets (%llu kpx)\n", (unsigned long long)rsx_gpu_ld_count[0],
+             (unsigned long long)rsx_gpu_ld_count[1], (unsigned long long)rsx_gpu_ld_count[2], (unsigned long long)rsx_gpu_ld_pixels / 1000);
+      memset(rsx_gpu_ld_count, 0, sizeof rsx_gpu_ld_count); rsx_gpu_ld_pixels = 0; }
     {
-      if (rsx_d3d_gpu_frames) printf("[rsx]   GPU: %.1f ms per frame (flip to flip, %ld frames measured)\n", rsx_d3d_gpu_ms / rsx_d3d_gpu_frames, rsx_d3d_gpu_frames);
-      rsx_d3d_gpu_ms = 0; rsx_d3d_gpu_frames = 0; }
+      if (rsx_gpu_gpu_frames) printf("[rsx]   GPU: %.1f ms per frame (flip to flip, %ld frames measured)\n", rsx_gpu_gpu_ms / rsx_gpu_gpu_frames, rsx_gpu_gpu_frames);
+      rsx_gpu_gpu_ms = 0; rsx_gpu_gpu_frames = 0; }
     {
       printf("[rsx]   page tracking: %ld direct range checks (%.2f s), frame scans %.2f s\n", rsx_rg_now_calls, rsx_rg_now_s, rsx_ww_scan_s);
       {
-        for (int i = 0; i < 16 && rsx_rg_callers[i]; i++) if (rsx_rg_caller_n[i] > 100) printf("[rsx]     from 0x%llx: %ld\n", (unsigned long long)((char *)rsx_rg_callers[i] - (char *)GetModuleHandleA(NULL)) + 0x140000000ull, rsx_rg_caller_n[i]);
+        for (int i = 0; i < 16 && rsx_rg_callers[i]; i++) if (rsx_rg_caller_n[i] > 100) printf("[rsx]     from 0x%llx: %ld\n", (unsigned long long)plat_pc_to_exe_addr(rsx_rg_callers[i]), rsx_rg_caller_n[i]);
         memset(rsx_rg_caller_n, 0, sizeof rsx_rg_caller_n); }
       rsx_rg_now_calls = 0; rsx_rg_now_s = 0; rsx_ww_scan_s = 0; }
     {
-      if (rsx_d3d_skip_vs || rsx_d3d_skip_ps) printf("[rsx]   d3d: skipped draws: %ld (vertex program), %ld (fragment program)\n", rsx_d3d_skip_vs, rsx_d3d_skip_ps);
-      rsx_d3d_skip_vs = rsx_d3d_skip_ps = 0;
-      if (rsx_d3d_compiles || rsx_d3d_uploads)
-          printf("[rsx]   d3d: %ld shader compiles (%.1f s), %ld texture uploads (%.1f s)\n", rsx_d3d_compiles, rsx_d3d_compile_s, rsx_d3d_uploads, rsx_d3d_upload_s);
-      rsx_d3d_compiles = rsx_d3d_uploads = 0; rsx_d3d_compile_s = rsx_d3d_upload_s = 0; }
+      if (rsx_gpu_skip_vs || rsx_gpu_skip_ps) printf("[rsx]   gpu: skipped draws: %ld (vertex program), %ld (fragment program)\n", rsx_gpu_skip_vs, rsx_gpu_skip_ps);
+      rsx_gpu_skip_vs = rsx_gpu_skip_ps = 0;
+      if (rsx_gpu_compiles || rsx_gpu_uploads)
+          printf("[rsx]   gpu: %ld shader compiles (%.1f s), %ld texture uploads (%.1f s)\n", rsx_gpu_compiles, rsx_gpu_compile_s, rsx_gpu_uploads, rsx_gpu_upload_s);
+      rsx_gpu_compiles = rsx_gpu_uploads = 0; rsx_gpu_compile_s = rsx_gpu_upload_s = 0; }
     {
         for (int sc = 1; sc < 8; sc++) for (int m = 0; m < 0x800; m++)
             if (rsx_sc_hist[sc][m]) { printf("[rsx]   subchannel %d method 0x%04x x%u (last arg 0x%08x)\n", sc, m * 4, rsx_sc_hist[sc][m], reg[sc][m]); rsx_sc_hist[sc][m] = 0; }
     }
-    { if (rsx_d3d_vbytes) printf("[rsx]   vertex data: %.1f MB staged, %.1f MB of it in spans of 16 KB+\n", rsx_d3d_vbytes / 1048576.0, rsx_d3d_vbig / 1048576.0); rsx_d3d_vbytes = rsx_d3d_vbig = 0; }
+    { if (rsx_gpu_vbytes) printf("[rsx]   vertex data: %.1f MB staged, %.1f MB of it in spans of 16 KB+\n", rsx_gpu_vbytes / 1048576.0, rsx_gpu_vbig / 1048576.0); rsx_gpu_vbytes = rsx_gpu_vbig = 0; }
     {
       if (spu_steps) printf("[rsx]   spu: %.0f%% of the time, %.1fM instructions\n", 100 * spu_seconds / dt, spu_steps / 1e6);
       spu_seconds = 0; spu_steps = 0; }
@@ -137,8 +137,8 @@ static void nv3089_blit(void) {
     {   static int tl = -1; static int n; if (tl < 0) tl = getenv("MNR_THUMB_LOG") != NULL;   /* debug: blits into GPU memory */
         if (tl && dst >= 0xC0000000u && n++ < 3000) printf("[thumb] blit 0x%08x %ux%u fmt %u -> 0x%08x pitch %u fmt %u %dx%d flip %ld\n", src, sw, sh, sfmt, dst, dpitch, dfmt, ow, oh, rsx_flips); }
     fs.blits++;
-    if (rsx_use_d3d == 1 && rsx_d3d_blit(src, spitch, sfmt, sw, sh, u0, v0, dsdx, dtdy, dst, dpitch, dfmt, ox, oy, ow, oh, cx, cy, cw, chh, interp)) return;
-    if (rsx_use_d3d == 1) { rsx_d3d_flush_from = 3; rsx_d3d_flush_range(src, spitch * sh); rsx_d3d_flush_from = 0; }
+    if (rsx_use_gpu == 1 && rsx_gpu_blit(src, spitch, sfmt, sw, sh, u0, v0, dsdx, dtdy, dst, dpitch, dfmt, ox, oy, ow, oh, cx, cy, cw, chh, interp)) return;
+    if (rsx_use_gpu == 1) { rsx_gpu_flush_from = 3; rsx_gpu_flush_range(src, spitch * sh); rsx_gpu_flush_from = 0; }
     int s32 = sfmt != 7, d32 = dfmt != 4;
     for (int y = oy; y < oy + oh; y++) {
         if (y < cy || y >= cy + chh) continue;
@@ -162,7 +162,7 @@ static void nv3089_blit(void) {
             else st_u16(dst + (uint32_t)y * dpitch + (uint32_t)x * 2, ((uint32_t)acc[1] >> 3) << 11 | ((uint32_t)acc[2] >> 2) << 5 | ((uint32_t)acc[3] >> 3));
         }
     }
-    if (rsx_use_d3d == 1) rsx_d3d_reload_range(dst, dpitch * (uint32_t)(oy + oh));
+    if (rsx_use_gpu == 1) rsx_gpu_reload_range(dst, dpitch * (uint32_t)(oy + oh));
 }
 
 static void nv0039_copy(int sc) {
@@ -178,10 +178,10 @@ static void nv0039_copy(int sc) {
         if (on && n++ < 40) printf("[copy] 0x%08x -> 0x%08x %u x %u lines (pitch %d -> %d)\n", in, out, len, lines, pin, pout); }
     /* a GPU surface over the destination must not later write its stale contents over the copy:
      * bring its memory up to date first (for partial copies), then reload it from the result */
-    if (rsx_use_d3d == 1) { rsx_d3d_flush_from = 1; rsx_d3d_flush_range(in, (uint32_t)(pin < 0 ? -pin : pin) * lines + len); rsx_d3d_flush_from = 2; rsx_d3d_flush_range(out, out_bytes); rsx_d3d_flush_from = 0; }
+    if (rsx_use_gpu == 1) { rsx_gpu_flush_from = 1; rsx_gpu_flush_range(in, (uint32_t)(pin < 0 ? -pin : pin) * lines + len); rsx_gpu_flush_from = 2; rsx_gpu_flush_range(out, out_bytes); rsx_gpu_flush_from = 0; }
     for (uint32_t y = 0; y < lines; y++)
         memmove(gp(out + (uint32_t)(pout * (int32_t)y)), gp(in + (uint32_t)(pin * (int32_t)y)), len);
-    if (rsx_use_d3d == 1) rsx_d3d_reload_range(out, out_bytes);
+    if (rsx_use_gpu == 1) rsx_gpu_reload_range(out, out_bytes);
     fs.blits++;
 }
 
@@ -287,16 +287,16 @@ __attribute__((noinline)) static void method_debug(unsigned sc, uint32_t m, uint
             else if (sc == 6 && m == 0x40C) blits++;
             else if (sc != 0 && sc != 3 && sc != 6 && m == 0x328) copies++;
             if (!(++n & 1023)) {
-                ULONGLONG t = GetTickCount64();
+                uint64_t t = plat_tick_ms64();
                 if (!t0) t0 = t;
                 else if (t - t0 >= 5000) {
                     static long up0; static double ups0, wbs0; static uint64_t wb0, why0[10];
                     printf("[rsxtick] %.1f s: %llu methods, %llu draws, %llu blits, %llu copies | %ld uploads (%.2f s) | %llu writebacks (%.2f s) by cause:",
-                           (t - t0) / 1000.0, methods, draws, blits, copies, rsx_d3d_uploads - up0, rsx_d3d_upload_s - ups0,
-                           (unsigned long long)(rsx_d3d_wb_count - wb0), rsx_d3d_wb_s - wbs0);
-                    for (int k = 0; k < 10; k++) { if (rsx_d3d_wb_why[k] != why0[k]) printf(" %d:%llu", k, (unsigned long long)(rsx_d3d_wb_why[k] - why0[k])); why0[k] = rsx_d3d_wb_why[k]; }
+                           (t - t0) / 1000.0, methods, draws, blits, copies, rsx_gpu_uploads - up0, rsx_gpu_upload_s - ups0,
+                           (unsigned long long)(rsx_gpu_wb_count - wb0), rsx_gpu_wb_s - wbs0);
+                    for (int k = 0; k < 10; k++) { if (rsx_gpu_wb_why[k] != why0[k]) printf(" %d:%llu", k, (unsigned long long)(rsx_gpu_wb_why[k] - why0[k])); why0[k] = rsx_gpu_wb_why[k]; }
                     printf(" | flips %ld\n", rsx_flips);
-                    methods = draws = blits = copies = 0; t0 = t; up0 = rsx_d3d_uploads; ups0 = rsx_d3d_upload_s; wb0 = rsx_d3d_wb_count; wbs0 = rsx_d3d_wb_s;
+                    methods = draws = blits = copies = 0; t0 = t; up0 = rsx_gpu_uploads; ups0 = rsx_gpu_upload_s; wb0 = rsx_gpu_wb_count; wbs0 = rsx_gpu_wb_s;
                 }
             }
         }
@@ -307,15 +307,16 @@ __attribute__((noinline)) static void method_report(uint32_t arg) {   /* GET_REP
                       * them for occlusion culling, and 0 hid every tested object. Other types (ZCULL statistics) report 0. */
         uint32_t a = RSX_LOCAL_BASE + 0x0FE00000u + (arg & 0xFFFFFF), type = arg >> 24;   /* the report area (GCM_REPORTS in host.c), outside the game's 249 MB */
         { static int n; if (ENVFLAG("MNR_RSX_REPORTLOG") && n < 40) { n++; printf("[rsx] GET_REPORT type %u offset 0x%x (flip %ld)\n", type, arg & 0xFFFFFF, rsx_flips); } }
-        LARGE_INTEGER t, f; QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
-        uint64_t ns = (uint64_t)((double)t.QuadPart * 1e9 / (double)f.QuadPart);
+        int64_t t = plat_ticks(), f = plat_ticks_freq();
+        uint64_t ns = (uint64_t)((double)t * 1e9 / (double)f);
         st_u32(a, (uint32_t)(ns >> 32)); st_u32(a + 4, (uint32_t)ns);
         { static int fixed = -1; if (fixed < 0) fixed = getenv("MNR_D3D_ZPASS_FIXED") != NULL;
-          uint32_t v = type == 1 ? (rsx_use_d3d == 1 && !fixed ? rsx_d3d_zpass_read_at(a + 8) : 0x10000u) : 0;
+          uint32_t v = type == 1 ? (rsx_use_gpu == 1 && !fixed ? rsx_gpu_zpass_read_at(a + 8) : 0x10000u) : 0;
           st_u32(a + 8, v);
           { static long from = -2; if (from == -2) { const char *e = getenv("MNR_RSX_REPORTVAL"); from = e ? atol(e) : -1; }
             if (from >= 0 && rsx_flips >= from) {
-              printf("[report] flip %ld offset 0x%x value %u (enables %ld clears %ld counted draws %ld)\n", rsx_flips, arg & 0xFFFFFF, v, rsx_d3d_zq_enables, rsx_d3d_zq_clears, rsx_d3d_zq_draws); } } }
+              printf("[report] flip %ld offset 0x%x value %u (enables %ld clears %ld counted draws %ld)\n", rsx_flips, arg & 0xFFFFFF, v, rsx_gpu_zq_enables, rsx_gpu_zq_clears, rsx_gpu_zq_draws);
+            } } }
         st_u32(a + 12, 0);
 }
 __attribute__((noinline)) static void method_subchannel(unsigned sc, uint32_t m, uint32_t arg) {
@@ -355,8 +356,8 @@ void rsx_method(unsigned sc, uint32_t m, uint32_t arg) {
         fs.inline_draws++;
         break;
     case 0x1D94: fs.clears++; rsx_clear(arg); break;    /* CLEAR_SURFACE */
-    case 0x1D84: if (rsx_use_d3d == 1) rsx_d3d_zpass_enable(arg & 1); break;   /* SET_ZPASS_PIXEL_COUNT_ENABLE */
-    case 0x17C8: if (rsx_use_d3d == 1 && arg == 1) rsx_d3d_zpass_clear(); break;   /* CLEAR_REPORT_VALUE (1: ZPASS) */
+    case 0x1D84: if (rsx_use_gpu == 1) rsx_gpu_zpass_enable(arg & 1); break;   /* SET_ZPASS_PIXEL_COUNT_ENABLE */
+    case 0x17C8: if (rsx_use_gpu == 1 && arg == 1) rsx_gpu_zpass_clear(); break;   /* CLEAR_REPORT_VALUE (1: ZPASS) */
     case 0x1800: method_report(arg); break;   /* GET_REPORT */
     case 0x08E4:                        /* SHADER_PROGRAM: fragment program offset | location */
         if (arg != fs.last_fp) { fs.fp_changes++; fs.last_fp = arg; }
@@ -365,7 +366,7 @@ void rsx_method(unsigned sc, uint32_t m, uint32_t arg) {
     case 0x1EFC: vpc_load = arg; vpc_word = 0; break;  /* TRANSFORM_CONSTANT_LOAD */
     case 0xFEAC: break;                                /* GCM flip (handled by rsx_flip) */
     case 0x006C: case 0x1D70: case 0x1D74: case 0x0050:   /* semaphore releases and SET_REFERENCE: the CPU may look at results now */
-        if (rsx_use_d3d == 1) rsx_d3d_sync();
+        if (rsx_use_gpu == 1) rsx_gpu_sync();
         break;
     default:
         if (m >= 0x0B80 && m < 0x0C00) {               /* TRANSFORM_PROGRAM[32]: streamed words */
@@ -391,32 +392,32 @@ long rsx_heavy_flip;
  * than a period, waiting for the next grid line only added up to 16.7 ms to every slow frame. */
 static void wait_vblank(void) {
     static int off = -1;
-    static LARGE_INTEGER freq, next;
-    if (off < 0) { const char *e = getenv("MNR_NO_VSYNC"); off = e && *e == '1'; QueryPerformanceFrequency(&freq);
+    static int64_t freq, next;
+    if (off < 0) { const char *e = getenv("MNR_NO_VSYNC"); off = e && *e == '1'; freq = plat_ticks_freq();
                    /* with the game's vblank handler running, its semaphore paces the flips (flip mode 2 = immediate):
                     * an extra cap here only delays each flip past the next 30 Hz slot */
                    if (getenv("MNR_VBLANK_HANDLER") && !getenv("MNR_FPS_CAP")) off = 1; }
     if (off) return;
-    LARGE_INTEGER now; QueryPerformanceCounter(&now);
+    int64_t now = plat_ticks();
     /* the console shows a new frame at most every second vblank for this game (30 fps); MNR_FPS_CAP=<fps> */
-    static LONGLONG cap = -1; if (cap < 0) { const char *e = getenv("MNR_FPS_CAP"); cap = e && atoi(e) > 0 ? atoi(e) : 60; }
+    static int64_t cap = -1; if (cap < 0) { const char *e = getenv("MNR_FPS_CAP"); cap = e && atoi(e) > 0 ? atoi(e) : 60; }
     /* everything flips at most at 30 Hz like the console (loading screens included), except Bink movies: our
      * player needs more presents per movie frame than the console's SPU decoder (see host.c, label wait) */
-    int movie = fs_movies_open > 0 && now.QuadPart - fs_movie_read_qpc < 2 * freq.QuadPart;
-    LONGLONG period = freq.QuadPart / (getenv("MNR_FPS_CAP") || movie ? cap : 30);
+    int movie = fs_movies_open > 0 && now - fs_movie_read_qpc < 2 * freq;
+    int64_t period = freq / (getenv("MNR_FPS_CAP") || movie ? cap : 30);
     /* in gameplay the game's own frame lock (host.c, the label 68 tick on the same grid) already held this frame back:
      * waiting again here on a second clock pushed frames that made the first deadline past the next one */
-    { if (gcm_frame_ticked && !movie) { gcm_frame_ticked = 0; next.QuadPart = now.QuadPart + period; return; } }
-    if (!next.QuadPart || now.QuadPart >= next.QuadPart) { next.QuadPart = now.QuadPart + period; return; }   /* slow frame: flip now */
+    { if (gcm_frame_ticked && !movie) { gcm_frame_ticked = 0; next = now + period; return; } }
+    if (!next || now >= next) { next = now + period; return; }   /* slow frame: flip now */
     for (;;) {
-        QueryPerformanceCounter(&now);
-        LONGLONG left = next.QuadPart - now.QuadPart;
+        now = plat_ticks();
+        int64_t left = next - now;
         if (left <= 0) break;
-        DWORD ms = (DWORD)(left * 1000 / freq.QuadPart);
-        { if (rsx_lazy_req) rsx_d3d_lazy_service(); }
-        if (ms > 1) Sleep(1); else SwitchToThread();   /* (1 ms steps: lazy write-back requests are served while waiting) */
+        uint32_t ms = (uint32_t)(left * 1000 / freq);
+        { if (rsx_gpu_lazy_req) rsx_gpu_lazy_service(); }
+        if (ms > 1) plat_sleep_ms(1); else plat_yield();   /* (1 ms steps: lazy write-back requests are served while waiting) */
     }
-    next.QuadPart += period;
+    next += period;
 }
 
 /* MNR_CAMLOG=1 (debug): per flip, the largest translation magnitude of a perspective transform (c267 of
@@ -455,8 +456,8 @@ static void cam_log(void) {
     vpc_dump(); cam_find();
     static int on = -1; if (on < 0) { const char *e = getenv("MNR_CAMLOG"); on = e && *e == '1'; }
     if (on) {
-        static LARGE_INTEGER last; LARGE_INTEGER now, f; QueryPerformanceCounter(&now); QueryPerformanceFrequency(&f);
-        double ms = last.QuadPart ? (double)(now.QuadPart - last.QuadPart) * 1000.0 / f.QuadPart : 0; last = now;
+        static int64_t last; int64_t now = plat_ticks(), f = plat_ticks_freq();
+        double ms = last ? (double)(now - last) * 1000.0 / f : 0; last = now;
         if (rsx_flips > 2700) { float e[3]; memcpy(e, cam_eye, 12); printf("[eye] flip %ld %g %g %g\n", rsx_flips, e[0], e[1], e[2]); }
         if (rsx_flips > 2700) printf("[cam] flip %ld %.0f ms max %g (%d of %d perspective draws far)\n", rsx_flips, ms, cam_max, cam_big, cam_n);
         if (cam_big) {
@@ -470,12 +471,12 @@ static void cam_log(void) {
 void rsx_flip(uint32_t buffer) {
     cam_log();
     rsx_cp_state = "flip: waiting for vblank";
-    { static int ms = -1; if (ms < 0) { const char *e = getenv("MNR_RSX_FLIP_SLEEP"); ms = e ? atoi(e) : 0; } if (ms) Sleep(ms); }   /* debug: a slower GPU */
+    { static int ms = -1; if (ms < 0) { const char *e = getenv("MNR_RSX_FLIP_SLEEP"); ms = e ? atoi(e) : 0; } if (ms) plat_sleep_ms((uint32_t)ms); }   /* debug: a slower GPU */
     wait_vblank();
     rsx_cp_state = "flip: present";
     if (dump_heavy_at < 0) { const char *e = getenv("MNR_RSX_DUMP_HEAVY"); dump_heavy_at = e ? 0 : -2; }
     if (dump_heavy_at == 0 && fs.draws >= 4500) { dump_heavy_at = rsx_flips + atol(getenv("MNR_RSX_DUMP_HEAVY")); printf("[rsx] heavy frame at flip %ld: dumping flip %ld\n", rsx_flips, dump_heavy_at); }
-    InterlockedIncrement(&rsx_flips);
+    PLAT_ATOMIC_INC(&rsx_flips);
     { rsx_ww_kick(rsx_flips); }   /* this frame's write-watch scan, on its own thread */
     { gcm_flip_presented(); }   /* the game's flip handler runs on its own thread */
     if (rsx_heavy_started < 0) { const char *e = getenv("MNR_RSX_DRAW_HEAVY"); rsx_heavy_started = e ? 0 : 1; }

@@ -1,0 +1,33 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="MNRLauncher.MainWindow"
+        Title="ModNation Racers Launcher" Width="1100" Height="720" MinWidth="900" MinHeight="580"
+        WindowStartupLocation="CenterScreen" Icon="avares://MNRLauncher/Assets/app.ico"
+        Background="{DynamicResource Bg}" Foreground="{DynamicResource Text}">
+    <!-- The WPF MainWindow's layout: sidebar (220 px) with the navigation, the page on the right. The system's own
+         title bar on both OSes (the WPF launcher drew its own with WPF UI's TitleBar). How pages plug in: see the
+         comment at the top of MainWindow.axaml.cs. -->
+    <Grid ColumnDefinitions="220,*">
+        <Border Background="{DynamicResource Panel}">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Top" Margin="22,8,22,18">
+                    <TextBlock Text="ModNation" FontFamily="{DynamicResource TitleFont}" FontSize="30" Foreground="{DynamicResource Accent}"/>
+                    <TextBlock Text="RACERS · PC" FontFamily="{DynamicResource BodyFont}" FontSize="15" Foreground="{DynamicResource SubText}"/>
+                </StackPanel>
+                <TextBlock x:Name="Version" DockPanel.Dock="Bottom" Margin="22,4,22,14" Classes="sub"/>
+                <RadioButton x:Name="NavUpdate" DockPanel.Dock="Bottom" Theme="{StaticResource NavButton}" Classes="nav" Content="Updates" Tag="{StaticResource Icon.Download}" GroupName="nav"/>
+                <RadioButton x:Name="NavSetup" DockPanel.Dock="Bottom" Theme="{StaticResource NavButton}" Classes="nav" Content="Setup" Tag="{StaticResource Icon.Wrench}" GroupName="nav" IsVisible="False"/>
+                <Button x:Name="UpdateNotice" DockPanel.Dock="Bottom" Classes="primary" Margin="16,0,16,8" IsVisible="False"
+                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Click="UpdateNotice_Click"/>
+                <StackPanel>
+                    <RadioButton x:Name="NavPlay" Theme="{StaticResource NavButton}" Classes="nav" Content="Play" Tag="{StaticResource Icon.Play}" GroupName="nav"/>
+                    <RadioButton x:Name="NavCreations" Theme="{StaticResource NavButton}" Classes="nav" Content="Creations" Tag="{StaticResource Icon.Car}" GroupName="nav"/>
+                    <RadioButton x:Name="NavMods" Theme="{StaticResource NavButton}" Classes="nav" Content="Mods" Tag="{StaticResource Icon.PuzzlePiece}" GroupName="nav"/>
+                    <RadioButton x:Name="NavProfiles" Theme="{StaticResource NavButton}" Classes="nav" Content="Profiles" Tag="{StaticResource Icon.People}" GroupName="nav"/>
+                    <RadioButton x:Name="NavSettings" Theme="{StaticResource NavButton}" Classes="nav" Content="Settings" Tag="{StaticResource Icon.Settings}" GroupName="nav"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+        <ContentControl x:Name="Page" Grid.Column="1"/>
+    </Grid>
+</Window>

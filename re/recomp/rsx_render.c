@@ -8,17 +8,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
-#include <windows.h>
+#include "plat.h"
 #include "runtime.h"
 #include "host.h"
 #include "rsx.h"
 #include "rsx_shader.h"
-#include "rsx_d3d.h"
+#include "rsx_gpu.h"
 
 static int ww_nregions;                 /* the memory the per-frame scan covers (ww_scan_all_locked) */
 static uint32_t ww_regions[65][2];
 uint32_t rsx_fp_addr(void);
 void rsx_hlsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *fp, int nfp, uint32_t ctl, const uint8_t dims[16]);
+void rsx_glsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *fp, int nfp, uint32_t ctl, const uint8_t dims[16]);
 #define REG(m) rsx_reg(0, (m))
 
 typedef struct { float v[4]; } vec4;
@@ -231,7 +232,7 @@ static void tex_setup(int u, tex_t *t) {
     uint32_t filt = REG(base + 0x14);
     t->mag_linear = ((filt >> 24) & 7) == 2;
     t->min_linear = ((filt >> 16) & 0xFF) != 1;
-    t->cache = (t->addr && rsx_use_d3d != 1) ? tcache_get(t) : NULL;
+    t->cache = (t->addr && rsx_use_gpu != 1) ? tcache_get(t) : NULL;
 }
 
 static inline void unpack_565(uint16_t c, float *r, float *g, float *b) {
@@ -404,7 +405,7 @@ static uint32_t tex_bytes(const tex_t *t) {
     if (t->linear) return (t->pitch ? t->pitch : t->w * bpp) * t->h;
     return (1u << ilog2(t->w)) * (1u << ilog2(t->h)) * bpp;
 }
-/* per-page write generations: dirty pages reported by GetWriteWatch get a new generation number, so
+/* per-page write generations: dirty pages reported by the write watch get a new generation number, so
  * textures sharing a page each see the write */
 static uint32_t *page_gen;
 static uint32_t *block_gen;   /* newest generation per 64 pages (256 KB): big ranges are scanned by block */
@@ -412,26 +413,26 @@ static uint64_t gen_clock = 1;
 long rsx_rg_now_calls; double rsx_rg_now_s;   /* MNR_RSX_LOG: uncached range checks per frame and their time */
 static uint64_t range_gen_raw(uint32_t addr, uint32_t size);
 static uint64_t range_gen(uint32_t addr, uint32_t size) {
-    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks();
     uint64_t r = range_gen_raw(addr, size);
-    QueryPerformanceCounter(&t1); rsx_rg_now_calls++; rsx_rg_now_s += (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    int64_t t1 = plat_ticks(); rsx_rg_now_calls++; rsx_rg_now_s += (double)(t1 - t0) / f;
     return r;
 }
-static SRWLOCK ww_lock = SRWLOCK_INIT;   /* GetWriteWatch resets and page_gen updates: the RSX thread and the frame scanner */
+static plat_rwlock_t ww_lock = PLAT_RWLOCK_INIT;   /* write-watch resets and page_gen updates: the RSX thread and the frame scanner */
 static uint64_t range_gen_raw_locked(uint32_t addr, uint32_t size);
 static uint64_t range_gen_raw(uint32_t addr, uint32_t size) {
-    AcquireSRWLockExclusive(&ww_lock); uint64_t r = range_gen_raw_locked(addr, size); ReleaseSRWLockExclusive(&ww_lock); return r;
+    plat_rwlock_lock(&ww_lock); uint64_t r = range_gen_raw_locked(addr, size); plat_rwlock_unlock(&ww_lock); return r;
 }
 static uint64_t range_gen_raw_locked(uint32_t addr, uint32_t size) {
     if (!page_gen) page_gen = calloc(1u << 20, 4);
     if (!block_gen) block_gen = calloc(1u << 14, 4);
     uint32_t p0 = addr >> 12, p1 = (uint32_t)(((uint64_t)addr + size + 4095) >> 12);
     static void *hits[65536];
-    ULONG_PTR count = 65536; ULONG gran;
-    if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, gp(p0 << 12), (SIZE_T)(p1 - p0) << 12, hits, &count, &gran) != 0) return ++gen_clock;
+    size_t count = 65536;
+    if (!plat_ww_collect(gp(p0 << 12), (size_t)(p1 - p0) << 12, hits, &count)) return ++gen_clock;
     if (count) {
         uint32_t g = (uint32_t)++gen_clock;
-        for (ULONG_PTR i = 0; i < count; i++) { uint32_t pg = (uint32_t)(((uint8_t *)hits[i] - guest_mem) >> 12); page_gen[pg] = g; block_gen[pg >> 6] = g; }
+        for (size_t i = 0; i < count; i++) { uint32_t pg = (uint32_t)(((uint8_t *)hits[i] - guest_mem) >> 12); page_gen[pg] = g; block_gen[pg >> 6] = g; }
     }
     uint64_t m = 0;
     for (uint32_t pg = p0; pg < p1; pg++) if (page_gen[pg] > m) m = page_gen[pg];
@@ -950,12 +951,10 @@ static void raster_tri(const draw_ctx_t *D, const rv_t *a, const rv_t *b, const 
 /* ------------------------------------------------------------------ draw call */
 static uint32_t *elems; static uint32_t nelems, cap_elems;
 static unsigned cur_prim;
-#include "rsx_d3d.h"
-int rsx_use_d3d = -1;   /* MNR_RSX=d3d */
 static int nodraw = -1;
 static long draw_from = -1;
 static int skip_draw(void) {   /* MNR_RSX_NODRAW=1: never draw; MNR_RSX_DRAW_FROM=<flip>: start drawing at that flip */
-    if (rsx_use_d3d < 0) { const char *e = getenv("MNR_RSX"); rsx_use_d3d = !(e && !strcmp(e, "sw")); }   /* D3D11 unless MNR_RSX=sw */
+    rsx_gpu_select();   /* (rsx_use_gpu: the GPU backend unless MNR_RSX=sw) */
     if (nodraw < 0) {
         const char *e = getenv("MNR_RSX_NODRAW"); nodraw = e && *e == '1';
         e = getenv("MNR_RSX_DRAW_FROM"); draw_from = e ? atol(e) : 0;
@@ -988,12 +987,12 @@ static void tri_push(const rv_t *a, const rv_t *b, const rv_t *c) {
 /* worker pool: each worker rasterises every triangle of the draw inside its own 8-row bands */
 #define BAND 8
 static int nworkers;
-static HANDLE wk_go[32], wk_done[32];
+static plat_event_t *wk_go[32], *wk_done[32];
 static const draw_ctx_t *wk_draw;
-static DWORD WINAPI raster_worker(void *p) {
+static int raster_worker(void *p) {
     int id = (int)(intptr_t)p;
     for (;;) {
-        WaitForSingleObject(wk_go[id], INFINITE);
+        plat_event_wait(wk_go[id], PLAT_INFINITE);
         const draw_ctx_t *D = wk_draw;
         int y0 = D->om.clip_y0, y1 = D->om.clip_y1;
         for (int b = y0 / BAND + id; b * BAND < y1; b += nworkers) {
@@ -1006,19 +1005,18 @@ static DWORD WINAPI raster_worker(void *p) {
                 raster_tri(D, &t->v[0], &t->v[1], &t->v[2], ba, bb);
             }
         }
-        SetEvent(wk_done[id]);
+        plat_event_set(wk_done[id]);
     }
     return 0;
 }
 static void raster_all(const draw_ctx_t *D) {
     if (!ntris) return;
     if (!nworkers) {
-        SYSTEM_INFO si; GetSystemInfo(&si);
-        nworkers = (int)si.dwNumberOfProcessors - 2;
+        nworkers = plat_cpu_count() - 2;
         if (nworkers < 1) nworkers = 1; if (nworkers > 32) nworkers = 32;
         for (int i = 0; i < nworkers; i++) {
-            wk_go[i] = CreateEventA(NULL, FALSE, FALSE, NULL); wk_done[i] = CreateEventA(NULL, FALSE, FALSE, NULL);
-            CreateThread(NULL, 1 << 20, raster_worker, (void *)(intptr_t)i, 0, NULL);
+            wk_go[i] = plat_event_create(0, 0); wk_done[i] = plat_event_create(0, 0);
+            plat_thread_create(NULL, raster_worker, (void *)(intptr_t)i, 1 << 20, 0);
         }
     }
     /* small draws: do them here */
@@ -1031,8 +1029,8 @@ static void raster_all(const draw_ctx_t *D) {
         for (uint32_t i = 0; i < ntris; i++) raster_tri(D, &tris[i].v[0], &tris[i].v[1], &tris[i].v[2], D->om.clip_y0, D->om.clip_y1);
     } else {
         wk_draw = D;
-        for (int i = 0; i < nworkers; i++) SetEvent(wk_go[i]);
-        WaitForMultipleObjects((DWORD)nworkers, wk_done, TRUE, INFINITE);
+        for (int i = 0; i < nworkers; i++) plat_event_set(wk_go[i]);
+        for (int i = 0; i < nworkers; i++) plat_event_wait(wk_done[i], PLAT_INFINITE);
     }
     ntris = 0;
 }
@@ -1079,14 +1077,14 @@ static const vtx_t *shade_vertex(uint32_t idx) {
 double rsx_draw_seconds;
 static void draw_flush_inner(void);
 static void draw_flush(void) {
-    LARGE_INTEGER t0, t1, f; QueryPerformanceCounter(&t0);
+    int64_t t0 = plat_ticks();
     draw_flush_inner();
-    QueryPerformanceCounter(&t1); QueryPerformanceFrequency(&f);
-    rsx_draw_seconds += (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    int64_t t1 = plat_ticks(), f = plat_ticks_freq();
+    rsx_draw_seconds += (double)(t1 - t0) / f;
 }
 static void draw_flush_inner(void) {
     if (skip_draw() || nelems < 1) { nelems = 0; return; }
-    if (rsx_use_d3d == 1) { rsx_d3d_draw(cur_prim, elems, nelems); nelems = 0; return; }
+    if (rsx_use_gpu == 1) { rsx_gpu_draw(cur_prim, elems, nelems); nelems = 0; return; }
     if (nelems < 3) { nelems = 0; return; }
     if (!vcache) vcache = calloc(MAXV, sizeof *vcache);
     for (uint32_t i = 0; i < MAXV; i++) vcache[i].valid = 0;
@@ -1095,6 +1093,7 @@ static void draw_flush_inner(void) {
     for (int u = 0; u < 16; u++) tex_setup(u, &D->tex[u]);
     fp_prog_t *fp = fp_get(rsx_fp_addr());
     fp->ctl = REG(0x1D60);
+#ifdef _WIN32
     {   /* MNR_HLSL_TEST=1: translate and compile this draw's programs (rsx_hlsltest.c) */
         static int test = -1;
         if (test < 0) { const char *e = getenv("MNR_HLSL_TEST"); test = e && *e == '1'; }
@@ -1104,6 +1103,17 @@ static void draw_flush_inner(void) {
             rsx_hlsl_test((const uint32_t (*)[4])rsx_vp, REG(0x1EA0) & 511, fp->insn, fp->n, fp->ctl, dims);
         }
     }
+#else
+    {   /* MNR_GLSL_TEST=1: the same for the GLSL emitter (rsx_glsltest.c) */
+        static int test = -1;
+        if (test < 0) { const char *e = getenv("MNR_GLSL_TEST"); test = e && *e == '1'; }
+        if (test) {
+            uint8_t dims[16];
+            for (int u = 0; u < 16; u++) { uint32_t f = REG(0x1A04 + 0x20 * u); dims[u] = (f >> 2 & 1) ? 6 : (uint8_t)((f >> 4) & 15); }
+            rsx_glsl_test((const uint32_t (*)[4])rsx_vp, REG(0x1EA0) & 511, fp->insn, fp->n, fp->ctl, dims);
+        }
+    }
+#endif
     D->fp = fp;
     D->inputs = D->fp->inputs;
     ntris = 0;
@@ -1175,7 +1185,7 @@ void rsx_draw_index_array(uint32_t arg) {
 /* CLEAR_SURFACE: bits 0 Z, 1 stencil, 4..7 R G B A */
 void rsx_clear(uint32_t mask) {
     if (skip_draw()) return;
-    if (rsx_use_d3d == 1) { rsx_d3d_clear(mask); return; }
+    if (rsx_use_gpu == 1) { rsx_gpu_clear(mask); return; }
     om_t o; om_setup(&o);
     uint32_t ch = REG(0x0200), cv = REG(0x0204);
     int x0 = ch & 0xFFFF, x1 = x0 + (int)(ch >> 16), y0 = cv & 0xFFFF, y1 = y0 + (int)(cv >> 16);
@@ -1229,31 +1239,31 @@ uint32_t rsx_tex_total_bytes(int u);
 /* the D3D backend asks for the same ranges thousands of times per frame: answer from a cache that is
  * cleared at every flip (CPU writes within a frame are picked up at the next one) */
 static struct { uint32_t addr, size; uint64_t gen; long frame; } rg_cache[8192];
-/* Once per frame, one GetWriteWatch over all of guest memory updates every written page's generation;
+/* Once per frame, one write-watch collect over all of guest memory updates every written page's generation;
  * range queries in between only read page_gen (no syscall per range). */
 static long ww_scan_frame = -1;
 double rsx_ww_scan_s;
 static void ww_scan_all_locked(void);
-static void ww_scan_all(void) { AcquireSRWLockExclusive(&ww_lock); ww_scan_all_locked(); ReleaseSRWLockExclusive(&ww_lock); }
+static void ww_scan_all(void) { plat_rwlock_lock(&ww_lock); ww_scan_all_locked(); plat_rwlock_unlock(&ww_lock); }
 /* The scan for a frame starts on its own thread at the flip (rsx_ww_kick), overlapping the present and the next
  * frame's first commands; the first range query of the frame waits for it. MNR_WW_SYNC=1: scan on this thread. */
 static volatile long ww_async_frame = -1, ww_done_frame = -1;
-static HANDLE ww_ev_start, ww_ev_done;
-static DWORD WINAPI ww_thread(void *p) {
+static plat_event_t *ww_ev_start, *ww_ev_done;
+static int ww_thread(void *p) {
     (void)p;
     for (;;) {
-        WaitForSingleObject(ww_ev_start, INFINITE);
+        plat_event_wait(ww_ev_start, PLAT_INFINITE);
         long f = ww_async_frame;
         ww_scan_all();
-        ww_done_frame = f; SetEvent(ww_ev_done);
+        ww_done_frame = f; plat_event_set(ww_ev_done);
     }
     return 0;
 }
 void rsx_ww_kick(long frame) {
     static int sync = -1; if (sync < 0) sync = getenv("MNR_WW_SYNC") != NULL;
     if (sync) return;
-    if (!ww_ev_start) { ww_ev_start = CreateEventA(NULL, FALSE, FALSE, NULL); ww_ev_done = CreateEventA(NULL, FALSE, FALSE, NULL); CreateThread(NULL, 1 << 16, ww_thread, NULL, 0, NULL); }
-    ww_async_frame = frame; SetEvent(ww_ev_start);
+    if (!ww_ev_start) { ww_ev_start = plat_event_create(0, 0); ww_ev_done = plat_event_create(0, 0); plat_thread_create(NULL, ww_thread, NULL, 1 << 16, 0); }
+    ww_async_frame = frame; plat_event_set(ww_ev_start);
 }
 /* Full scans, numbered, with the generation each gave its pages: a page write detected with a generation above that of
  * the first full scan started after some moment happened after that moment (the scan reset every GPU-visible page).
@@ -1269,9 +1279,9 @@ uint64_t rsx_ww_gen_after(long k) {   /* the generation of full scan k+1; UINT64
 static void ww_scan_all_locked(void) {
     if (!page_gen) page_gen = calloc(1u << 20, 4);
     if (!block_gen) block_gen = calloc(1u << 14, 4);
-    static void **hits; const ULONG_PTR cap = 1u << 18;
+    static void **hits; const size_t cap = 1u << 18;
     if (!hits) hits = malloc(cap * sizeof *hits);
-    LARGE_INTEGER f, t0, t1; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks();
     long scan = ++ww_scans;
     uint32_t g = (uint32_t)++gen_clock;
     /* only memory the GPU can read: RSX local memory and the main-memory ranges mapped for it (MNR_WW_FULL=1: all
@@ -1287,18 +1297,18 @@ static void ww_scan_all_locked(void) {
     ww_nregions = nr;
     for (int r = 0; r < nr; r++)
         for (int pass = 0; pass < 64; pass++) {
-            ULONG_PTR count = cap; ULONG gran;
-            if (GetWriteWatch(WRITE_WATCH_FLAG_RESET, guest_mem + regions[r].lo, regions[r].hi - regions[r].lo, hits, &count, &gran) != 0) break;
-            for (ULONG_PTR i = 0; i < count; i++) { uint32_t pg = (uint32_t)(((uint8_t *)hits[i] - guest_mem) >> 12); page_gen[pg] = g; block_gen[pg >> 6] = g; }
+            size_t count = cap;
+            if (!plat_ww_collect(guest_mem + regions[r].lo, regions[r].hi - regions[r].lo, hits, &count)) break;
+            for (size_t i = 0; i < count; i++) { uint32_t pg = (uint32_t)(((uint8_t *)hits[i] - guest_mem) >> 12); page_gen[pg] = g; block_gen[pg >> 6] = g; }
             if (count < cap) break;   /* more dirty pages than the buffer holds: the reset ones are gone, ask again */
         }
     ww_scan_gen[scan & 4095] = g; ww_scans_done = scan;
-    QueryPerformanceCounter(&t1);
-    rsx_ww_scan_s += (double)(t1.QuadPart - t0.QuadPart) / f.QuadPart;
+    int64_t t1 = plat_ticks();
+    rsx_ww_scan_s += (double)(t1 - t0) / f;
 }
 static uint64_t range_gen_scanned(uint32_t addr, uint32_t size) {
     if (ww_scan_frame != rsx_flips) {
-        if (ww_async_frame == rsx_flips) while (ww_done_frame < rsx_flips) WaitForSingleObject(ww_ev_done, 2);
+        if (ww_async_frame == rsx_flips) while (ww_done_frame < rsx_flips) plat_event_wait(ww_ev_done, 2);
         else ww_scan_all();
         ww_scan_frame = rsx_flips;
     }
@@ -1314,13 +1324,13 @@ static uint64_t range_gen_scanned(uint32_t addr, uint32_t size) {
  * texture) without the flips that drive the per-frame scan, and the old glyphs stayed ("smearing"). The per-range
  * cache is keyed on the scan, not the flip. */
 static long ww_epoch;
-static ULONGLONG ww_last_tick;
+static uint64_t ww_last_tick;
 uint64_t rsx_range_gen(uint32_t addr, uint32_t size) {
     /* main memory (not RSX local): its pages are asked about directly. The per-frame scan missed writes there (the
      * loading screen's font texture at 0x37FBE880 kept old glyphs, thumbnails stayed stale) while a direct query of
      * the same pages saw them. Like the scanned answers, it is asked once per frame per range (per draw it was the
-     * graphics thread's biggest cost: a GetWriteWatch system call for every use of such a texture). */
-    ULONGLONG now = GetTickCount64();
+     * graphics thread's biggest cost: a write-watch query for every use of such a texture). */
+    uint64_t now = plat_tick_ms64();
     if (ww_scan_frame == rsx_flips && now - ww_last_tick >= 100) { ww_scan_all(); ww_epoch++; ww_last_tick = now; }
     else if (ww_scan_frame != rsx_flips) ww_last_tick = now;
     unsigned h = ((addr >> 6) ^ (size * 2654435761u)) & 8191;
@@ -1414,8 +1424,8 @@ void rsx_tex_decode_level_off(int u, uint32_t level, uint32_t off, void *dst) { 
                     else for (int k = 0; k < 4; k++) ref[4 * ((size_t)y * t.w + x) + k] = (uint8_t)(clampf(c[k], 0, 1) * 255 + .5f);
                 }
             static volatile long checked, bad;
-            if (ref && memcmp(ref, dst, n)) { if (InterlockedIncrement(&bad) <= 20) printf("[texverify] MISMATCH fmt 0x%02x %ux%u linear %u\n", t.fmt, t.w, t.h, t.linear); }
-            if (InterlockedIncrement(&checked) % 500 == 0) printf("[texverify] %ld textures checked, %ld mismatched\n", checked, bad);
+            if (ref && memcmp(ref, dst, n)) { if (PLAT_ATOMIC_INC(&bad) <= 20) printf("[texverify] MISMATCH fmt 0x%02x %ux%u linear %u\n", t.fmt, t.w, t.h, t.linear); }
+            if (PLAT_ATOMIC_INC(&checked) % 500 == 0) printf("[texverify] %ld textures checked, %ld mismatched\n", checked, bad);
             free(ref); return;
         }
     }

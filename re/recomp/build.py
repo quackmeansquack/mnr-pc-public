@@ -1,7 +1,12 @@
-"""Build the recompiled EBOOT + host into recomp/out/mnr.exe with llvm-mingw clang, in parallel.
+"""Build the recompiled EBOOT + host into recomp/out*/mnr[.exe] with clang, in parallel.
 
-Usage: python -I build.py [--regen] [--opt O1] [--jobs N]
-  --regen   re-run ppu2c.py over the whole EBOOT text first
+Usage: python -I build.py [--target windows|linux] [--regen] [--opt O1] [--jobs N] [--host-only [--errors N]]
+  --target     windows (llvm-mingw; cross-compiles from a Linux host) or linux (system clang, or $CC); default = this OS.
+               Windows output is out[_v111]/mnr.exe, Linux output is out[_v111]_linux/mnr (objects never mix).
+  --regen      re-run ppu2c.py over the whole EBOOT text first
+  --host-only  fast check: compile only the host runtime files (HOST_FILES) into out_hostcheck_<target>/; no
+               translation, no link, no EBOOT.elf needed. Prints the first --errors N error lines per failed file,
+               then 'host-only <target>: X ok, Y failed'; exit code 1 if any failed.
 Object files are reused when newer than their source and runtime.h.
 """
 import argparse
@@ -30,7 +35,28 @@ GAMES = {
                       'job:e84700:1f10', 'job:e89e00:2610', 'job:e90780:1710', 'job:e91f00:1990', 'job:e93900:88a0', 'job:e9c200:4c10',
                       'job:ea6480:890', 'job:ea6d80:f10', 'job:ea0e80:4510']),
 }
-CC = os.path.join(os.path.dirname(RE), 'tools', 'llvm-mingw-20261006-ucrt-x86_64', 'bin', 'clang.exe')
+TOOLS = os.path.join(os.path.dirname(RE), 'tools')
+LLVM_MINGW_URL = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/'
+LINUX_LIBS = ['-lSDL3', '-lshaderc_shared', '-lvulkan']   # SDL3 (present_sdl.c, input_sdl.c, audio_sdl.c, voice_sdl.c); shaderc (-lshaderc_shared: rsx_glsltest.c, the Vulkan backend's runtime compile); Vulkan (rsx_vk*.c)
+# Per-target compiler, extra compile flags, link flags, libraries, default exe name and output-dir suffix.
+if sys.platform == 'win32':
+    WIN_CC = os.path.join(TOOLS, 'llvm-mingw-20261006-ucrt-x86_64', 'bin', 'clang.exe')
+    WIN_URL = LLVM_MINGW_URL + 'llvm-mingw-20261006-ucrt-x86_64.zip'
+else:   # cross-compile from Linux
+    WIN_CC = os.path.join(TOOLS, 'llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64', 'bin', 'x86_64-w64-mingw32-clang')
+    WIN_URL = LLVM_MINGW_URL + 'llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64.tar.xz'
+TARGETS = {
+    'windows': dict(cc=WIN_CC, url=WIN_URL, cflags=[], ldflags=['-Wl,--stack,268435456'],
+                    libs=['-lgdi32', '-luser32', '-lwinmm', '-ld3d11', '-ldinput8', '-lws2_32', '-ldxgi', '-ld3dcompiler_47',
+                          '-ldxguid', '-lsynchronization', '-lbcrypt'],
+                    exe='mnr.exe', suffix=''),
+    'linux': dict(cc=os.environ.get('CC') or 'clang', url=None, cflags=['-fno-pie'], ldflags=['-no-pie', '-pthread'],
+                  libs=['-lm', '-ldl', *LINUX_LIBS], exe='mnr', suffix='_linux'),   # main stack: set up in C
+}
+# The runtime/host sources + headers copied next to the generated code (single source of truth for build and --host-only)
+HOST_FILES = ['plat.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'present_sdl.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'input_sdl.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio_core.h', 'audio_core.c', 'audio.c', 'audio_sdl.c', 'pcsettings.h', 'pcsettings.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_glsl.h', 'rsx_glsl.c', 'rsx_glsltest.c', 'rsx_tex.h', 'rsx_gpu.h', 'rsx_gpu_common.c', 'rsx_d3d.c', 'rsx_vk.h', 'rsx_vk.c', 'rsx_vk_dev.c', 'rsx_vk_present.c', 'overlay_text.h', 'overlay_text.c', 'stb_truetype.h', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice_core.h', 'voice_core.c', 'voice.c', 'voice_sdl.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h']
+CC = None          # the active target's compiler / extra compile flags (set in main)
+CFLAGS = []
 
 
 def dep_mtime(path, seen=None):
@@ -59,28 +85,86 @@ def compile_one(src, opt, lto):
     flags = flags + [f'-march={MARCH}', '-mtune=haswell', '-ffp-contract=off']
     pgo = PGO
     if PGO == ['-fprofile-generate'] and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
-    p = subprocess.run([CC, f'-{opt}', '-g', '-w', '-fwrapv', *flags, *pgo, '-c', src, '-o', obj],
+    p = subprocess.run([CC, f'-{opt}', '-g', '-w', '-fwrapv', *CFLAGS, *flags, *pgo, '-c', src, '-o', obj],
                        capture_output=True, text=True)
-    return src, p.returncode, p.stderr[:600]
+    return src, p.returncode, p.stderr
+
+
+def stamp_mode(out, mode):
+    """Objects built for another CPU baseline / target / PGO mode are deleted."""
+    stamp = os.path.join(out, 'march.txt')
+    if not os.path.exists(stamp) or open(stamp).read().strip() != mode:
+        for f in os.listdir(out):
+            if f.endswith('.o'):
+                os.remove(os.path.join(out, f))
+        open(stamp, 'w').write(mode)
+
+
+def write_opts(out, args):
+    opts = os.path.join(out, 'build_opts.h')   # rewritten only when it changes (everything including runtime.h rebuilds)
+    want = ('#define MNR_TRACE 1' + chr(10) if args.trace else '') + ('#define MNR_PGO_GEN 1' + chr(10) if args.pgo_gen else '') or '/* no options */' + chr(10)
+    if not os.path.exists(opts) or open(opts).read() != want:
+        open(opts, 'w').write(want)
+
+
+def host_only(args, g):
+    """Compile just the HOST_FILES .c files for the target (no ppu2c/spu2c, no link); returns the exit code."""
+    global OUT, PGO
+    OUT = os.path.join(HERE, f'out_hostcheck_{args.target}')
+    os.makedirs(OUT, exist_ok=True)
+    shutil.copy2(os.path.join(HERE, g['header']), os.path.join(OUT, 'game.h'))
+    if args.pgo_gen: PGO = ['-fprofile-generate']
+    elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
+    stamp_mode(OUT, f'{MARCH} {args.target} {args.opt}' + (' pgo-gen' if args.pgo_gen else ' pgo-use' if args.pgo_use else ''))
+    write_opts(OUT, args)
+    for f in HOST_FILES:
+        shutil.copy2(os.path.join(HERE, f), OUT)
+    sources = [os.path.join(OUT, f) for f in HOST_FILES if f.endswith('.c')]
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        results = list(pool.map(lambda s: compile_one(s, args.opt, False), sources))
+    failed = [(s, e) for s, rc, e in results if rc]
+    for s, e in failed:
+        lines = e.splitlines()
+        errs = [l for l in lines if 'error:' in l] or lines   # clang's notes/source excerpts are noise here
+        print(f'--- {os.path.basename(s)}: {len(errs)} error line(s)' + (f', first {args.errors}' if len(errs) > args.errors else ''))
+        print('\n'.join(l.replace(OUT + os.sep, '') for l in errs[:args.errors]))
+    print(f'host-only {args.target}: {len(results) - len(failed)} ok, {len(failed)} failed')
+    return 1 if failed else 0
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--regen', action='store_true')
-    ap.add_argument('--opt', default='O2')
+    ap.add_argument('--opt', default=None, help='clang -O level (default O2; O0 with --host-only)')
     ap.add_argument('--pgo-gen', action='store_true', help='profile-guided optimisation, step 1: an instrumented build (writes re/mnr.profraw on close)')
     ap.add_argument('--pgo-use', metavar='PROFDATA', help='step 2: build optimised with a merged profile (llvm-profdata merge -o mnr.profdata mnr.profraw)')
     ap.add_argument('--trace', action='store_true', help='fill the per-thread call ring on every guest call (crash dumps; slower)')
     ap.add_argument('--jobs', type=int, default=os.cpu_count())
-    ap.add_argument('--exe', default='mnr.exe', help='output name in out/ (link a copy while mnr.exe is running)')
+    ap.add_argument('--exe', default=None, help='output name in the output dir (default mnr.exe / mnr; link a copy while it is running)')
     ap.add_argument('--lto', action='store_true', help='ThinLTO: cross-file inlining (objects *.lto.o)')
     ap.add_argument('--spu', action='store_true', help='recompile the SPU programs (spu2c.py) for this build')
     ap.add_argument('--game', default='v111', choices=sorted(GAMES), help='which EBOOT build: v100 (disc) or v111 (1.11 patch)')
+    ap.add_argument('--target', default='windows' if sys.platform == 'win32' else 'linux', choices=sorted(TARGETS),
+                    help='windows (llvm-mingw, cross-compiles on Linux) or linux (system clang / $CC); default: this OS')
+    ap.add_argument('--host-only', action='store_true', help='compile only the host runtime files into out_hostcheck_<target>/ (fast check; no translation or link)')
+    ap.add_argument('--errors', type=int, default=20, metavar='N', help='--host-only: error lines shown per failed file')
     args = ap.parse_args()
     t0 = time.time()
     g = GAMES[args.game]
-    global OUT
-    OUT = g['out']
+    tg = TARGETS[args.target]
+    global OUT, CC, CFLAGS
+    CC, CFLAGS = tg['cc'], tg['cflags']
+    if args.target == 'windows' and not os.path.exists(CC):
+        sys.exit(f'build.py: the Windows compiler is missing: {CC}\n'
+                 f'download {tg["url"]}\nand extract it into {TOOLS}')
+    if args.target == 'linux' and not shutil.which(CC):
+        sys.exit(f'build.py: C compiler not found: {CC} (set $CC)')
+    if args.lto and args.target == 'linux' and not args.host_only and not shutil.which('ld.lld'):
+        print('warning: ld.lld not found on PATH; ThinLTO needs it, building the linux target without --lto', flush=True)
+        args.lto = False
+    if args.opt is None: args.opt = 'O0' if args.host_only else 'O2'
+    if args.host_only: sys.exit(host_only(args, g))
+    OUT = g['out'] + tg['suffix']
     os.makedirs(OUT, exist_ok=True)
     if args.regen or not any(f.startswith('recomp_') for f in os.listdir(OUT)):
         print('[stage] translating the game code to C', flush=True)   # ([stage]/[compile] lines: the launcher's progress)
@@ -100,18 +184,10 @@ def main():
     global PGO
     if args.pgo_gen: PGO = ['-fprofile-generate']
     elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
-    mode = MARCH + (' pgo-gen' if args.pgo_gen else f' pgo-use {os.path.getmtime(args.pgo_use):.0f}' if args.pgo_use else '')
-    stamp = os.path.join(OUT, 'march.txt')   # objects built for another CPU baseline or PGO mode are rebuilt
-    if not os.path.exists(stamp) or open(stamp).read().strip() != mode:
-        for f in os.listdir(OUT):
-            if f.endswith('.o'):
-                os.remove(os.path.join(OUT, f))
-        open(stamp, 'w').write(mode)
-    opts = os.path.join(OUT, 'build_opts.h')   # rewritten only when it changes (everything including runtime.h rebuilds)
-    want = ('#define MNR_TRACE 1' + chr(10) if args.trace else '') + ('#define MNR_PGO_GEN 1' + chr(10) if args.pgo_gen else '') or '/* no options */' + chr(10)
-    if not os.path.exists(opts) or open(opts).read() != want:
-        open(opts, 'w').write(want)
-    for f in ('runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_tex.h', 'rsx_d3d.h', 'rsx_d3d.c', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwkeys.h'):
+    mode = MARCH + ('' if args.target == 'windows' else ' ' + args.target) + (' pgo-gen' if args.pgo_gen else f' pgo-use {os.path.getmtime(args.pgo_use):.0f}' if args.pgo_use else '')
+    stamp_mode(OUT, mode)
+    write_opts(OUT, args)
+    for f in HOST_FILES:
         shutil.copy2(os.path.join(HERE, f), OUT)
     sources = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith('.c'))
     failed = []
@@ -124,14 +200,16 @@ def main():
             if rc:
                 failed.append(f'{os.path.basename(src)}: {err}')
     if failed:
-        print('\n'.join(failed[:5]))
+        print('\n'.join(x[:600] for x in failed[:5]))
         sys.exit('compile failed')
     suffix = '.lto.o' if args.lto else '.o'
     objs = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith(suffix) and (args.lto or not f.endswith('.lto.o')))
     print('[stage] linking (optimising across files)' if args.lto else '[stage] linking', flush=True)
     lto_link = ['-flto=thin', f'-{args.opt}', f'-Wl,--thinlto-jobs={args.jobs}'] if args.lto else []
-    subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), '-g', '-Wl,--stack,268435456', *objs, '-lgdi32', '-luser32', '-lwinmm', '-ld3d11', '-ldinput8', '-lws2_32', '-ldxgi', '-ld3dcompiler_47', '-ldxguid', '-lsynchronization', '-lbcrypt', '-o', os.path.join(OUT, args.exe)], check=True)
-    print(f'built {os.path.relpath(os.path.join(OUT, args.exe), HERE)} ({args.game}) from {len(sources)} sources in {time.time() - t0:.0f}s')
+    if args.lto and args.target == 'linux': lto_link.insert(0, '-fuse-ld=lld')   # (the system default, GNU ld, has no ThinLTO options)
+    exe = args.exe or tg['exe']
+    subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), '-g', *tg['ldflags'], *objs, *tg['libs'], '-o', os.path.join(OUT, exe)], check=True)
+    print(f'built {os.path.relpath(os.path.join(OUT, exe), HERE)} ({args.game}) from {len(sources)} sources in {time.time() - t0:.0f}s')
 
 
 if __name__ == '__main__':

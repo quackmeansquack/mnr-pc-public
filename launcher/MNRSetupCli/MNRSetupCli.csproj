@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Command-line setup for the Linux port: runs the launcher's own setup code (disc, 1.11 update, EBOOT decryption)
+       by linking its Core sources; nothing is copied. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>MNRSetupCli</RootNamespace>
+    <AssemblyName>MNRSetupCli</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="../MNRLauncher/Core/PkgInstaller.cs" Link="Core/PkgInstaller.cs" />
+    <Compile Include="../MNRLauncher/Core/SelfDecrypter.cs" Link="Core/SelfDecrypter.cs" />
+    <Compile Include="../MNRLauncher/Core/IsoReader.cs" Link="Core/IsoReader.cs" />
+  </ItemGroup>
+
+</Project>

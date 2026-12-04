@@ -7,7 +7,11 @@ launcher/app_public/
 launcher/data/
 re/bin_v111/
 re/recomp/out_v111/
+re/recomp/out_linux/
+re/recomp/out_v111_linux/
+re/recomp/out_hostcheck_*/
 re/shadercache/
+/shadercache/
 tools/
 extracted/
 hdd0/
@@ -20,3 +24,6 @@ mods/
 *.rap
 *.edat
 *.EDAT
+rom/
+.claude/worktrees/
+/tools

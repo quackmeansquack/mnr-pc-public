@@ -5,39 +5,296 @@
  * code addresses at HOST_CODE (+4 per function) with OPDs at HOST_OPD, a bump heap at HEAP_LO,
  * and the stack below STACK_TOP. 512 MB of the 4 GB reservation is committed.
  */
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <mmsystem.h>
+#endif
 #include <stdio.h>
+#include <errno.h>
+#include <stdarg.h>
 #include <math.h>
 #include <ctype.h>
 #include <stdlib.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 #include "runtime.h"
+#include "plat.h"
 #include "host.h"
 #include "present.h"
 #include "net.h"
 #include "rsx.h"
-#include "rsx_d3d.h"
+#include "rsx_gpu.h"
+#define RSX_LAZY_SERVICE()    do { if (rsx_gpu_lazy_req) rsx_gpu_lazy_service(); } while (0)   /* another thread touched a surface the GPU owns */
+#define RSX_FLUSH(from, a, n) do { rsx_gpu_flush_from = (from); rsx_gpu_flush_range((a), (n)); } while (0)   /* write the GPU's surfaces back to guest memory */
 #include "spu.h"
 
 uint8_t *guest_mem;
 __thread uint64_t trace_ring[32];
 __thread unsigned trace_pos;
 static __thread ctx_t *crash_ctx;   /* per host thread, for crash reports */
-static SRWLOCK alloc_lock = SRWLOCK_INIT;   /* guards the guest bump allocators and the jmp_buf table */
+static plat_rwlock_t alloc_lock = PLAT_RWLOCK_INIT;   /* guards the guest bump allocators and the jmp_buf table */
 static uint32_t tls_va, tls_filesz, tls_memsz;   /* PT_TLS template */
-static char mnr_root[MAX_PATH];                   /* the MNR folder (set in main) */
+static char mnr_root[PLAT_PATH_MAX];                   /* the MNR folder (set in main) */
 const char *mnr_root_dir(void) { return mnr_root[0] ? mnr_root : "."; }
 const char *mnr_settings_path(void) {               /* the PC build's own settings (volume, push to talk) */
-    static char p[MAX_PATH + 32];
-    if (!p[0]) snprintf(p, sizeof p, "%s\\pc_settings.ini", mnr_root[0] ? mnr_root : ".");
+    static char p[PLAT_PATH_MAX + 32];
+    if (!p[0]) snprintf(p, sizeof p, "%s" PLAT_SEP_STR "pc_settings.ini", mnr_root[0] ? mnr_root : ".");
     return p;
 }
 static int fs_host_path(const char *g, char *out, size_t cap);   /* cellFs path mapping (below) */
 static int fs_host_path_read(const char *g, char *out, size_t cap);   /* the same, preferring files from enabled mods */
-static void ww_touch(uint32_t addr, size_t n);   /* guest pages the kernel wrote (fread, recv): marked for the renderer */
 static void fs_mkdirs(const char *path);
 static int fs_writable(const char *host);   /* only hdd0/hdd1 may be modified */
+
+#define PSEP PLAT_SEP_STR   /* the host path separator inside string literals: "%s" PSEP "logs" */
+/* The last '/' or '\\' of a path (both separate directories on Windows; our own Linux paths only hold '/'). */
+static char *fs_last_sep(const char *s) {
+    const char *a = strrchr(s, '/'), *b = strrchr(s, '\\');
+    return (char *)(a && b ? (a > b ? a : b) : a ? a : b);
+}
+/* ---- fs_sort begin: directory listings in NTFS order (the sort test extracts this region) ---------------------------
+ * FindFirstFile on NTFS returns "." and "..", then the names in case-insensitive order (compared upper-cased, bytes
+ * beyond ASCII as they are). plat_dir_open on Linux returns the raw readdir order, which differs from run to run and
+ * between file systems; the game sees the order (cellFsReaddir, the save-data file list), so on Linux the whole listing
+ * is read at open time and sorted the same way: "." then "..", then by upper-cased name, ties (names that differ only
+ * in case) by their exact bytes. Where the order is not observable (delete-all, directory caches) plat_dir_* is used.
+ * Windows: fs_dir_* are plat_dir_* (the OS order is already this one). */
+#ifdef _WIN32
+typedef plat_dir_t fs_dir_t;
+#define fs_dir_open(path, pat) plat_dir_open((path), (pat))
+#define fs_dir_next(d, e)      plat_dir_next((d), (e))
+#define fs_dir_close(d)        plat_dir_close(d)
+#else
+typedef struct { char *name; uint64_t size; int64_t mtime; uint8_t is_dir, readonly; } fs_dent_t;
+typedef struct { fs_dent_t *e; size_t n, pos; } fs_dir_t;
+static int fs_dots(const char *s) { return s[0] == '.' ? (!s[1] ? 1 : s[1] == '.' && !s[2] ? 2 : 0) : 0; }   /* 1 ".", 2 "..", else 0 */
+static int fs_name_cmp(const char *a, const char *b) {
+    int da = fs_dots(a), db = fs_dots(b);
+    if (da || db) return da && db ? da - db : da ? -1 : 1;   /* "." < ".." < everything else */
+    const char *p = a, *q = b;
+    for (; *p && *q; p++, q++) {
+        int x = (uint8_t)*p, y = (uint8_t)*q;
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return x - y;
+    }
+    if (*p != *q) return (uint8_t)*p - (uint8_t)*q;   /* one is a prefix of the other: the shorter first */
+    return strcmp(a, b);                              /* equal but for case: exact bytes */
+}
+static int fs_dent_cmp(const void *a, const void *b) { return fs_name_cmp(((const fs_dent_t *)a)->name, ((const fs_dent_t *)b)->name); }
+static fs_dir_t *fs_dir_open(const char *path, const char *pat) {   /* NULL when plat_dir_open fails */
+    plat_dir_t *h = plat_dir_open(path, pat);
+    if (!h) return NULL;
+    fs_dir_t *d = calloc(1, sizeof *d);
+    plat_dirent_t *de = malloc(sizeof *de);
+    size_t cap = 0;
+    if (!d || !de) { plat_dir_close(h); free(d); free(de); return NULL; }
+    while (plat_dir_next(h, de)) {
+        if (d->n == cap) {
+            cap = cap ? cap * 2 : 32;
+            fs_dent_t *ne = realloc(d->e, cap * sizeof *ne);
+            if (!ne) break;
+            d->e = ne;
+        }
+        char *nm = strdup(de->name);
+        if (!nm) break;
+        d->e[d->n].name = nm; d->e[d->n].size = de->size; d->e[d->n].mtime = de->mtime;
+        d->e[d->n].is_dir = (uint8_t)(de->is_dir != 0); d->e[d->n].readonly = (uint8_t)(de->readonly != 0); d->n++;
+    }
+    plat_dir_close(h); free(de);
+    if (d->n > 1) qsort(d->e, d->n, sizeof *d->e, fs_dent_cmp);
+    return d;
+}
+static int fs_dir_next(fs_dir_t *d, plat_dirent_t *e) {
+    if (!d || d->pos >= d->n) return 0;
+    const fs_dent_t *s = &d->e[d->pos++];
+    snprintf(e->name, sizeof e->name, "%s", s->name);
+    e->is_dir = s->is_dir; e->readonly = s->readonly; e->size = s->size; e->mtime = s->mtime;
+    return 1;
+}
+static void fs_dir_close(fs_dir_t *d) {
+    if (!d) return;
+    for (size_t i = 0; i < d->n; i++) free(d->e[i].name);
+    free(d->e); free(d);
+}
+#endif
+/* ---- fs_sort end ---------------------------------------------------------------------------------------------- */
+/* ---- fs_ci begin: case-insensitive host path lookup (the resolver test extracts this region) -------------------
+ * Windows filesystems ignore case, Linux ones do not, and the game asks for files in whatever case it likes while the
+ * disc's files are mostly UPPERCASE. fs_ci_resolve(path, cap) rewrites the existing components of a host path to the
+ * case on disk: if the exact path exists it is kept; otherwise the deepest existing ancestor is found, and each
+ * further component is matched case-insensitively (ASCII) against that directory's listing. A component with no match
+ * (a file about to be created) and everything after it keep the caller's spelling. Directory listings are cached
+ * (sorted by lower-cased name, binary search): the game opens thousands of files. Rules for the cache:
+ *   - fs_ci_changed(path) must follow every create / delete / rename / mkdir the runtime does at a host path: it drops
+ *     the listing of the path's directory and of every directory below the path (case-insensitive compare);
+ *   - a lookup that misses in a cached listing re-reads the directory once if its mtime moved (changes by other
+ *     programs, to the second);
+ *   - lookups take the shared lock; loading, inserting and dropping take it exclusively. */
+#ifdef _WIN32
+#define fs_ci_resolve(p, cap) ((void)(p), (void)(cap), 1)   /* NTFS ignores case: paths are used as they are */
+#define fs_ci_changed(p)      ((void)(p))
+#else
+typedef struct { char *fold, *name; } fsci_ent_t;
+typedef struct fsci_dir { struct fsci_dir *next; char *path; int64_t mtime; uint32_t n; fsci_ent_t *e; } fsci_dir_t;
+#define FSCI_BUCKETS 256
+static fsci_dir_t *fsci_tab[FSCI_BUCKETS];
+static plat_rwlock_t fsci_lock = PLAT_RWLOCK_INIT;
+static unsigned fsci_hash(const char *s) { unsigned h = 2166136261u; for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u; return h % FSCI_BUCKETS; }
+static char fsci_lc(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+static int fsci_cmp(const void *a, const void *b) {
+    const fsci_ent_t *x = a, *y = b; int r = strcmp(x->fold, y->fold);
+    return r ? r : strcmp(x->name, y->name);
+}
+static void fsci_free(fsci_dir_t *d) {
+    for (uint32_t i = 0; i < d->n; i++) { free(d->e[i].fold); free(d->e[i].name); }
+    free(d->e); free(d->path); free(d);
+}
+static fsci_dir_t *fsci_read(const char *path) {   /* list a directory; NULL when it cannot be read */
+    plat_stat_t st; int64_t mt = plat_stat(path, &st) ? st.mtime : 0;   /* before the listing: a change in between shows up as a newer mtime */
+    plat_dir_t *h = plat_dir_open(path, NULL);
+    if (!h) return NULL;
+    fsci_dir_t *d = calloc(1, sizeof *d);
+    plat_dirent_t *de = malloc(sizeof *de);
+    size_t cap = 0;
+    if (!d || !de) { plat_dir_close(h); free(d); free(de); return NULL; }
+    d->path = strdup(path); d->mtime = mt;
+    while (plat_dir_next(h, de)) {
+        if (!strcmp(de->name, ".") || !strcmp(de->name, "..")) continue;
+        if (d->n == cap) {
+            cap = cap ? cap * 2 : 64;
+            fsci_ent_t *ne = realloc(d->e, cap * sizeof *ne);
+            if (!ne) break;
+            d->e = ne;
+        }
+        char *nm = strdup(de->name), *fo = strdup(de->name);
+        if (!nm || !fo) { free(nm); free(fo); break; }
+        for (char *q = fo; *q; q++) *q = fsci_lc(*q);
+        d->e[d->n].name = nm; d->e[d->n].fold = fo; d->n++;
+    }
+    plat_dir_close(h); free(de);
+    if (d->n > 1) qsort(d->e, d->n, sizeof *d->e, fsci_cmp);
+    return d;
+}
+static fsci_dir_t *fsci_get(const char *path) {   /* lock held */
+    for (fsci_dir_t *d = fsci_tab[fsci_hash(path)]; d; d = d->next) if (!strcmp(d->path, path)) return d;
+    return NULL;
+}
+static int fsci_search(const fsci_dir_t *d, const char *comp, char *out, size_t cap) {   /* lock held; 1 found */
+    char fold[PLAT_PATH_MAX]; size_t i = 0;
+    for (; comp[i] && i + 1 < sizeof fold; i++) fold[i] = fsci_lc(comp[i]);
+    if (comp[i]) return 0;
+    fold[i] = 0;
+    uint32_t lo = 0, hi = d->n;
+    while (lo < hi) { uint32_t mid = (lo + hi) / 2; if (strcmp(d->e[mid].fold, fold) < 0) lo = mid + 1; else hi = mid; }
+    const fsci_ent_t *pick = NULL;
+    for (uint32_t k = lo; k < d->n && !strcmp(d->e[k].fold, fold); k++) {   /* the exact spelling wins among names that differ only in case */
+        if (!pick) pick = &d->e[k];
+        if (!strcmp(d->e[k].name, comp)) { pick = &d->e[k]; break; }
+    }
+    if (!pick || strlen(pick->name) >= cap) return 0;
+    strcpy(out, pick->name);
+    return 1;
+}
+static void fsci_drop_exact(const char *path) {
+    plat_rwlock_lock(&fsci_lock);
+    for (fsci_dir_t **pp = &fsci_tab[fsci_hash(path)]; *pp; pp = &(*pp)->next)
+        if (!strcmp((*pp)->path, path)) { fsci_dir_t *d = *pp; *pp = d->next; fsci_free(d); break; }
+    plat_rwlock_unlock(&fsci_lock);
+}
+/* 1 = comp found in dir (its spelling on disk is in out), 0 = no such entry, -1 = dir cannot be listed */
+static uint32_t fsci_gen;   /* bumped by every fs_ci_changed: a listing read before a change must not be cached after it */
+static int fsci_find(const char *dir, const char *comp, char *out, size_t cap) {
+    plat_rwlock_lock_shared(&fsci_lock);
+    fsci_dir_t *d = fsci_get(dir);
+    int hit = d ? fsci_search(d, comp, out, cap) : 0; int64_t mt = d ? d->mtime : 0;
+    plat_rwlock_unlock_shared(&fsci_lock);
+    if (d) {
+        if (hit) return 1;
+        plat_stat_t st;
+        if (!plat_stat(dir, &st) || st.mtime == mt) return 0;
+        fsci_drop_exact(dir);   /* changed behind our back (another program): list it again */
+    }
+    for (int tries = 0; tries < 3; tries++) {
+        uint32_t gen = PLAT_ATOMIC_LOAD(&fsci_gen);
+        fsci_dir_t *n = fsci_read(dir);
+        if (!n) return -1;
+        hit = fsci_search(n, comp, out, cap);   /* on our own copy: nobody can invalidate it under us */
+        plat_rwlock_lock(&fsci_lock);
+        int cache = gen == fsci_gen && !fsci_get(dir);
+        if (cache) { unsigned b = fsci_hash(dir); n->next = fsci_tab[b]; fsci_tab[b] = n; }
+        int same = gen == fsci_gen;
+        plat_rwlock_unlock(&fsci_lock);
+        if (!cache) fsci_free(n);
+        if (hit || same) return hit;   /* else the runtime changed something while we listed: once more */
+    }
+    return hit;
+}
+static void fs_ci_changed(const char *path) {
+    char par[PLAT_PATH_MAX];
+    snprintf(par, sizeof par, "%s", path);
+    char *s = strrchr(par, '/');
+    if (!s) strcpy(par, "."); else if (s == par) par[1] = 0; else *s = 0;
+    size_t pl = strlen(path);
+    plat_rwlock_lock(&fsci_lock);
+    fsci_gen++;
+    for (int b = 0; b < FSCI_BUCKETS; b++)
+        for (fsci_dir_t **pp = &fsci_tab[b]; *pp;) {
+            fsci_dir_t *d = *pp; size_t dl = strlen(d->path);
+            if (!plat_stricmp(d->path, par) || (dl >= pl && !plat_strnicmp(d->path, path, pl) && (dl == pl || d->path[pl] == '/'))) { *pp = d->next; fsci_free(d); }
+            else pp = &d->next;
+        }
+    plat_rwlock_unlock(&fsci_lock);
+}
+static int fs_ci_resolve(char *path, size_t cap) {   /* 1 = the path exists (maybe after the case fix), 0 = not (all of it) */
+    if (plat_stat(path, NULL)) return 1;
+    size_t len = strlen(path);
+    if (len >= PLAT_PATH_MAX || len >= cap) return 0;
+    char out[PLAT_PATH_MAX], comp[PLAT_PATH_MAX], dir[PLAT_PATH_MAX], act[PLAT_PATH_MAX], tmp[PLAT_PATH_MAX];
+    size_t anc = len;   /* the exact prefix path[0..anc) that exists (ends in '/'), found from the end */
+    for (;;) {
+        while (anc > 0 && path[anc - 1] == '/') anc--;
+        while (anc > 0 && path[anc - 1] != '/') anc--;
+        if (!anc) break;   /* relative path: the ancestor is "." */
+        size_t e = anc; while (e > 1 && path[e - 1] == '/') e--;
+        memcpy(tmp, path, e); tmp[e] = 0;
+        if (plat_stat(tmp, NULL)) break;
+        anc = e;
+    }
+    memcpy(out, path, anc);
+    size_t ol = anc; int all = 1;
+    for (const char *p = path + anc; *p;) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *q = p; while (*q && *q != '/') q++;
+        size_t cl = (size_t)(q - p);
+        if (cl >= sizeof comp) return 0;
+        memcpy(comp, p, cl); comp[cl] = 0;
+        p = q;
+        const char *use = comp;
+        if (all && strcmp(comp, ".") && strcmp(comp, "..")) {
+            size_t dl = ol; while (dl > 1 && out[dl - 1] == '/') dl--;
+            if (!ol) strcpy(dir, "."); else { memcpy(dir, out, dl); dir[dl] = 0; }
+            if (fsci_find(dir, comp, act, sizeof act) == 1) use = act; else all = 0;
+        }
+        size_t ul = strlen(use);
+        if (ol + ul + 2 > cap || ol + ul + 2 > sizeof out) return 0;
+        if (ol && out[ol - 1] != '/') out[ol++] = '/';
+        memcpy(out + ol, use, ul); ol += ul;
+    }
+    out[ol] = 0;
+    memcpy(path, out, ol + 1);
+    return all;
+}
+#endif
+/* ---- fs_ci end ---- */
+/* mkdir / delete / rename at a host path, telling the case-insensitive lookup cache */
+static int fsx_mkdir(const char *p) { int r = plat_mkdir(p); fs_ci_changed(p); return r; }
+static int fsx_remove(const char *p) { int r = plat_remove(p); fs_ci_changed(p); return r; }
+static int fsx_rmdir(const char *p) { int r = plat_rmdir(p); fs_ci_changed(p); return r; }
+static int fsx_rename(const char *a, const char *b) { int r = plat_rename(a, b); fs_ci_changed(a); fs_ci_changed(b); return r; }
 
 #include "game.h"   /* per-build guest addresses (game_v100.h / game_v111.h) */
 #define TOC        G_TOC
@@ -67,12 +324,12 @@ static void apply_patches(void);
 /* ------------------------------------------------------------------ guest heap (bump) */
 static uint32_t heap_top = HEAP_LO;
 static uint32_t gmalloc(uint32_t n) {
-    AcquireSRWLockExclusive(&alloc_lock);
+    plat_rwlock_lock(&alloc_lock);
     uint32_t a = (heap_top + 16 + 15) & ~15u;
     if (a + n > HEAP_HI) { fprintf(stderr, "guest heap exhausted\n"); exit(2); }
     st_u32(a - 4, n);
     heap_top = a + n;
-    ReleaseSRWLockExclusive(&alloc_lock);
+    plat_rwlock_unlock(&alloc_lock);
     return a;
 }
 static uint32_t gstrdup(const char *s, size_t n) {
@@ -157,12 +414,12 @@ static void call_guest(ctx_t *c, uint32_t addr) {
 static struct { uint32_t guest; jmp_buf buf; } jmpbufs[MAX_JMPBUFS];
 jmp_buf *host_jmpbuf(uint32_t guest) {
     unsigned h = (guest >> 4) % MAX_JMPBUFS;
-    AcquireSRWLockExclusive(&alloc_lock);
+    plat_rwlock_lock(&alloc_lock);
     for (unsigned i = 0; i < MAX_JMPBUFS; i++) {
         unsigned k = (h + i) % MAX_JMPBUFS;
         if (jmpbufs[k].guest == guest || jmpbufs[k].guest == 0) {
             jmpbufs[k].guest = guest;
-            ReleaseSRWLockExclusive(&alloc_lock);
+            plat_rwlock_unlock(&alloc_lock);
             return &jmpbufs[k].buf;
         }
     }
@@ -175,11 +432,11 @@ jmp_buf *host_jmpbuf(uint32_t guest) {
 #define USER_HI   0x40000000u
 static uint32_t user_top = USER_LO;
 static uint32_t user_alloc(uint32_t size, uint32_t align) {
-    AcquireSRWLockExclusive(&alloc_lock);
+    plat_rwlock_lock(&alloc_lock);
     uint32_t a = (user_top + align - 1) & ~(align - 1);
-    if (a + size > USER_HI || !VirtualAlloc(guest_mem + a, size, MEM_COMMIT, PAGE_READWRITE)) a = 0;
+    if (a + size > USER_HI || !plat_mem_commit(guest_mem + a, size)) a = 0;
     else user_top = a + size;
-    ReleaseSRWLockExclusive(&alloc_lock);
+    plat_rwlock_unlock(&alloc_lock);
     return a;
 }
 
@@ -219,21 +476,21 @@ static void cell_sync_mutex_init(ctx_t *c) { st_u32(ARG32(0), 0); RET(0); }   /*
  * releases (rel++). Both atomic on the guest word: SPUs and other PPU threads use the same mutex. (These were stubs
  * that always succeeded, so two threads could hold it at once.) */
 static void cell_sync_mutex_trylock(ctx_t *c) {
-    volatile LONG *w = (volatile LONG *)gp(ARG32(0));
+    volatile uint32_t *w = (volatile uint32_t *)gp(ARG32(0));
     for (;;) {
-        LONG raw = *w; uint32_t v = __builtin_bswap32((uint32_t)raw);
+        uint32_t raw = *w; uint32_t v = __builtin_bswap32(raw);
         uint16_t rel = (uint16_t)(v >> 16), acq = (uint16_t)v;
         if (rel != acq) { RET(0x8041010A); return; }   /* CELL_SYNC_ERROR_BUSY */
         uint32_t nv = (uint32_t)rel << 16 | (uint16_t)(acq + 1);
-        if (InterlockedCompareExchange(w, (LONG)__builtin_bswap32(nv), raw) == raw) { RET(0); return; }
+        if (PLAT_ATOMIC_CMPXCHG(w, __builtin_bswap32(nv), raw) == raw) { RET(0); return; }
     }
 }
 static void cell_sync_mutex_unlock(ctx_t *c) {
-    volatile LONG *w = (volatile LONG *)gp(ARG32(0));
+    volatile uint32_t *w = (volatile uint32_t *)gp(ARG32(0));
     for (;;) {
-        LONG raw = *w; uint32_t v = __builtin_bswap32((uint32_t)raw);
+        uint32_t raw = *w; uint32_t v = __builtin_bswap32(raw);
         uint32_t nv = (uint32_t)(uint16_t)((v >> 16) + 1) << 16 | (v & 0xFFFF);
-        if (InterlockedCompareExchange(w, (LONG)__builtin_bswap32(nv), raw) == raw) { RET(0); return; }
+        if (PLAT_ATOMIC_CMPXCHG(w, __builtin_bswap32(nv), raw) == raw) { RET(0); return; }
     }
 }
 
@@ -255,21 +512,21 @@ static void cell_sysutil_register_callback(ctx_t *c) {   /* (slot, func opd, use
 #define CELL_ESRCH     0x80010005u
 #define CELL_EAGAIN    0x80010001u
 
-typedef struct { ctx_t ctx; HANDLE h; uint32_t entry; uint64_t exit_value; char name[32]; } pthr_t;
+typedef struct { ctx_t ctx; plat_thread_t *h; uint32_t entry; uint64_t exit_value; char name[32]; } pthr_t;
 #define MAX_KOBJ 65536
 static void *kobj[MAX_KOBJ];            /* kernel objects by (id & 0xFFFF) */
 static uint32_t kobj_next = 1;
-static SRWLOCK kobj_lock = SRWLOCK_INIT;
+static plat_rwlock_t kobj_lock = PLAT_RWLOCK_INIT;
 static uint32_t kobj_new(void *p, uint32_t tag) {
-    AcquireSRWLockExclusive(&kobj_lock);
+    plat_rwlock_lock(&kobj_lock);
     uint32_t i = kobj_next++ & (MAX_KOBJ - 1);
     kobj[i] = p;
-    ReleaseSRWLockExclusive(&kobj_lock);
+    plat_rwlock_unlock(&kobj_lock);
     return tag | i;
 }
 static void *kobj_get(uint32_t id) { return kobj[id & (MAX_KOBJ - 1)]; }
 
-/* address-keyed host objects (lwmutex -> CRITICAL_SECTION, lwcond -> CONDITION_VARIABLE + its lwmutex) */
+/* address-keyed host objects (lwmutex -> plat_mutex_t, lwcond -> plat_cond_t + its lwmutex) */
 #define MAX_AOBJ 65536
 #define AOBJ_DEAD 0xFFFFFFFFu   /* tombstone: slot freed by a destroy */
 static struct { uint32_t addr; void *obj; } aobj[MAX_AOBJ];
@@ -283,7 +540,7 @@ static void *aobj_get(uint32_t addr, size_t size) {   /* creates (zeroed) on fir
         fprintf(stderr, "\n");
         exit(12);
     }
-    AcquireSRWLockExclusive(&kobj_lock);
+    plat_rwlock_lock(&kobj_lock);
     unsigned h = (addr >> 3) % MAX_AOBJ, free_slot = MAX_AOBJ;
     void *r = NULL;
     for (unsigned i = 0; i < MAX_AOBJ; i++) {
@@ -297,73 +554,73 @@ static void *aobj_get(uint32_t addr, size_t size) {   /* creates (zeroed) on fir
         static unsigned created;
         if (++created % 4096 == 0) fprintf(stderr, "[aobj] %u address-keyed objects created; latest 0x%08x size %u\n", created, addr, (unsigned)size);
     }
-    ReleaseSRWLockExclusive(&kobj_lock);
+    plat_rwlock_unlock(&kobj_lock);
     if (!r) { fprintf(stderr, "too many guest sync objects\n"); exit(11); }
     return r;
 }
 /* destroy: drop the address mapping. The host object is leaked on purpose (another thread may still
  * be returning from a wait on it); a later create at the same address gets a fresh one. */
 static void aobj_del(uint32_t addr) {
-    AcquireSRWLockExclusive(&kobj_lock);
+    plat_rwlock_lock(&kobj_lock);
     unsigned h = (addr >> 3) % MAX_AOBJ;
     for (unsigned i = 0; i < MAX_AOBJ; i++) {
         unsigned k = (h + i) % MAX_AOBJ;
         if (aobj[k].addr == addr) { aobj[k].addr = AOBJ_DEAD; break; }
         if (aobj[k].addr == 0) break;
     }
-    ReleaseSRWLockExclusive(&kobj_lock);
+    plat_rwlock_unlock(&kobj_lock);
 }
 static void sys_lw_destroy(ctx_t *c) { aobj_del(ARG32(0)); RET(0); }   /* sys_lwmutex_destroy / sys_lwcond_destroy */
 
-typedef struct { CRITICAL_SECTION cs; int init; SRWLOCK once; } hmutex_t;
-static CRITICAL_SECTION *lwmutex_cs(uint32_t addr) {
+typedef struct { plat_mutex_t cs; int init; plat_rwlock_t once; } hmutex_t;
+static plat_mutex_t *lwmutex_cs(uint32_t addr) {
     hmutex_t *m = aobj_get(addr, sizeof(hmutex_t));
-    AcquireSRWLockExclusive(&m->once);
-    if (!m->init) { InitializeCriticalSection(&m->cs); m->init = 1; }
-    ReleaseSRWLockExclusive(&m->once);
+    plat_rwlock_lock(&m->once);
+    if (!m->init) { plat_mutex_init(&m->cs); m->init = 1; }
+    plat_rwlock_unlock(&m->once);
     return &m->cs;
 }
-typedef struct { CONDITION_VARIABLE cv; uint32_t lwmutex; } hlwcond_t;
+typedef struct { plat_cond_t cv; uint32_t lwmutex; } hlwcond_t;
 
-static DWORD wait_ms(uint64_t usec) { return usec ? (DWORD)((usec + 999) / 1000) : INFINITE; }
+static uint32_t wait_ms(uint64_t usec) { return usec ? (uint32_t)((usec + 999) / 1000) : PLAT_INFINITE; }
 
 /* registry of guest threads for the watchdog dump: each thread registers its ctx and trace ring */
-typedef struct { ctx_t *ctx; uint64_t *ring; unsigned *pos; const char *name; HANDLE h;
+typedef struct { ctx_t *ctx; uint64_t *ring; unsigned *pos; const char *name; plat_thread_t *h;
                  const char *volatile hle; volatile uint32_t hle_lr; } treg_t;   /* hle: import/syscall in progress (profiler) */
 static treg_t tregs[128];
 static volatile long treg_count;
 static __thread treg_t *my_treg;
 static void thread_register(ctx_t *c, const char *name) {
-    long i = InterlockedIncrement(&treg_count) - 1;
+    long i = PLAT_ATOMIC_INC(&treg_count) - 1;
     if (i < 128) {
         my_treg = &tregs[i];
         tregs[i].ctx = c; tregs[i].ring = trace_ring; tregs[i].pos = &trace_pos; tregs[i].name = name;
-        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &tregs[i].h,
-                        THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
+        tregs[i].h = plat_thread_self();
     }
 }
 
 /* MNR_PROFILE=<seconds>: sample every guest thread's host instruction pointer each millisecond and write
  * the hottest addresses (as image-relative + 0x140000000, for llvm-addr2line -f -e out/mnr.exe) to
  * mnr_profile.txt every <seconds>. MNR_PROFILE_THREAD=<text> samples only the threads whose name contains it. */
+static ctx_t cp_ctx_prof;   /* the RSX command processor's registration (gcm_thread) */
+#ifdef _WIN32   /* TODO(linux): sampling profiler (SuspendThread/GetThreadContext/RtlVirtualUnwind) is Windows-only; no-op elsewhere */
 #define PROF_SLOTS (1 << 16)
 static struct { uint64_t rip; uint32_t n; } prof[PROF_SLOTS], cprof[PROF_SLOTS];
 static struct { HMODULE mod; uint32_t n; uint64_t thread_mask; } modprof[64];
-static ctx_t cp_ctx_prof;   /* the RSX command processor's registration (gcm_thread) */
 static uint32_t thr_in[128], thr_out[128];   /* per guest thread: samples in mnr.exe / elsewhere */
 static struct { long t; const char *hle; uint32_t lr, n; } waitprof[1024];   /* out-of-exe samples by (thread, HLE call, caller) */
-static DWORD WINAPI profiler_thread(void *p) {
+static int profiler_thread(void *p) {
     unsigned every = (unsigned)(uintptr_t)p;
     uint64_t base = (uint64_t)GetModuleHandleA(NULL), total = 0;
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     uint64_t end = base + nt->OptionalHeader.SizeOfImage;   /* only samples inside mnr.exe count (not waits in system DLLs) */
-    DWORD last = GetTickCount();
+    DWORD last = plat_tick_ms32();
     const char *only = getenv("MNR_PROFILE_THREAD");   /* sample only threads whose name contains this */
     int unwind = getenv("MNR_PROFILE_UNWIND") != NULL; /* attribute out-of-exe samples to their caller in mnr.exe */
     for (;;) {
-        Sleep(1);
+        plat_sleep_ms(1);
         for (long t = 0; t < treg_count && t < 128; t++) {
-            HANDLE h = tregs[t].h;
+            HANDLE h = (HANDLE)plat_thread_native(tregs[t].h);
             if (only && !(tregs[t].name && strstr(tregs[t].name, only))) continue;
             if (!h || SuspendThread(h) == (DWORD)-1) continue;
             CONTEXT cx; cx.ContextFlags = unwind ? CONTEXT_FULL : CONTEXT_CONTROL;
@@ -412,10 +669,10 @@ static DWORD WINAPI profiler_thread(void *p) {
             }
             ResumeThread(h);
         }
-        if (GetTickCount() - last >= every * 1000) {
-            last = GetTickCount();
+        if (plat_tick_ms32() - last >= every * 1000) {
+            last = plat_tick_ms32();
             char pn[64]; static int keep = -1; if (keep < 0) keep = getenv("MNR_PROFILE_KEEP") != NULL;   /* one file per snapshot */
-            if (keep) snprintf(pn, sizeof pn, "mnr_profile_%05lu.txt", (unsigned long)(GetTickCount64() / 1000 % 100000)); else strcpy(pn, "mnr_profile.txt");
+            if (keep) snprintf(pn, sizeof pn, "mnr_profile_%05lu.txt", (unsigned long)(plat_tick_ms64() / 1000 % 100000)); else strcpy(pn, "mnr_profile.txt");
             FILE *f = fopen(pn, "w");
             if (!f) continue;
             fprintf(f, "# %llu samples; columns: count, address for addr2line (image base 0x140000000)\n", (unsigned long long)total);
@@ -438,7 +695,7 @@ static DWORD WINAPI profiler_thread(void *p) {
             }
             for (int k = 0; k < PROF_SLOTS; k++) cprof[k].n &= 0x7FFFFFFFu;
             for (int k = 0; k < 64 && modprof[k].mod; k++) {
-                char nm[MAX_PATH] = "?"; GetModuleFileNameA(modprof[k].mod, nm, sizeof nm);
+                char nm[PLAT_PATH_MAX] = "?"; GetModuleFileNameA(modprof[k].mod, nm, sizeof nm);
                 const char *bn = strrchr(nm, '\\'); bn = bn ? bn + 1 : nm;
                 fprintf(f, "# module %s: %u samples, threads", bn, modprof[k].n);
                 for (int t = 0; t < 64; t++) if (modprof[k].thread_mask >> t & 1) fprintf(f, " %s", tregs[t].name);
@@ -455,50 +712,54 @@ static DWORD WINAPI profiler_thread(void *p) {
     }
     return 0;
 }
+#else
+static int profiler_thread(void *p) { (void)p; return 0; }
+#endif
 /* MNR_TIMELINE=<s> (debug): <s> seconds after the race began, record 3 s of every blocking call over 50 us on every
  * guest thread (what, caller, how long) and the command processor's waits and flips, then write mnr_timeline.txt:
  * shows which wait each frame's critical path runs through */
-typedef struct { LONGLONG t0, t1; const char *th, *what; uint32_t lr, arg; } tl_ev_t;
+typedef struct { int64_t t0, t1; const char *th, *what; uint32_t lr, arg; } tl_ev_t;
 #define TL_MAX (1 << 20)
 static tl_ev_t *tl_ev; static volatile long tl_n; volatile int tl_state;   /* 1: recording */
-static LONGLONG tl_us50;
-void tl_rec(const char *what, LONGLONG t0, LONGLONG t1, uint32_t lr, uint32_t arg) {
+static int64_t tl_us50;
+void tl_rec(const char *what, int64_t t0, int64_t t1, uint32_t lr, uint32_t arg) {
     if (tl_state != 1 || t1 - t0 < tl_us50) return;
-    long i = InterlockedIncrement(&tl_n) - 1; if (i >= TL_MAX) return;
+    long i = PLAT_ATOMIC_INC(&tl_n) - 1; if (i >= TL_MAX) return;
     tl_ev[i].t0 = t0; tl_ev[i].t1 = t1; tl_ev[i].th = my_treg && my_treg->name ? my_treg->name : "?"; tl_ev[i].what = what; tl_ev[i].lr = lr; tl_ev[i].arg = arg;
 }
 void tl_mark(const char *what, uint32_t arg) {   /* an instant (recorded whatever its length; leaves the threshold alone for other threads) */
     if (tl_state != 1) return;
-    LARGE_INTEGER t; QueryPerformanceCounter(&t);
-    long i = InterlockedIncrement(&tl_n) - 1; if (i >= TL_MAX) return;
-    tl_ev[i].t0 = tl_ev[i].t1 = t.QuadPart; tl_ev[i].th = my_treg && my_treg->name ? my_treg->name : "?"; tl_ev[i].what = what; tl_ev[i].lr = 0; tl_ev[i].arg = arg;
+    int64_t t = plat_ticks();
+    long i = PLAT_ATOMIC_INC(&tl_n) - 1; if (i >= TL_MAX) return;
+    tl_ev[i].t0 = tl_ev[i].t1 = t; tl_ev[i].th = my_treg && my_treg->name ? my_treg->name : "?"; tl_ev[i].what = what; tl_ev[i].lr = 0; tl_ev[i].arg = arg;
 }
-static DWORD WINAPI tl_thread(void *p) {
-    while (!race_began) Sleep(100);
-    Sleep((DWORD)(uintptr_t)p * 1000);
-    LARGE_INTEGER f, t0, t; QueryPerformanceFrequency(&f); tl_us50 = f.QuadPart / 20000;
-    tl_ev = calloc(TL_MAX, sizeof *tl_ev); QueryPerformanceCounter(&t0); tl_state = 1;
-    { const char *e = strchr(getenv("MNR_TIMELINE"), ','); Sleep(e ? (DWORD)atoi(e + 1) * 1000 : 3000); }   /* MNR_TIMELINE=<s>,<length s> */
-    tl_state = 2; Sleep(50);
+static int tl_thread(void *p) {
+    while (!race_began) plat_sleep_ms(100);
+    plat_sleep_ms((uint32_t)(uintptr_t)p * 1000);
+    int64_t f = plat_ticks_freq(), t0; tl_us50 = f / 20000;
+    tl_ev = calloc(TL_MAX, sizeof *tl_ev); t0 = plat_ticks(); tl_state = 1;
+    { const char *e = strchr(getenv("MNR_TIMELINE"), ','); plat_sleep_ms(e ? (uint32_t)atoi(e + 1) * 1000 : 3000); }   /* MNR_TIMELINE=<s>,<length s> */
+    tl_state = 2; plat_sleep_ms(50);
     FILE *o = fopen("mnr_timeline.txt", "w"); if (!o) return 0;
     long n = tl_n < TL_MAX ? tl_n : TL_MAX;
     for (long i = 0; i < n; i++) { tl_ev_t *e = &tl_ev[i];
-        fprintf(o, "%.0f %.0f %s|%s|0x%08x|0x%x\n", (e->t0 - t0.QuadPart) * 1e6 / f.QuadPart, (e->t1 - t0.QuadPart) * 1e6 / f.QuadPart, e->th, e->what, e->lr, e->arg); }
+        fprintf(o, "%.0f %.0f %s|%s|0x%08x|0x%x\n", (e->t0 - t0) * 1e6 / f, (e->t1 - t0) * 1e6 / f, e->th, e->what, e->lr, e->arg); }
     fclose(o); printf("[timeline] %ld events written to mnr_timeline.txt\n", n);
     return 0;
 }
 /* MNR_SPU_SAMPLE=<s> (debug): once the race began, sample the SPURS job chain thread's host instruction pointer
  * every ms for <s> seconds and write mnr_samples.txt (mnr.exe offset, count; llvm-addr2line -i -e mnr.exe
  * 0x140000000+offset names the spu_p_*.c line, one line per SPU instruction) */
-static DWORD WINAPI spu_sample_thread(void *p) {
-    while (!race_began) Sleep(100);
+#ifdef _WIN32   /* TODO(linux): Windows-only debug sampler (SuspendThread/GetThreadContext) */
+static int spu_sample_thread(void *p) {
+    while (!race_began) plat_sleep_ms(100);
     HANDLE h = NULL;
-    for (long t = 0; t < treg_count && t < 128; t++) if (tregs[t].name && !strcmp(tregs[t].name, "SPURS job chain")) h = tregs[t].h;
+    for (long t = 0; t < treg_count && t < 128; t++) if (tregs[t].name && !strcmp(tregs[t].name, "SPURS job chain")) h = (HANDLE)plat_thread_native(tregs[t].h);
     if (!h) return 0;
     enum { N = 1 << 16 }; static uint64_t key[N]; static uint32_t cnt[N];
     uint64_t base = (uint64_t)GetModuleHandleA(NULL); long total = 0;
     timeBeginPeriod(1);
-    for (DWORD end = GetTickCount() + (DWORD)(uintptr_t)p * 1000; GetTickCount() < end; Sleep(1)) {
+    for (DWORD end = plat_tick_ms32() + (DWORD)(uintptr_t)p * 1000; plat_tick_ms32() < end; plat_sleep_ms(1)) {
         if (SuspendThread(h) == (DWORD)-1) break;
         CONTEXT cx; cx.ContextFlags = CONTEXT_CONTROL;
         if (GetThreadContext(h, &cx)) {
@@ -514,6 +775,9 @@ static DWORD WINAPI spu_sample_thread(void *p) {
     fclose(o); printf("[sample] %ld samples of the SPURS job chain written to mnr_samples.txt\n", total);
     return 0;
 }
+#else
+static int spu_sample_thread(void *p) { (void)p; return 0; }
+#endif
 static void gcm_cp_report(void);
 /* every guest thread's state: where it is, the import/syscall it waits in, its recent calls. F9 in the game
  * window writes this to <MNR>/logs/dump_<time>.txt (for hangs: press it while stuck) */
@@ -540,26 +804,27 @@ void mnr_print_thread_states(FILE *o) {
         else fprintf(o, "    %s: running (lr 0x%08llx)\n", r->name ? r->name : "?", (unsigned long long)r->ctx->lr);
     }
 }
-static DWORD WINAPI dump_to_file(void *p) {
+static int dump_to_file(void *p) {
     (void)p;
-    char dir[MAX_PATH], path[MAX_PATH]; SYSTEMTIME st; GetLocalTime(&st);
-    snprintf(dir, sizeof dir, "%s\\logs", mnr_root); CreateDirectoryA(dir, NULL);
-    snprintf(path, sizeof path, "%s\\dump_%04d%02d%02d_%02d%02d%02d.txt", dir, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX]; plat_datetime_t st; plat_local_time(&st);
+    snprintf(dir, sizeof dir, "%s" PSEP "logs", mnr_root); plat_mkdir(dir);
+    snprintf(path, sizeof path, "%s" PSEP "dump_%04d%02d%02d_%02d%02d%02d.txt", dir, st.year, st.month, st.day, st.hour, st.minute, st.second);
     FILE *f = fopen(path, "w");
     if (f) {
         mnr_dump_threads(f);
         log_state(f);
         /* the host call stack of every guest thread (where a thread blocked inside Windows: module+offset; for
          * mnr.exe, llvm-addr2line -f -e mnr.exe <0x140000000 + offset>) */
+#ifdef _WIN32   /* TODO(linux): native thread stacks (SuspendThread/GetThreadContext/RtlVirtualUnwind) are Windows-only */
         fprintf(f, "\n===== native stacks =====\n");
         for (long t = 0; t < treg_count && t < 128; t++) {
-            HANDLE h = tregs[t].h;
+            HANDLE h = (HANDLE)plat_thread_native(tregs[t].h);
             if (!h || GetThreadId(h) == GetCurrentThreadId() || SuspendThread(h) == (DWORD)-1) continue;
             CONTEXT cx; cx.ContextFlags = CONTEXT_FULL;
             fprintf(f, "-- %s:", tregs[t].name ? tregs[t].name : "?");
             if (GetThreadContext(h, &cx)) {
                 for (int d = 0; d < 24 && cx.Rip; d++) {
-                    HMODULE m = NULL; char mn[MAX_PATH] = "?";
+                    HMODULE m = NULL; char mn[PLAT_PATH_MAX] = "?";
                     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)cx.Rip, &m) && m) {
                         GetModuleFileNameA(m, mn, sizeof mn); const char *b = strrchr(mn, '\\'); if (b) memmove(mn, b + 1, strlen(b));
                     }
@@ -572,15 +837,17 @@ static DWORD WINAPI dump_to_file(void *p) {
             fprintf(f, "\n");
             ResumeThread(h);
         }
+#endif
         fclose(f); printf("[dump] thread states written to %s\n", path);
     }
     return 0;
 }
-void mnr_request_dump(void) { CreateThread(NULL, 0, dump_to_file, NULL, 0, NULL); }
-static DWORD WINAPI f9_thread(void *p) {   /* F9 with the console in front (another process's window, so polled) */
+void mnr_request_dump(void) { plat_thread_create(NULL, dump_to_file, NULL, 0, 0); }
+#ifdef _WIN32
+static int f9_thread(void *p) {   /* F9 with the console in front (another process's window, so polled) */
     (void)p; HWND con = GetConsoleWindow(); int was = 0;
     for (;;) {
-        Sleep(50);
+        plat_sleep_ms(50);
         HWND fg = GetForegroundWindow();
         int down = con && fg == con && (GetAsyncKeyState(VK_F9) & 0x8000);   /* the game window handles F9 itself (present.c) */
         if (down && !was) mnr_request_dump();
@@ -589,9 +856,30 @@ static DWORD WINAPI f9_thread(void *p) {   /* F9 with the console in front (anot
     }
     return 0;
 }
-static DWORD WINAPI watchdog_thread(void *p) {   /* MNR_DUMP_AFTER=<s>, optionally MNR_DUMP_REPEAT=<s> */
+#else
+/* TODO(linux): SDL backend (step 3.x): the F9 key. Until then (and for runs without a window), MNR_DUMP_ON_SIGUSR1=1: `kill -USR1 <pid>`
+ * writes the same thread dump (logs/dump_<time>.txt). The signal handler only sets a flag; this thread, which ticks anyway
+ * on Windows (it also flushes the log there), writes the file, since the dump is not signal-safe. */
+static volatile sig_atomic_t dump_signalled;
+static void dump_on_signal(int sig) { (void)sig; dump_signalled = 1; }
+static int f9_thread(void *p) {
+    (void)p;
+    const char *e = getenv("MNR_DUMP_ON_SIGUSR1");
+    if (!e || !*e || *e == '0') return 0;
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_handler = dump_on_signal; sigemptyset(&sa.sa_mask); sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0) return 0;
+    printf("[dump] kill -USR1 %lu writes the thread dump to logs/\n", plat_process_id());
+    for (;;) {
+        plat_sleep_ms(50);
+        if (dump_signalled) { dump_signalled = 0; dump_to_file(NULL); fflush(stdout); }
+    }
+    return 0;
+}
+#endif
+static int watchdog_thread(void *p) {   /* MNR_DUMP_AFTER=<s>, optionally MNR_DUMP_REPEAT=<s> */
     unsigned after = (unsigned)(uintptr_t)p, rep = getenv("MNR_DUMP_REPEAT") ? (unsigned)atoi(getenv("MNR_DUMP_REPEAT")) : 0;
-    Sleep(after * 1000);
+    plat_sleep_ms(after * 1000);
     for (;;) {
         fprintf(stderr, "\n===== watchdog: %ld guest threads after %u s =====\n", treg_count, after);
         gcm_cp_report();
@@ -611,12 +899,12 @@ static DWORD WINAPI watchdog_thread(void *p) {   /* MNR_DUMP_AFTER=<s>, optional
         }
         fflush(stderr);
         if (!rep) break;
-        Sleep(rep * 1000); after += rep;
+        plat_sleep_ms(rep * 1000); after += rep;
     }
     return 0;
 }
 
-static DWORD WINAPI ppu_thread_main(void *p) {
+static int ppu_thread_main(void *p) {
     pthr_t *t = p;
     crash_ctx = &t->ctx;
     thread_register(&t->ctx, t->name);
@@ -639,8 +927,7 @@ static uint32_t ppu_thread_spawn(uint32_t opd, uint64_t arg, uint32_t stack, con
     t->ctx.thread_id = id;
     snprintf(t->name, sizeof t->name, "%s", name);
     printf("[thread] create 0x%08x '%s' entry 0x%08x stack 0x%x\n", id, name, t->entry, stack);
-    t->h = CreateThread(NULL, 64 << 20, ppu_thread_main, t, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL);
-    return t->h ? id : 0;
+    return plat_thread_create(&t->h, ppu_thread_main, t, 64 << 20, PLAT_THREAD_STACK_RESERVE) ? id : 0;
 }
 static void sys_ppu_thread_create(ctx_t *c) {   /* (u64 *id, opd entry, u64 arg, prio, stacksize, flags, name) */
     uint32_t opd = ARG32(1), stack = ARG32(4) ? ARG32(4) : 0x10000;
@@ -663,16 +950,16 @@ static void ppu_thread_exit(ctx_t *c) {   /* syscall 41 and sysPrxForUser::sys_p
     if (c->thread_id == 0) { printf("main thread exit(0x%llx)\n", (unsigned long long)ARG(0)); fflush(stdout); exit(0); }
     ((pthr_t *)kobj_get((uint32_t)c->thread_id))->exit_value = ARG(0);
     printf("[thread] exit 0x%08llx\n", (unsigned long long)c->thread_id);
-    ExitThread(0);
+    plat_thread_exit();
 }
 static void sys_ppu_thread_get_id_r(ctx_t *c) { st_u64(ARG32(0), c->thread_id ? c->thread_id : 0x01000500); RET(0); }
 
-static void sys_lwmutex_lock(ctx_t *c) { EnterCriticalSection(lwmutex_cs(ARG32(0))); RET(0); }
-static void sys_lwmutex_unlock(ctx_t *c) { LeaveCriticalSection(lwmutex_cs(ARG32(0))); RET(0); }
-static void sys_lwmutex_trylock(ctx_t *c) { RET(TryEnterCriticalSection(lwmutex_cs(ARG32(0))) ? 0 : CELL_EBUSY); }
+static void sys_lwmutex_lock(ctx_t *c) { plat_mutex_lock(lwmutex_cs(ARG32(0))); RET(0); }
+static void sys_lwmutex_unlock(ctx_t *c) { plat_mutex_unlock(lwmutex_cs(ARG32(0))); RET(0); }
+static void sys_lwmutex_trylock(ctx_t *c) { RET(plat_mutex_trylock(lwmutex_cs(ARG32(0))) ? 0 : CELL_EBUSY); }
 static void sys_lwcond_create(ctx_t *c) {   /* (lwcond *, lwmutex *, attr *) */
     hlwcond_t *cv = aobj_get(ARG32(0), sizeof(hlwcond_t));
-    InitializeConditionVariable(&cv->cv);
+    plat_cond_init(&cv->cv);
     cv->lwmutex = ARG32(1);
     st_u32(ARG32(0), ARG32(1));   /* sys_lwcond_t: lwmutex pointer first */
     RET(0);
@@ -680,38 +967,38 @@ static void sys_lwcond_create(ctx_t *c) {   /* (lwcond *, lwmutex *, attr *) */
 static void sys_lwcond_wait(ctx_t *c) {   /* (lwcond *, timeout usec) */
     hlwcond_t *cv = aobj_get(ARG32(0), sizeof(hlwcond_t));
     uint32_t mtx = cv->lwmutex ? cv->lwmutex : ld_u32(ARG32(0));
-    BOOL ok = SleepConditionVariableCS(&cv->cv, lwmutex_cs(mtx), wait_ms(ARG(1)));
+    int ok = plat_cond_wait(&cv->cv, lwmutex_cs(mtx), wait_ms(ARG(1)));
     RET(ok ? 0 : CELL_ETIMEDOUT);
 }
-static void sys_lwcond_signal(ctx_t *c) { WakeConditionVariable(&((hlwcond_t *)aobj_get(ARG32(0), sizeof(hlwcond_t)))->cv); RET(0); }
-static void sys_lwcond_signal_all(ctx_t *c) { WakeAllConditionVariable(&((hlwcond_t *)aobj_get(ARG32(0), sizeof(hlwcond_t)))->cv); RET(0); }
+static void sys_lwcond_signal(ctx_t *c) { plat_cond_signal(&((hlwcond_t *)aobj_get(ARG32(0), sizeof(hlwcond_t)))->cv); RET(0); }
+static void sys_lwcond_signal_all(ctx_t *c) { plat_cond_broadcast(&((hlwcond_t *)aobj_get(ARG32(0), sizeof(hlwcond_t)))->cv); RET(0); }
 
 /* kernel mutex / cond / semaphore objects (syscalls) */
-typedef struct { CRITICAL_SECTION cs; } kmutex_t;
-typedef struct { CONDITION_VARIABLE cv; kmutex_t *m; } kcond_t;
-static void ksys_mutex_create(ctx_t *c) { kmutex_t *m = calloc(1, sizeof *m); InitializeCriticalSection(&m->cs); st_u32(ARG32(0), kobj_new(m, 0x85000000)); RET(0); }
-static void ksys_mutex_lock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); if (!m) { RET(CELL_ESRCH); return; } EnterCriticalSection(&m->cs); RET(0); }
-static void ksys_mutex_trylock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); RET(m && TryEnterCriticalSection(&m->cs) ? 0 : CELL_EBUSY); }
-static void ksys_mutex_unlock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); if (m) LeaveCriticalSection(&m->cs); RET(0); }
+typedef struct { plat_mutex_t cs; } kmutex_t;
+typedef struct { plat_cond_t cv; kmutex_t *m; } kcond_t;
+static void ksys_mutex_create(ctx_t *c) { kmutex_t *m = calloc(1, sizeof *m); plat_mutex_init(&m->cs); st_u32(ARG32(0), kobj_new(m, 0x85000000)); RET(0); }
+static void ksys_mutex_lock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); if (!m) { RET(CELL_ESRCH); return; } plat_mutex_lock(&m->cs); RET(0); }
+static void ksys_mutex_trylock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); RET(m && plat_mutex_trylock(&m->cs) ? 0 : CELL_EBUSY); }
+static void ksys_mutex_unlock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); if (m) plat_mutex_unlock(&m->cs); RET(0); }
 static void ksys_cond_create(ctx_t *c) {   /* (*cond_id, mutex_id, attr) */
-    kcond_t *k = calloc(1, sizeof *k); InitializeConditionVariable(&k->cv); k->m = kobj_get(ARG32(1));
+    kcond_t *k = calloc(1, sizeof *k); plat_cond_init(&k->cv); k->m = kobj_get(ARG32(1));
     st_u32(ARG32(0), kobj_new(k, 0x86000000)); RET(0);
 }
 static void ksys_cond_wait(ctx_t *c) {
     kcond_t *k = kobj_get(ARG32(0));
     if (!k || !k->m) { RET(CELL_ESRCH); return; }
-    RET(SleepConditionVariableCS(&k->cv, &k->m->cs, wait_ms(ARG(1))) ? 0 : CELL_ETIMEDOUT);
+    RET(plat_cond_wait(&k->cv, &k->m->cs, wait_ms(ARG(1))) ? 0 : CELL_ETIMEDOUT);
 }
-typedef struct { HANDLE h; } ksema_t;
+typedef struct { plat_sema_t *h; } ksema_t;
 static void ksys_sema_create(ctx_t *c) {   /* (*sem_id, attr, initial, max) */
     ksema_t *s = calloc(1, sizeof *s);
-    s->h = CreateSemaphoreA(NULL, (LONG)ARG32(2), (LONG)ARG32(3), NULL);
+    s->h = plat_sema_create(ARG32(2), ARG32(3));
     st_u32(ARG32(0), kobj_new(s, 0x96000000)); RET(0);
 }
 static void ksys_sema_wait(ctx_t *c) {
     ksema_t *s = kobj_get(ARG32(0));
     if (!s) { RET(CELL_ESRCH); return; }
-    RET(WaitForSingleObject(s->h, wait_ms(ARG(1))) == WAIT_OBJECT_0 ? 0 : CELL_ETIMEDOUT);
+    RET(plat_sema_wait(s->h, wait_ms(ARG(1))) ? 0 : CELL_ETIMEDOUT);
 }
 
 /* ------------------------------------------------------------------ video out */
@@ -778,13 +1065,13 @@ static void gcm_map(uint32_t ea, uint32_t io, uint32_t size) {
 
 static uint32_t gcm_ea_to_io(uint32_t ea) { uint32_t io; return gcm_ea_to_io_fast(ea, &io) ? io : 0xFFFFFFFF; }
 volatile int gcm_frame_ticked;   /* the game's frame lock (label 68) was paced here since the last flip */
-static volatile LONGLONG gcm_wrap_qpc; static volatile long gcm_wraps;   /* time the CPU waited in ring wraps */
+static volatile int64_t gcm_wrap_qpc; static volatile long gcm_wraps;   /* time the CPU waited in ring wraps */
 #define GCM_SEG 0x40000u
 static void gcm_callback(ctx_t *c) {   /* context full: (context*, count) -> jump back to the start, like libgcm */
     uint32_t ctx = ARG32(0), begin = ld_u32(ctx), cur = ld_u32(ctx + 8);
     { static int n; static int on = -1; if (on < 0) on = getenv("MNR_GCM_CALLLOG") != NULL; if (on && n++ < 400) printf("[gcmwrap] flip %ld ctx 0x%x begin 0x%x end 0x%x cur 0x%x need %u\n", (long)rsx_flips, ctx, begin, ld_u32(ctx + 4), cur, ARG32(1)); }
     uint32_t begin_io = gcm_ea_to_io(begin), cur_io = gcm_ea_to_io(cur);
-    LARGE_INTEGER w0; QueryPerformanceCounter(&w0);
+    int64_t w0 = plat_ticks();
     /* The main context's ring (2 MB) is used in 256 KB segments, as RPCS3 does: at each segment's end the commands
      * so far are flushed (put = the jump into the next segment) and the CPU waits only until the processor has left
      * the segment it is about to fill. Waiting for the whole ring to drain at every wrap made the CPU and the GPU
@@ -803,9 +1090,9 @@ static void gcm_callback(ctx_t *c) {   /* context full: (context*, count) -> jum
         for (int i = 0; i < 20000; i++) {                /* the processor must be out of the segment to be overwritten */
             uint32_t g = ld_u32(GCM_CONTROL + 4);
             if (g - next_io >= GCM_SEG) break;
-            if (i < 200) SwitchToThread(); else Sleep(1);
+            if (i < 200) plat_yield(); else plat_sleep_ms(1);
         }
-        { LARGE_INTEGER w1; QueryPerformanceCounter(&w1); gcm_wrap_qpc += w1.QuadPart - w0.QuadPart; gcm_wraps++; }
+        { int64_t w1 = plat_ticks(); gcm_wrap_qpc += w1 - w0; gcm_wraps++; }
         st_u32(ctx + 4, end); st_u32(ctx + 8, next);
         RET(0);
         return;
@@ -819,27 +1106,27 @@ static void gcm_callback(ctx_t *c) {   /* context full: (context*, count) -> jum
          * black, with most of their draws and state missing). */
         if (cur_io != 0xFFFFFFFF && ld_u32(GCM_CONTROL + 4) != cur_io) {
             st_u32(GCM_CONTROL, cur_io);
-            for (int i = 0; i < 20000 && ld_u32(GCM_CONTROL + 4) != cur_io; i++) { if (i < 200) SwitchToThread(); else Sleep(1); }
+            for (int i = 0; i < 20000 && ld_u32(GCM_CONTROL + 4) != cur_io; i++) { if (i < 200) plat_yield(); else plat_sleep_ms(1); }
         }
         st_u32(GCM_CONTROL, begin_io);                   /* put = begin: the processor follows the jump */
-        for (int i = 0; i < 5000 && ld_u32(GCM_CONTROL + 4) != begin_io; i++) { if (i < 200) SwitchToThread(); else Sleep(1); }   /* drained */
+        for (int i = 0; i < 5000 && ld_u32(GCM_CONTROL + 4) != begin_io; i++) { if (i < 200) plat_yield(); else plat_sleep_ms(1); }   /* drained */
     }
-    { LARGE_INTEGER w1; QueryPerformanceCounter(&w1); gcm_wrap_qpc += w1.QuadPart - w0.QuadPart; gcm_wraps++; }   /* ([perf] lines) */
+    { int64_t w1 = plat_ticks(); gcm_wrap_qpc += w1 - w0; gcm_wraps++; }   /* ([perf] lines) */
     st_u32(ctx + 8, begin);                              /* current = begin */
     RET(0);
 }
 
 volatile long fs_movies_open;   /* Bink movie files open */
-volatile ULONGLONG nis_hold_until;
-volatile ULONGLONG autodrive_file_tick;   /* MNR_AUTODRIVE_AFTER=<file>:<s>: when that file was opened (0: not yet) */   /* MNR_AUTOPRESS_NOSKIP: no automatic presses until this tick (an in-engine cutscene began) */
-volatile LONGLONG fs_movie_read_qpc;   /* last read from one: a movie plays while it keeps streaming */
+volatile uint64_t nis_hold_until;
+volatile uint64_t autodrive_file_tick;   /* MNR_AUTODRIVE_AFTER=<file>:<s>: when that file was opened (0: not yet) */   /* MNR_AUTOPRESS_NOSKIP: no automatic presses until this tick (an in-engine cutscene began) */
+volatile int64_t fs_movie_read_qpc;   /* last read from one: a movie plays while it keeps streaming */
 static volatile long lbl_acq, lbl_wait, lbl_rel, lbl_rel_1337;   /* MNR_LABEL_STATS: label 68 traffic per second */
 static void label_stats(void) {
     static int on = -1; if (on < 0) on = getenv("MNR_LABEL_STATS") != NULL;
     if (!on) return;
-    static LARGE_INTEGER t0, f; LARGE_INTEGER t; if (!f.QuadPart) { QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0); }
-    QueryPerformanceCounter(&t);
-    if (t.QuadPart - t0.QuadPart >= f.QuadPart) {
+    static int64_t t0; int64_t f = plat_ticks_freq(); if (!t0) t0 = plat_ticks();
+    int64_t t = plat_ticks();
+    if (t - t0 >= f) {
         printf("[label68] per s: %ld acquires (%ld waited), %ld releases (%ld of 0x1337), flips %ld\n", lbl_acq, lbl_wait, lbl_rel, lbl_rel_1337, (long)gcm_flips);
         lbl_acq = lbl_wait = lbl_rel = lbl_rel_1337 = 0; t0 = t;
     }
@@ -856,49 +1143,49 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
          * frame (on the console Bink decodes asynchronously on the SPUs), so the 30 Hz wait slowed movies ~3x.
          * The game's own rendering stays locked at 30. */
         {   static int keep = -1; if (keep < 0) keep = getenv("MNR_MOVIE_WAIT") != NULL;
-            LARGE_INTEGER q, qf; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&qf);
-            if (!keep && fs_movies_open > 0 && (q.QuadPart - fs_movie_read_qpc) < 2 * qf.QuadPart) { st_u32(GCM_LABELS + *sem_off, arg); break; }   /* read in the last 2 s (Bink reads in bursts) */
+            int64_t q = plat_ticks(), qf = plat_ticks_freq();
+            if (!keep && fs_movies_open > 0 && (q - fs_movie_read_qpc) < 2 * qf) { st_u32(GCM_LABELS + *sem_off, arg); break; }   /* read in the last 2 s (Bink reads in bursts) */
         }
         { static int n; if (*sem_off != 0x10 && n++ < 12) printf("[gcm] semaphore acquire (flip %ld): label 0x%x = 0x%x (now 0x%x)\n", *sem_off, arg, ld_u32(GCM_LABELS + *sem_off)); }
         /* The game's flips wait on label 68 = 0x1337, which its vblank handler writes on every second vblank:
          * that is the console's 30 fps lock for gameplay (videos and loading flip without it). Bounded so a
          * label nobody writes can't hang the command processor. */
-        LARGE_INTEGER f, t0, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+        int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t;
         static int handlers = -1; if (handlers < 0) handlers = getenv("MNR_VBLANK_HANDLER") != NULL;
         if (!handlers && ld_u32(GCM_LABELS + *sem_off) != arg) {
             /* without the game's vblank handler, the label it would set on every second vblank is set here, on a
              * 30 Hz grid: the flip waits for the next tick, then goes ahead (videos and loading never wait) */
             /* MNR_FPS_CAP (the launcher's frame-rate setting) sets the grid instead: the game measures its frame
              * time, so at 60 it runs at normal speed with twice the frames (like its handler writing every vblank) */
-            static LONGLONG fps = -1; if (fps < 0) { const char *e = getenv("MNR_FPS_CAP"); fps = e && atoi(e) > 0 ? atoi(e) : 30; }
-            static LARGE_INTEGER next; LONGLONG tick = f.QuadPart / fps;
-            if (!next.QuadPart || t0.QuadPart - next.QuadPart > tick) next.QuadPart = t0.QuadPart;
+            static int64_t fps = -1; if (fps < 0) { const char *e = getenv("MNR_FPS_CAP"); fps = e && atoi(e) > 0 ? atoi(e) : 30; }
+            static int64_t next; int64_t tick = f / fps;
+            if (!next || t0 - next > tick) next = t0;
             for (;;) {
-                QueryPerformanceCounter(&t); if (t.QuadPart >= next.QuadPart) break;
-                if (rsx_lazy_req) rsx_d3d_lazy_service();
+                t = plat_ticks(); if (t >= next) break;
+                RSX_LAZY_SERVICE();
                 rsx_cp_state = "semaphore acquire (30 Hz tick)";
-                if ((next.QuadPart - t.QuadPart) * 1000 / f.QuadPart > 1) Sleep(1); else SwitchToThread();
+                if ((next - t) * 1000 / f > 1) plat_sleep_ms(1); else plat_yield();
             }
-            next.QuadPart += tick; gcm_frame_ticked = 1;   /* (rsx.c wait_vblank: this frame is paced already) */
+            next += tick; gcm_frame_ticked = 1;   /* (rsx.c wait_vblank: this frame is paced already) */
             st_u32(GCM_LABELS + *sem_off, arg);
         }
         while (ld_u32(GCM_LABELS + *sem_off) != arg) {
-            if (rsx_lazy_req) rsx_d3d_lazy_service();
-            QueryPerformanceCounter(&t);
-            if ((t.QuadPart - t0.QuadPart) * 1000 / f.QuadPart > 200) {
+            RSX_LAZY_SERVICE();
+            t = plat_ticks();
+            if ((t - t0) * 1000 / f > 200) {
                 static int warned; if (warned++ < 5) printf("[gcm] semaphore acquire timed out: label 0x%x = 0x%x, waiting for 0x%x\n", *sem_off, ld_u32(GCM_LABELS + *sem_off), arg);
                 break;
             }
             rsx_cp_state = "semaphore acquire";
-            SwitchToThread();
+            plat_yield();
         }
         break;
     }
     case 0x006c: case 0x1d74: if (*sem_off == 0x440) { lbl_rel++; if (arg == 0x1337) lbl_rel_1337++; } st_u32(GCM_LABELS + *sem_off, arg);  /* SEMAPHORE_RELEASE */
-        WakeByAddressAll(gp(GCM_LABELS + *sem_off)); break;   /* a thread may sleep on the label (sys_timer_usleep below) */
+        plat_wake32_all(gp(GCM_LABELS + *sem_off)); break;   /* a thread may sleep on the label (sys_timer_usleep below) */
     case 0x1d70:                                                          /* BACK_END_WRITE_SEMAPHORE_RELEASE */
         st_u32(GCM_LABELS + *sem_off, (arg & 0xff00ff00) | ((arg & 0xff) << 16) | ((arg >> 16) & 0xff));
-        WakeByAddressAll(gp(GCM_LABELS + *sem_off));
+        plat_wake32_all(gp(GCM_LABELS + *sem_off));
         break;
     }
 }
@@ -917,7 +1204,7 @@ volatile const char *rsx_cp_state = "idle";
 static void gcm_cp_report(void) {
     fprintf(stderr, "-- RSX command processor: %s, get 0x%x put 0x%x ref 0x%x\n", rsx_cp_state, ld_u32(GCM_CONTROL + 4), ld_u32(GCM_CONTROL), ld_u32(GCM_CONTROL + 8));
 }
-static DWORD WINAPI gcm_thread(void *p) {
+static int gcm_thread(void *p) {
     thread_register(&cp_ctx_prof, "RSX command processor");   /* for the profiler and dumps */
     uint32_t sem_off = 0, call_stack[8], sp = 0;
     /* get is kept here and published to the control block only when the processor catches up with put, before a
@@ -925,27 +1212,27 @@ static DWORD WINAPI gcm_thread(void *p) {
      * writes (the two threads kept taking the line from each other) */
     uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
     for (;;) {
-        if (rsx_lazy_req) rsx_d3d_lazy_service();   /* another thread touched a surface the GPU owns */
+        RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
         { uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g; }   /* get set from outside (a ring reset): follow it */
         uint32_t put = ld_u32(GCM_CONTROL);
         if (get != pub && (get == put || !(++packets & 63))) st_u32(GCM_CONTROL + 4, pub = get);
         {   /* new commands published: SPU jobs launched before them (their output is vertex data) must be done */
-            static uint32_t last_put = 0xFFFFFFFF; static long need; static int spins;
+            static uint32_t last_put = 0xFFFFFFFF; static int32_t need; static int spins;
             if (put != last_put) { last_put = put; need = spu_async_launched; }
             if (spu_async_done < need) {   /* spin a little, then sleep until a worker finishes one (at most 1 ms: lazy requests) */
                 rsx_cp_state = "waiting for SPU jobs";
-                LARGE_INTEGER a, b; QueryPerformanceCounter(&a);
-                if (spins++ < 64) SwitchToThread();
-                else { long cur = spu_async_done; if (cur < need) WaitOnAddress((volatile void *)&spu_async_done, &cur, sizeof cur, 1); }
-                QueryPerformanceCounter(&b); tl_rec("rsx waits for SPU jobs", a.QuadPart, b.QuadPart, 0, 0);
+                int64_t a = plat_ticks(), b;
+                if (spins++ < 64) plat_yield();
+                else { int32_t cur = spu_async_done; if (cur < need) plat_wait32(&spu_async_done, (uint32_t)cur, 1); }
+                b = plat_ticks(); tl_rec("rsx waits for SPU jobs", a, b, 0, 0);
                 continue;
             }
             spins = 0;
         }
-        if (get == put) { rsx_cp_state = "idle (get == put)"; LARGE_INTEGER a, b; QueryPerformanceCounter(&a); Sleep(1); QueryPerformanceCounter(&b); tl_rec("rsx idle", a.QuadPart, b.QuadPart, 0, get); continue; }
+        if (get == put) { rsx_cp_state = "idle (get == put)"; int64_t a = plat_ticks(), b; plat_sleep_ms(1); b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
         rsx_cp_state = "processing";
         uint32_t ea = gcm_io_to_ea(get);
-        if (!ea) { fprintf(stderr, "[gcm] bad get offset 0x%x\n", get); Sleep(100); continue; }
+        if (!ea) { fprintf(stderr, "[gcm] bad get offset 0x%x\n", get); plat_sleep_ms(100); continue; }
         uint32_t cmd = ld_u32(ea);
         if ((cmd & 0xE0000003) == 0x20000000) { get = cmd & 0x1FFFFFFC; continue; }  /* old jump */
         if ((cmd & 3) == 1) { get = cmd & 0xFFFFFFFC; continue; }                    /* jump */
@@ -956,10 +1243,10 @@ static DWORD WINAPI gcm_thread(void *p) {
         if ((method <= 0x0068 && method + 4 * count > 0x0068) || (cmd & 0xFFFC) == 0xFEAC) st_u32(GCM_CONTROL + 4, pub = get);   /* (a semaphore or flip wait may follow: the CPU sees how far we got) */
         for (uint32_t i = 0; i < count; i++) {
             uint32_t m = ninc ? method : method + 4 * i, arg = ld_u32(ea + 4 + 4 * i);
-            if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); LARGE_INTEGER a, b; QueryPerformanceCounter(&a); rsx_flip(arg); QueryPerformanceCounter(&b); tl_rec("rsx flip (pacing + present)", a.QuadPart, b.QuadPart, 0, 0); continue; }
+            if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); int64_t a = plat_ticks(), b; rsx_flip(arg); b = plat_ticks(); tl_rec("rsx flip (pacing + present)", a, b, 0, 0); continue; }
             if (m == 0x1808 && arg) gcm_calllog_draw();
             rsx_method(sc, m, arg);          /* first: surface write-backs at semaphores must land before the label the CPU waits on */
-            if (m == 0x0068 && tl_state == 1) { LARGE_INTEGER a, b; QueryPerformanceCounter(&a); gcm_method(m, arg, &sem_off); QueryPerformanceCounter(&b); tl_rec("rsx semaphore acquire", a.QuadPart, b.QuadPart, 0, sem_off); }
+            if (m == 0x0068 && tl_state == 1) { int64_t a = plat_ticks(), b; gcm_method(m, arg, &sem_off); b = plat_ticks(); tl_rec("rsx semaphore acquire", a, b, 0, sem_off); }
             else gcm_method(m, arg, &sem_off);
         }
         get += 4 + 4 * count;
@@ -969,7 +1256,7 @@ static DWORD WINAPI gcm_thread(void *p) {
 
 static void gcm_init_body(ctx_t *c) {   /* _cellGcmInitBody(CellGcmContextData **ctx, cmdSize, ioSize, ioAddress) */
     uint32_t cmd_size = ARG32(1), io_size = ARG32(2), io_addr = ARG32(3);
-    VirtualAlloc(guest_mem + RSX_LOCAL, 0x10000000, MEM_COMMIT, PAGE_READWRITE);
+    plat_mem_commit(guest_mem + RSX_LOCAL, 0x10000000);
     gcm_io_base = io_addr; gcm_io_size = io_size;
     gcm_map(io_addr, 0, io_size);
     gcm_cb_opd = host_register(gcm_callback, "gcm_callback");
@@ -981,7 +1268,7 @@ static void gcm_init_body(ctx_t *c) {   /* _cellGcmInitBody(CellGcmContextData *
     st_u32(ARG32(0), GCM_CONTEXT);
     st_u32(GCM_CONTROL + 0, 0x1000); st_u32(GCM_CONTROL + 4, 0x1000); st_u32(GCM_CONTROL + 8, 0xFFFFFFFF);
     printf("[gcm] init: cmd 0x%x, io 0x%x bytes at 0x%08x\n", cmd_size, io_size, io_addr);
-    CreateThread(NULL, 1 << 20, gcm_thread, NULL, 0, NULL);
+    plat_thread_create(NULL, gcm_thread, NULL, 1 << 20, 0);
     RET(0);
 }
 static void gcm_get_configuration(ctx_t *c) {   /* CellGcmConfig* */
@@ -1022,7 +1309,7 @@ static void gcm_get_report_address(ctx_t *c) { RET(GCM_REPORTS + 16 * ARG32(0));
 static volatile uint32_t gcm_vblank_opd, gcm_flip_opd;
 static volatile long gcm_flips_done;   /* flips the RSX thread presented (rsx_flip -> gcm_flip_presented) */
 void gcm_flip_presented(void) {
-    InterlockedIncrement(&gcm_flips_done);
+    PLAT_ATOMIC_INC(&gcm_flips_done);
 #ifdef G_FLIP_COUNT
     /* what the game's flip handler does (it isn't run: game code on another thread broke rendering): count
      * the flip and record its time, which the game measures its frame time from */
@@ -1034,7 +1321,7 @@ static void vblank_call(ctx_t *c, uint32_t opd, uint64_t a0, uint32_t sp) {
     c->r[1] = sp; c->r[2] = ld_u32(opd + 4); c->r[3] = a0; c->lr = 0;
     dispatch(c, ld_u32(opd), 0);
 }
-static DWORD WINAPI vblank_thread(void *p) {
+static int vblank_thread(void *p) {
     (void)p;
     static ctx_t vctx;
     uint32_t stack = 0x10000, sp = gmalloc(stack + 0x100);
@@ -1043,14 +1330,14 @@ static DWORD WINAPI vblank_thread(void *p) {
     vctx.r[13] = tls + 0x7030;
     vctx.thread_id = kobj_new(NULL, 0x01000000);
     thread_register(&vctx, "_gcm_intr_thread");
-    LARGE_INTEGER f, next, now; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&next);
-    LONGLONG period = f.QuadPart / 60; long flips_seen = 0;
+    int64_t f = plat_ticks_freq(), next = plat_ticks(), now;
+    int64_t period = f / 60; long flips_seen = 0;
     uint32_t top = (sp + stack - 0x70) & ~15u;
     for (;;) {
-        next.QuadPart += period;
-        for (;;) { QueryPerformanceCounter(&now); LONGLONG left = next.QuadPart - now.QuadPart; if (left <= 0) break;
-                   if (left * 1000 / f.QuadPart > 1) Sleep(1); else SwitchToThread(); }
-        if (now.QuadPart - next.QuadPart > 4 * period) next = now;   /* fell far behind (debugger, load): don't burst */
+        next += period;
+        for (;;) { now = plat_ticks(); int64_t left = next - now; if (left <= 0) break;
+                   if (left * 1000 / f > 1) plat_sleep_ms(1); else plat_yield(); }
+        if (now - next > 4 * period) next = now;   /* fell far behind (debugger, load): don't burst */
         long done = gcm_flips_done;
         static int flip_cb = -1; if (flip_cb < 0) flip_cb = getenv("MNR_FLIP_HANDLER") != NULL;   /* normally done at the flip in host code (gcm_flip_presented) */
         if (flip_cb && gcm_flip_opd && done != flips_seen) { flips_seen = done; vblank_call(&vctx, gcm_flip_opd, 1, top); }
@@ -1061,8 +1348,8 @@ static DWORD WINAPI vblank_thread(void *p) {
 }
 static void gcm_start_vblank_thread(void) {
     static volatile long started;
-    if (!getenv("MNR_VBLANK_HANDLER") || InterlockedExchange(&started, 1)) return;   /* off by default: flicker at boot */   /* experimental, off by default: calling them broke rendering mid-race */
-    CreateThread(NULL, 1 << 20, vblank_thread, NULL, 0, NULL);
+    if (!getenv("MNR_VBLANK_HANDLER") || PLAT_ATOMIC_XCHG(&started, 1)) return;   /* off by default: flicker at boot */   /* experimental, off by default: calling them broke rendering mid-race */
+    plat_thread_create(NULL, vblank_thread, NULL, 1 << 20, 0);
 }
 static void gcm_set_vblank_handler(ctx_t *c) {   /* (void (*handler)(u32 head)) */
     gcm_vblank_opd = ARG32(0);
@@ -1088,15 +1375,15 @@ static void gcm_get_tiled_pitch(ctx_t *c) {
  * time blocked in Present (GPU backlog), and the busiest guest threads by CPU time - so any machine's log shows its bottleneck */
 typedef struct { uint32_t hist[256]; long frames; double t0, gpu, pres; long gpuf; uint64_t thr[128], proc; long shc, shus, shskip, shwait; } perf_win_t;
 static perf_win_t perf_w, perf_s;   /* window, session */
-static SRWLOCK perf_lock = SRWLOCK_INIT;
-static double perf_now(void) { static LARGE_INTEGER f; LARGE_INTEGER t; if (!f.QuadPart) QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t); return (double)t.QuadPart / f.QuadPart; }
-static uint64_t ft64(FILETIME a) { return ((uint64_t)a.dwHighDateTime << 32) | a.dwLowDateTime; }
-static uint64_t thr_cpu(HANDLE h) { FILETIME c, e, k, u; return h && GetThreadTimes(h, &c, &e, &k, &u) ? ft64(k) + ft64(u) : 0; }
-static uint64_t proc_cpu(void) { FILETIME c, e, k, u; return GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u) ? ft64(k) + ft64(u) : 0; }
+static plat_rwlock_t perf_lock = PLAT_RWLOCK_INIT;
+static double perf_now(void) { return plat_seconds(); }
+static uint64_t thr_cpu(plat_thread_t *h) { return plat_thread_cpu_100ns(h); }
+static uint64_t proc_cpu(void) { return plat_process_cpu_100ns(); }
 static void perf_start(perf_win_t *w, double now) {
     memset(w->hist, 0, sizeof w->hist); w->frames = 0; w->t0 = now;
-    w->gpu = rsx_d3d_gpu_ms; w->gpuf = rsx_d3d_gpu_frames; w->pres = rsx_d3d_present_ms; w->proc = proc_cpu();
-    w->shc = rsx_d3d_sh_compiles; w->shus = rsx_d3d_sh_compile_us; w->shskip = rsx_d3d_sh_skipped; w->shwait = rsx_d3d_sh_waited;
+    w->proc = proc_cpu();
+    w->gpu = rsx_gpu_gpu_ms; w->gpuf = rsx_gpu_gpu_frames; w->pres = rsx_gpu_present_ms;   /* GPU time, Present time and shader compile counters */
+    w->shc = rsx_gpu_sh_compiles; w->shus = rsx_gpu_sh_compile_us; w->shskip = rsx_gpu_sh_skipped; w->shwait = rsx_gpu_sh_waited;
     for (long t = 0; t < treg_count && t < 128; t++) w->thr[t] = thr_cpu(tregs[t].h);
 }
 static double perf_pct_ms(const perf_win_t *w, double frac) {   /* frame time (ms) that frac of the frames stay under */
@@ -1107,12 +1394,13 @@ static double perf_pct_ms(const perf_win_t *w, double frac) {   /* frame time (m
 static void perf_report(perf_win_t *w, double now, const char *what) {
     double secs = now - w->t0; if (secs <= 0 || w->frames < 2) return;
     long slow = 0; for (int i = 50; i < 256; i++) slow += w->hist[i];
-    SYSTEM_INFO si; GetSystemInfo(&si);
+    int ncpu = plat_cpu_count();
     char busy[512]; int bn = 0;
     {   /* guest threads by name (the job workers share one), busiest first */
         struct { const char *name; double pct; int n; } g[32]; int ng = 0;
         for (long t = 0; t < treg_count && t < 128; t++) {
-            double p = (double)(thr_cpu(tregs[t].h) - w->thr[t]) / (secs * 1e5);   /* 100 ns units -> % of one core */
+            uint64_t c = thr_cpu(tregs[t].h);   /* 0 once the thread has exited (Linux): no share, not a wrapped one */
+            double p = c > w->thr[t] ? (double)(c - w->thr[t]) / (secs * 1e5) : 0;   /* 100 ns units -> % of one core */
             const char *nm = tregs[t].name ? tregs[t].name : "?"; int k = 0;
             while (k < ng && strcmp(g[k].name, nm)) k++;
             if (k == ng) { if (ng == 32) continue; g[ng].name = nm; g[ng].pct = 0; g[ng].n = 0; ng++; }
@@ -1127,16 +1415,17 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
             g[b] = g[--ng];
         }
     }
+    double pres_ms = (rsx_gpu_present_ms - w->pres) / w->frames;
     printf("[perf] %s %.0f s: %.1f fps (1%% low %.1f), %ld frames over 50 ms | Present %.1f ms/frame | "
-           "CPU %.0f%% of %lu cores | busiest: %s\n",
+           "CPU %.0f%% of %d cores | busiest: %s\n",
            what, secs, w->frames / secs, 1000.0 / perf_pct_ms(w, 0.99), slow,
-           (rsx_d3d_present_ms - w->pres) / w->frames,
-           (double)(proc_cpu() - w->proc) / (secs * 1e5 * si.dwNumberOfProcessors),
-           (unsigned long)si.dwNumberOfProcessors, bn ? busy : "-");
+           pres_ms,
+           (double)(proc_cpu() - w->proc) / (secs * 1e5 * ncpu),
+           ncpu, bn ? busy : "-");
     {   /* shader compiles (not disk-cache hits) in the window, and the draws they skipped or held up */
-        long n = rsx_d3d_sh_compiles - w->shc, us = rsx_d3d_sh_compile_us - w->shus, sk = rsx_d3d_sh_skipped - w->shskip, wt = rsx_d3d_sh_waited - w->shwait;
-        static long w0; static LONGLONG q0; LARGE_INTEGER f; QueryPerformanceFrequency(&f);
-        if (gcm_wraps != w0) printf("[perf]   command ring: %ld segment switches, CPU waited %.0f ms for the GPU\n", gcm_wraps - w0, (gcm_wrap_qpc - q0) * 1000.0 / f.QuadPart);
+        long n = rsx_gpu_sh_compiles - w->shc, us = rsx_gpu_sh_compile_us - w->shus, sk = rsx_gpu_sh_skipped - w->shskip, wt = rsx_gpu_sh_waited - w->shwait;
+        static long w0; static int64_t q0;
+        if (gcm_wraps != w0) printf("[perf]   command ring: %ld segment switches, CPU waited %.0f ms for the GPU\n", gcm_wraps - w0, (gcm_wrap_qpc - q0) * 1000.0 / plat_ticks_freq());
         if (!strcmp(what, "last")) { w0 = gcm_wraps; q0 = gcm_wrap_qpc; }
         if (n || sk || wt) printf("[perf]   shaders: %ld compiled (%.0f ms), %ld draws skipped while compiling, %ld draws waited\n", n, us / 1000.0, sk, wt);
     }
@@ -1144,7 +1433,7 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
 void perf_frame(void) {   /* each displayed frame (present.c): frame times as seen on screen */
     static double last;
     double now = perf_now();
-    AcquireSRWLockExclusive(&perf_lock);
+    plat_rwlock_lock(&perf_lock);
     if (!last) { perf_start(&perf_w, now); perf_start(&perf_s, now); }
     else {
         int ms = (int)((now - last) * 1000.0); if (ms > 255) ms = 255;
@@ -1152,9 +1441,9 @@ void perf_frame(void) {   /* each displayed frame (present.c): frame times as se
         if (now - perf_w.t0 >= 30) { perf_report(&perf_w, now, "last"); perf_start(&perf_w, now); }
     }
     last = now;
-    ReleaseSRWLockExclusive(&perf_lock);
+    plat_rwlock_unlock(&perf_lock);
 }
-static void perf_exit(void) { AcquireSRWLockExclusive(&perf_lock); perf_report(&perf_s, perf_now(), "session"); ReleaseSRWLockExclusive(&perf_lock); fflush(stdout); }
+static void perf_exit(void) { plat_rwlock_lock(&perf_lock); perf_report(&perf_s, perf_now(), "session"); plat_rwlock_unlock(&perf_lock); fflush(stdout); }
 
 static void watch_init(void);
 static void gcm_set_flip_command(ctx_t *c) {   /* _cellGcmSetFlipCommand(ctx, id): queue a flip in the stream */
@@ -1168,10 +1457,10 @@ static void gcm_set_flip_command(ctx_t *c) {   /* _cellGcmSetFlipCommand(ctx, id
     st_u32(cur, (1u << 18) | 0xFEAC);                    /* GCM flip method, 1 argument */
     st_u32(cur + 4, ARG32(1));
     st_u32(ctx + 8, cur + 8);
-    long n = InterlockedIncrement(&gcm_flips);
-    {   static LARGE_INTEGER f0, fq; if (!f0.QuadPart) { QueryPerformanceFrequency(&fq); QueryPerformanceCounter(&f0); }
-        LARGE_INTEGER t; QueryPerformanceCounter(&t);
-        if (n == 1 || n % 300 == 0) printf("[gcm] flip #%ld (buffer %u) at %.1f s\n", n, ARG32(1), (double)(t.QuadPart - f0.QuadPart) / fq.QuadPart); }
+    long n = PLAT_ATOMIC_INC(&gcm_flips);
+    {   static int64_t f0; if (!f0) f0 = plat_ticks();
+        int64_t t = plat_ticks();
+        if (n == 1 || n % 300 == 0) printf("[gcm] flip #%ld (buffer %u) at %.1f s\n", n, ARG32(1), (double)(t - f0) / plat_ticks_freq()); }
     {   /* MNR_MATHPROBE=<hex fn>: once, call that guest float function f(x) for a few x and print the results (debug) */
         static int done; const char *list = getenv("MNR_MATHPROBE");
         for (char *e = (char *)list; e && *e && !done && gcm_flips > 2000; ) {
@@ -1231,13 +1520,13 @@ int gcm_io_regions(uint32_t *ea, uint32_t *size, int max) {
  * The game's qTaskManager worker threads pop {cmd, arg} records from these and run PPU task
  * functions directly, so a host-side FIFO per guest queue address is enough for PPU tasks. */
 typedef struct {
-    CRITICAL_SECTION cs; CONDITION_VARIABLE not_empty, not_full;
+    plat_mutex_t cs; plat_cond_t not_empty, not_full;
     uint32_t size, depth, head, count; uint8_t *data; int init;
 } lfq_t;
 static lfq_t *lfq_get(uint32_t q) { return aobj_get(q, sizeof(lfq_t)); }
 static void spurs_lfq_init(ctx_t *c) {   /* (spurs/taskset, CellSpursLFQueue *q, buffer, size, depth, direction) */
     lfq_t *q = lfq_get(ARG32(1));
-    if (!q->init) { InitializeCriticalSection(&q->cs); InitializeConditionVariable(&q->not_empty); InitializeConditionVariable(&q->not_full); }
+    if (!q->init) { plat_mutex_init(&q->cs); plat_cond_init(&q->not_empty); plat_cond_init(&q->not_full); }
     q->size = ARG32(3); q->depth = ARG32(4) ? ARG32(4) : 1;
     q->data = calloc(q->depth, q->size); q->head = q->count = 0; q->init = 1;
     RET(0);
@@ -1245,15 +1534,15 @@ static void spurs_lfq_init(ctx_t *c) {   /* (spurs/taskset, CellSpursLFQueue *q,
 static void spurs_lfq_push(ctx_t *c) {   /* (q, buffer, isBlocking) */
     lfq_t *q = lfq_get(ARG32(0));
     if (!q->init) { RET(0x80410902); return; }   /* CELL_SPURS_TASK_ERROR_INVAL-ish */
-    EnterCriticalSection(&q->cs);
+    plat_mutex_lock(&q->cs);
     while (q->count == q->depth) {
-        if (!ARG32(2)) { LeaveCriticalSection(&q->cs); RET(0x80410901); return; }   /* EAGAIN */
-        SleepConditionVariableCS(&q->not_full, &q->cs, INFINITE);
+        if (!ARG32(2)) { plat_mutex_unlock(&q->cs); RET(0x80410901); return; }   /* EAGAIN */
+        plat_cond_wait(&q->not_full, &q->cs, PLAT_INFINITE);
     }
     memcpy(q->data + ((q->head + q->count) % q->depth) * q->size, gp(ARG32(1)), q->size);
     q->count++;
-    WakeConditionVariable(&q->not_empty);
-    LeaveCriticalSection(&q->cs);
+    plat_cond_signal(&q->not_empty);
+    plat_mutex_unlock(&q->cs);
     RET(0);
 }
 /* hook for the qTask SPU launcher (0x7A7CD0): (table, slot, spu job, task, ppu queue, manager, 0).
@@ -1315,8 +1604,8 @@ static void enc_store(imgenc_t *e, uint32_t out, uint8_t *data, size_t n, uint32
         if (n > e->limit) { e->state = 0x80611293; printf("[imgenc] %zu-byte stream over the 0x%x limit\n", n, e->limit); }
         else { memcpy(gp(e->addr), data, n); e->size = (uint32_t)n; }
     } else {             /* file */
-        char hp[MAX_PATH]; FILE *f = NULL;
-        if (e->name && fs_host_path((const char *)gp(e->name), hp, sizeof hp)) f = fopen(hp, "wb");
+        char hp[PLAT_PATH_MAX]; FILE *f = NULL;
+        if (e->name && fs_host_path((const char *)gp(e->name), hp, sizeof hp)) { f = fopen(hp, "wb"); fs_ci_changed(hp); }
         if (f) { fwrite(data, 1, n, f); fclose(f); e->size = (uint32_t)n; } else e->state = 0x80611293;
     }
     free(data);
@@ -1342,7 +1631,7 @@ static void pngenc_encode(ctx_t *c) {   /* (handle, picture*, encodeParam*, outp
     {   /* the picture is often a render target (the player's avatar): bring guest memory up to date first */
         uint32_t bytes = (pitch ? pitch : w * 4) * h;
         uint64_t before = 0; for (uint32_t i = 0; i < bytes; i += 64) before += ld_u32(addr + i);
-        rsx_d3d_flush_from = 5; rsx_d3d_flush_range(addr, bytes);
+        RSX_FLUSH(5, addr, bytes);
         uint64_t after = 0; for (uint32_t i = 0; i < bytes; i += 64) after += ld_u32(addr + i);
         printf("[imgenc] source 0x%08x pitch %u%s\n", addr, pitch, before != after ? " (updated from the GPU)" : "");
     }
@@ -1398,7 +1687,7 @@ static void png_open(ctx_t *c) {   /* (main, u32 *subHandle, CellPngDecSrc*, ope
     pngsub_t *p = &png_subs[slot];
     memset(p, 0, sizeof *p);
     if (sel == 0) {   /* CELL_PNGDEC_FILE: {sel, fileName, s64 fileOffset, u32 fileSize, ...} */
-        char hp[MAX_PATH];
+        char hp[PLAT_PATH_MAX];
         const char *g = (const char *)gp(ld_u32(src + 4));
         if (!fs_host_path_read(g, hp, sizeof hp)) { RET(0x80611201); return; }
         FILE *f = fopen(hp, "rb");
@@ -1557,26 +1846,26 @@ static void spu_job_dxt_compress(uint32_t job, uint32_t done) {
  * most of its frame. So they go to worker threads, and the RSX command processor, whenever the PPU has
  * published new commands, first waits until every job launched before that is done (spu_async_fence). */
 #define ASYNC_RING 8192
-static struct { uint32_t elf, arg[4], job, desc_size; volatile long *done; } async_q[ASYNC_RING];   /* job != 0: a SPURS job */
+static struct { uint32_t elf, arg[4], job, desc_size; volatile int32_t *done; } async_q[ASYNC_RING];   /* job != 0: a SPURS job */
 static volatile long async_head, async_tail;   /* head: next to take, tail: next free (both only grow) */
-volatile long spu_async_launched, spu_async_done;
-static SRWLOCK async_lock = SRWLOCK_INIT; static CONDITION_VARIABLE async_cv = CONDITION_VARIABLE_INIT;
-static DWORD WINAPI spu_async_worker(void *p) {
+volatile int32_t spu_async_launched, spu_async_done;   /* 32-bit: waited on with plat_wait32 */
+static plat_rwlock_t async_lock = PLAT_RWLOCK_INIT; static plat_cond_t async_cv = PLAT_COND_INIT;
+static int spu_async_worker(void *p) {
     (void)p;
-    static ctx_t prof_ctx[8]; static volatile long nw; long me = InterlockedIncrement(&nw) - 1;
+    static ctx_t prof_ctx[8]; static volatile long nw; long me = PLAT_ATOMIC_INC(&nw) - 1;
     if (me < 8) thread_register(&prof_ctx[me], "SPU job worker");
     for (;;) {
-        AcquireSRWLockExclusive(&async_lock);
-        while (async_head == async_tail) SleepConditionVariableSRW(&async_cv, &async_lock, INFINITE, 0);
+        plat_rwlock_lock(&async_lock);
+        while (async_head == async_tail) plat_cond_wait_rw(&async_cv, &async_lock, PLAT_INFINITE);
         long i = async_head++;
         uint32_t elf = async_q[i % ASYNC_RING].elf, arg[4], job = async_q[i % ASYNC_RING].job, dsz = async_q[i % ASYNC_RING].desc_size;
-        volatile long *done = async_q[i % ASYNC_RING].done;
+        volatile int32_t *done = async_q[i % ASYNC_RING].done;
         memcpy(arg, async_q[i % ASYNC_RING].arg, sizeof arg);
-        ReleaseSRWLockExclusive(&async_lock);
+        plat_rwlock_unlock(&async_lock);
         int r = job ? spu_run_job(job, dsz) : spu_run_task(elf, arg, 0, 50000000);
-        static volatile long fails; if (r && InterlockedIncrement(&fails) <= 10) printf("[spu] async %s 0x%08x failed (%d)\n", job ? "job" : "task", job ? job : elf, r);
-        InterlockedIncrement(done);
-        WakeByAddressAll((void *)done);   /* waiters sleep on the counter (jobchain_drain, the RSX command processor) */
+        static volatile long fails; if (r && PLAT_ATOMIC_INC(&fails) <= 10) printf("[spu] async %s 0x%08x failed (%d)\n", job ? "job" : "task", job ? job : elf, r);
+        PLAT_ATOMIC_INC(done);
+        plat_wake32_all(done);   /* waiters sleep on the counter (jobchain_drain, the RSX command processor) */
     }
     return 0;
 }
@@ -1586,27 +1875,26 @@ static void spu_async_start(void) {
     {   int workers;
         /* MNR_SPU_ASYNC=<workers>, 0 = run inline. Default: half the logical processors, 2..8 (ModSpot at 12 threads: 2 workers
          * 14.1 fps, 4: 17.7, 6: 18.4, 8: 18.5; the GPU side waits for these jobs before each command batch) */
-        SYSTEM_INFO si; GetSystemInfo(&si);
-        int def = (int)si.dwNumberOfProcessors / 2; if (def < 2) def = 2; if (def > 8) def = 8;
+        int def = plat_cpu_count() / 2; if (def < 2) def = 2; if (def > 8) def = 8;
         const char *e = getenv("MNR_SPU_ASYNC"); workers = e ? atoi(e) : def;
         if (workers > 8) workers = 8;
-        for (int i = 0; i < workers; i++) CreateThread(NULL, 1 << 20, spu_async_worker, NULL, 0, NULL);
+        for (int i = 0; i < workers; i++) plat_thread_create(NULL, spu_async_worker, NULL, 1 << 20, 0);
         async_workers = workers;
     }
 }
-static void spu_async_push(uint32_t elf, const uint32_t *arg, uint32_t job, uint32_t desc_size, volatile long *done) {
-    while (async_tail - async_head >= ASYNC_RING - 1) SwitchToThread();   /* full: let the workers catch up */
-    AcquireSRWLockExclusive(&async_lock);
+static void spu_async_push(uint32_t elf, const uint32_t *arg, uint32_t job, uint32_t desc_size, volatile int32_t *done) {
+    while (async_tail - async_head >= ASYNC_RING - 1) plat_yield();   /* full: let the workers catch up */
+    plat_rwlock_lock(&async_lock);
     long i = async_tail++;
     async_q[i % ASYNC_RING].elf = elf; async_q[i % ASYNC_RING].job = job; async_q[i % ASYNC_RING].desc_size = desc_size; async_q[i % ASYNC_RING].done = done;
     if (arg) memcpy(async_q[i % ASYNC_RING].arg, arg, 4 * sizeof *arg);
-    ReleaseSRWLockExclusive(&async_lock);
-    WakeConditionVariable(&async_cv);
+    plat_rwlock_unlock(&async_lock);
+    plat_cond_signal(&async_cv);
 }
 static int spu_async_submit(uint32_t elf, const uint32_t arg[4]) {
     spu_async_start();
     if (!async_workers) return 0;
-    InterlockedIncrement(&spu_async_launched);   /* before the PPU can publish commands that use the output */
+    PLAT_ATOMIC_INC(&spu_async_launched);   /* before the PPU can publish commands that use the output */
     spu_async_push(elf, arg, 0, 0, &spu_async_done);
     return 1;
 }
@@ -1614,7 +1902,7 @@ static int spu_async_submit(uint32_t elf, const uint32_t arg[4]) {
 void hook_qtask_spu_launch(ctx_t *c) {
     {   /* debug: MNR_SPUJOB_LOG=1 - every SPU job launch: caller, program, arguments (DXT jobs: source and destination) */
         static int jl = -1; static volatile long n; if (jl < 0) jl = getenv("MNR_SPUJOB_LOG") != NULL;
-        if (jl && InterlockedIncrement(&n) <= 3000) {
+        if (jl && PLAT_ATOMIC_INC(&n) <= 3000) {
             printf("[spulaunch] flip %ld lr 0x%08x elf 0x%08x args %08x %08x %08x %08x", (long)rsx_flips, (uint32_t)c->lr, ARG32(2), ARG32(3), ARG32(4), ARG32(5), ARG32(6));
             if ((uint32_t)c->lr == G_LR_DXT_JOB) printf(" dxt src 0x%08x dst 0x%08x pitch %u blocks %u mode %u", ld_u32(ARG32(3)), ld_u32(ARG32(3) + 4), ld_u32(ARG32(3) + 8), ld_u32(ARG32(3) + 12), ld_u32(ARG32(3) + 16));
             printf("\n");
@@ -1625,7 +1913,7 @@ void hook_qtask_spu_launch(ctx_t *c) {
         {   /* the source is usually a render target the GPU just composited: bring guest memory up to date */
             uint32_t src = ld_u32(ARG32(3)), pitch = ld_u32(ARG32(3) + 8), blocks = ld_u32(ARG32(3) + 12), w = pitch / 4;
             {   static int nl, on = -1; if (on < 0) on = getenv("MNR_DXT_LOG") != NULL; if (on && nl++ < 3000) printf("[dxtjob] flip %ld src 0x%08x dst 0x%08x pitch %u blocks %u -> flush 0x%x bytes\n", (long)rsx_flips, src, ld_u32(ARG32(3) + 4), pitch, blocks, w >= 4 ? pitch * ((blocks / (w / 4)) * 4) : 0); }
-            if (src && w >= 4) { rsx_d3d_flush_from = 4; rsx_d3d_flush_range(src, pitch * ((blocks / (w / 4)) * 4)); }
+            if (src && w >= 4) { RSX_FLUSH(4, src, pitch * ((blocks / (w / 4)) * 4)); }
         }
         if (qtask_log) {
             uint32_t src = ld_u32(ARG32(3)); uint64_t sum[4] = {0};
@@ -1699,34 +1987,34 @@ void hook_qtask_spu_launch(ctx_t *c) {
     uint32_t cmd = __builtin_bswap32(from == G_LR_QTASK_SYNC ? 1u : 0u), task = __builtin_bswap32(ARG32(3));
     memcpy(rec, &cmd, 4);
     memcpy(rec + 4, &task, 4);
-    EnterCriticalSection(&q->cs);
-    while (q->count == q->depth) SleepConditionVariableCS(&q->not_full, &q->cs, INFINITE);
+    plat_mutex_lock(&q->cs);
+    while (q->count == q->depth) plat_cond_wait(&q->not_full, &q->cs, PLAT_INFINITE);
     memcpy(q->data + ((q->head + q->count) % q->depth) * q->size, rec, q->size < 16 ? q->size : 16);
     q->count++;
-    WakeConditionVariable(&q->not_empty);
-    LeaveCriticalSection(&q->cs);
+    plat_cond_signal(&q->not_empty);
+    plat_mutex_unlock(&q->cs);
     RET(0);
 }
 static void spurs_lfq_pop(ctx_t *c) {    /* (q, buffer, isBlocking) */
     lfq_t *q = lfq_get(ARG32(0));
     if (!q->init) { RET(0x80410902); return; }
-    EnterCriticalSection(&q->cs);
+    plat_mutex_lock(&q->cs);
     while (q->count == 0) {
-        if (!ARG32(2)) { LeaveCriticalSection(&q->cs); RET(0x80410901); return; }
-        SleepConditionVariableCS(&q->not_empty, &q->cs, INFINITE);
+        if (!ARG32(2)) { plat_mutex_unlock(&q->cs); RET(0x80410901); return; }
+        plat_cond_wait(&q->not_empty, &q->cs, PLAT_INFINITE);
     }
     memcpy(gp(ARG32(1)), q->data + q->head * q->size, q->size);
     q->head = (q->head + 1) % q->depth; q->count--;
-    WakeConditionVariable(&q->not_full);
-    LeaveCriticalSection(&q->cs);
+    plat_cond_signal(&q->not_full);
+    plat_mutex_unlock(&q->cs);
     RET(0);
 }
 
 /* ------------------------------------------------------------------ event flags (syscalls 82..88, 118, 139) */
-typedef struct { CRITICAL_SECTION cs; CONDITION_VARIABLE cv; uint64_t bits; } kflag_t;
+typedef struct { plat_mutex_t cs; plat_cond_t cv; uint64_t bits; } kflag_t;
 static void ksys_eflag_create(ctx_t *c) {   /* (*id, attr, init) */
     kflag_t *f = calloc(1, sizeof *f);
-    InitializeCriticalSection(&f->cs); InitializeConditionVariable(&f->cv); f->bits = ARG(2);
+    plat_mutex_init(&f->cs); plat_cond_init(&f->cv); f->bits = ARG(2);
     st_u32(ARG32(0), kobj_new(f, 0x98000000)); RET(0);
 }
 static int eflag_match(uint64_t bits, uint64_t pat, uint32_t mode) { return (mode & 2) ? (bits & pat) != 0 : (bits & pat) == pat; }
@@ -1734,33 +2022,33 @@ static void ksys_eflag_wait(ctx_t *c, int try_only) {   /* (id, bitptn, mode, *r
     kflag_t *f = kobj_get(ARG32(0));
     if (!f) { RET(CELL_ESRCH); return; }
     uint64_t pat = ARG(1); uint32_t mode = ARG32(2);   /* mode: 1 AND, 2 OR; 0x10 clear all, 0x20 clear matched */
-    EnterCriticalSection(&f->cs);
+    plat_mutex_lock(&f->cs);
     while (!eflag_match(f->bits, pat, mode)) {
-        if (try_only) { LeaveCriticalSection(&f->cs); RET(CELL_EBUSY); return; }
-        if (!SleepConditionVariableCS(&f->cv, &f->cs, wait_ms(ARG(4)))) { LeaveCriticalSection(&f->cs); RET(CELL_ETIMEDOUT); return; }
+        if (try_only) { plat_mutex_unlock(&f->cs); RET(CELL_EBUSY); return; }
+        if (!plat_cond_wait(&f->cv, &f->cs, wait_ms(ARG(4)))) { plat_mutex_unlock(&f->cs); RET(CELL_ETIMEDOUT); return; }
     }
     if (ARG32(3)) st_u64(ARG32(3), f->bits);
     if (mode & 0x10) f->bits = 0; else if (mode & 0x20) f->bits &= ~pat;
-    LeaveCriticalSection(&f->cs);
+    plat_mutex_unlock(&f->cs);
     RET(0);
 }
 static void ksys_eflag_set(ctx_t *c) {
     kflag_t *f = kobj_get(ARG32(0));
     if (!f) { RET(CELL_ESRCH); return; }
-    EnterCriticalSection(&f->cs); f->bits |= ARG(1); WakeAllConditionVariable(&f->cv); LeaveCriticalSection(&f->cs);
+    plat_mutex_lock(&f->cs); f->bits |= ARG(1); plat_cond_broadcast(&f->cv); plat_mutex_unlock(&f->cs);
     RET(0);
 }
 static void ksys_eflag_clear(ctx_t *c) {   /* (id, bitptn): bits &= bitptn */
     kflag_t *f = kobj_get(ARG32(0));
     if (!f) { RET(CELL_ESRCH); return; }
-    EnterCriticalSection(&f->cs); f->bits &= ARG(1); LeaveCriticalSection(&f->cs);
+    plat_mutex_lock(&f->cs); f->bits &= ARG(1); plat_mutex_unlock(&f->cs);
     RET(0);
 }
 
 /* ------------------------------------------------------------------ event queues / ports (syscalls 128..139)
  * receive blocks until an event arrives and returns it in r4..r7 (source, data1..3), like lv2. */
 typedef struct { uint64_t src, d1, d2, d3; } kevent_t;
-typedef struct { CRITICAL_SECTION cs; CONDITION_VARIABLE cv; kevent_t ev[127]; uint32_t head, count, cap, id; } kqueue_t;
+typedef struct { plat_mutex_t cs; plat_cond_t cv; kevent_t ev[127]; uint32_t head, count, cap, id; } kqueue_t;
 typedef struct { uint64_t name; kqueue_t *q; } kport_t;
 static uint32_t eq_watch(void) {   /* MNR_EQ_WATCH=<queue id, hex> (debug): log who connects to and sends to that queue */
     static long w = -1; if (w < 0) { const char *e = getenv("MNR_EQ_WATCH"); w = e ? (long)strtoul(e, NULL, 16) : 0; }
@@ -1770,33 +2058,33 @@ static struct { uint64_t key; kqueue_t *q; } queue_keys[64]; static int nqueue_k
 static kqueue_t *kqueue_by_key(uint64_t key) { for (int i = 0; i < nqueue_keys; i++) if (queue_keys[i].key == key) return queue_keys[i].q; return NULL; }
 static void ksys_queue_create(ctx_t *c) {   /* (*id, attr, ipc_key, size) */
     kqueue_t *q = calloc(1, sizeof *q);
-    InitializeCriticalSection(&q->cs); InitializeConditionVariable(&q->cv);
+    plat_mutex_init(&q->cs); plat_cond_init(&q->cv);
     q->cap = ARG32(3) && ARG32(3) <= 127 ? ARG32(3) : 127;
     q->id = kobj_new(q, 0x8d000000);
     if (ARG(2) && nqueue_keys < 64) { queue_keys[nqueue_keys].key = ARG(2); queue_keys[nqueue_keys++].q = q; }
     st_u32(ARG32(0), q->id); RET(0);
 }
 static int kqueue_push(kqueue_t *q, kevent_t e) {
-    EnterCriticalSection(&q->cs);
+    plat_mutex_lock(&q->cs);
     int ok = q->count < q->cap;
-    if (ok) { q->ev[(q->head + q->count++) % q->cap] = e; WakeConditionVariable(&q->cv); }
-    LeaveCriticalSection(&q->cs);
+    if (ok) { q->ev[(q->head + q->count++) % q->cap] = e; plat_cond_signal(&q->cv); }
+    plat_mutex_unlock(&q->cs);
     return ok;
 }
 static void ksys_queue_receive(ctx_t *c, int try_only) {   /* (id, *event (unused), timeout) */
     kqueue_t *q = kobj_get(ARG32(0));
     if (!q) { RET(CELL_ESRCH); return; }
     if (eq_watch() && q->id == eq_watch()) {   /* the timeouts its waiters pass: the first 30, then unusual ones */
-        static volatile long n; long k = InterlockedIncrement(&n); uint64_t us = ARG(2);
+        static volatile long n; long k = PLAT_ATOMIC_INC(&n); uint64_t us = ARG(2);
         if (k <= 30 || us == 0 || us > 1000000) printf("[eqwatch] receive #%ld on queue 0x%08x by %s (lr 0x%llx): timeout %llu us%s\n", k, q->id, my_treg ? my_treg->name : "?", (unsigned long long)c->lr, (unsigned long long)us, us == 0 ? " (forever)" : "");
     }
-    EnterCriticalSection(&q->cs);
+    plat_mutex_lock(&q->cs);
     while (q->count == 0) {
-        if (try_only) { LeaveCriticalSection(&q->cs); RET(CELL_EBUSY); return; }
-        if (!SleepConditionVariableCS(&q->cv, &q->cs, wait_ms(ARG(2)))) { LeaveCriticalSection(&q->cs); RET(CELL_ETIMEDOUT); return; }
+        if (try_only) { plat_mutex_unlock(&q->cs); RET(CELL_EBUSY); return; }
+        if (!plat_cond_wait(&q->cv, &q->cs, wait_ms(ARG(2)))) { plat_mutex_unlock(&q->cs); RET(CELL_ETIMEDOUT); return; }
     }
     kevent_t e = q->ev[q->head]; q->head = (q->head + 1) % q->cap; q->count--;
-    LeaveCriticalSection(&q->cs);
+    plat_mutex_unlock(&q->cs);
     c->r[4] = e.src; c->r[5] = e.d1; c->r[6] = e.d2; c->r[7] = e.d3;
     RET(0);
 }
@@ -1813,7 +2101,7 @@ static void ksys_port_connect(ctx_t *c) {   /* (port, queue) */
 static void ksys_port_send(ctx_t *c) {      /* (port, d1, d2, d3) */
     kport_t *p = kobj_get(ARG32(0));
     if (!p || !p->q) { RET(CELL_ESRCH); return; }
-    if (eq_watch() && p->q->id == eq_watch()) { static volatile long n; long k = InterlockedIncrement(&n);
+    if (eq_watch() && p->q->id == eq_watch()) { static volatile long n; long k = PLAT_ATOMIC_INC(&n);
         if (k <= 40 || k % 2000 == 0) printf("[eqwatch] send #%ld to queue 0x%08x by %s (lr 0x%llx): %llx %llx %llx, %u queued\n", k, p->q->id, my_treg ? my_treg->name : "?", (unsigned long long)c->lr, (unsigned long long)ARG(1), (unsigned long long)ARG(2), (unsigned long long)ARG(3), p->q->count); }
     kevent_t e = {p->name, ARG(1), ARG(2), ARG(3)};
     RET(kqueue_push(p->q, e) ? 0 : CELL_EBUSY);
@@ -1823,17 +2111,17 @@ static void ksys_port_send(ctx_t *c) {      /* (port, d1, d2, d3) */
  * Events (service / microphone attached, ...) go to every queue the game registered with cellVoiceSetNotifyEventQueue
  * as (source, event, data2, 0). */
 #include "voice.h"
-static struct { kqueue_t *q; uint64_t source; } voice_queues[8]; static int nvoice_queues; static SRWLOCK voice_qlock = SRWLOCK_INIT;
+static struct { kqueue_t *q; uint64_t source; } voice_queues[8]; static int nvoice_queues; static plat_rwlock_t voice_qlock = PLAT_RWLOCK_INIT;
 static void voice_send_event(uint64_t event, uint64_t data2) {
-    AcquireSRWLockShared(&voice_qlock);
+    plat_rwlock_lock_shared(&voice_qlock);
     for (int i = 0; i < nvoice_queues; i++) { kevent_t e = {voice_queues[i].source, event, data2, 0}; kqueue_push(voice_queues[i].q, e); }
-    ReleaseSRWLockShared(&voice_qlock);
+    plat_rwlock_unlock_shared(&voice_qlock);
 }
 static uint32_t voice_alloc_cb(uint32_t size, uint32_t align) { return user_alloc(size, align); }
 static void hle_voice_init(ctx_t *c) { voice_notify = voice_send_event; voice_guest_alloc = voice_alloc_cb; RET(ARG32(0) ? voice_init() : 0x80310805); }
 static void hle_voice_end(ctx_t *c) {
     RET(voice_stop(1));
-    AcquireSRWLockExclusive(&voice_qlock); nvoice_queues = 0; ReleaseSRWLockExclusive(&voice_qlock);
+    plat_rwlock_lock(&voice_qlock); nvoice_queues = 0; plat_rwlock_unlock(&voice_qlock);
 }
 static void hle_voice_start(ctx_t *c) { RET(voice_start()); }
 static void hle_voice_stop(ctx_t *c) { RET(voice_stop(0)); }
@@ -1842,7 +2130,7 @@ static void hle_voice_create_queue(ctx_t *c) {   /* (*id, *key): a queue with a 
         uint64_t key = 0x80004d494f323285ull + i;
         if (kqueue_by_key(key)) continue;
         kqueue_t *q = calloc(1, sizeof *q);
-        InitializeCriticalSection(&q->cs); InitializeConditionVariable(&q->cv); q->cap = 0x40;
+        plat_mutex_init(&q->cs); plat_cond_init(&q->cv); q->cap = 0x40;
         q->id = kobj_new(q, 0x8d000000);
         if (nqueue_keys < 64) { queue_keys[nqueue_keys].key = key; queue_keys[nqueue_keys++].q = q; }
         st_u32(ARG32(0), q->id); st_u64(ARG32(1), key);
@@ -1855,16 +2143,16 @@ static void hle_voice_set_queue(ctx_t *c) {   /* (key, source) */
     if (!q) { printf("[voice] cellVoiceSetNotifyEventQueue: no queue with key 0x%llx\n", (unsigned long long)ARG(0)); RET(0x8031080f); return; }
     static uint32_t next_src;
     uint64_t src = ARG(1) ? ARG(1) : ((uint64_t)2 << 32) | (0x0e000000u + 0x100u * (next_src++ % 256));
-    AcquireSRWLockExclusive(&voice_qlock);
+    plat_rwlock_lock(&voice_qlock);
     if (nvoice_queues < 8) { voice_queues[nvoice_queues].q = q; voice_queues[nvoice_queues++].source = src; }
-    ReleaseSRWLockExclusive(&voice_qlock);
+    plat_rwlock_unlock(&voice_qlock);
     RET(0);
 }
 static void hle_voice_remove_queue(ctx_t *c) {   /* (key) */
     kqueue_t *q = kqueue_by_key(ARG(0));
-    AcquireSRWLockExclusive(&voice_qlock);
+    plat_rwlock_lock(&voice_qlock);
     for (int i = 0; i < nvoice_queues; ) if (voice_queues[i].q == q) voice_queues[i] = voice_queues[--nvoice_queues]; else i++;
-    ReleaseSRWLockExclusive(&voice_qlock);
+    plat_rwlock_unlock(&voice_qlock);
     RET(q ? 0 : 0x8031080f);
 }
 static void hle_voice_create_port(ctx_t *c) {   /* (*portId, CellVoicePortParam *) */
@@ -1885,7 +2173,7 @@ static void hle_voice_write(ctx_t *c) {   /* (port, data, *size) (and the Ex for
 static void hle_voice_read(ctx_t *c) {   /* (port, data, *size) */
     if (!ARG32(2)) { RET(0); return; }
     uint32_t want = ld_u32(ARG32(2)), n = want, r = voice_read(ARG32(0), ARG32(1), &n);
-    { static volatile long k; static uint32_t maxw; if (InterlockedIncrement(&k) <= 20 || want > maxw) { if (want > maxw) maxw = want; printf("[voice] game reads port 0x%x: asks %u bytes, gets %u (lr 0x%llx, buffer 0x%08x)\n", ARG32(0), want, n, (unsigned long long)c->lr, ARG32(1)); } }
+    { static volatile long k; static uint32_t maxw; if (PLAT_ATOMIC_INC(&k) <= 20 || want > maxw) { if (want > maxw) maxw = want; printf("[voice] game reads port 0x%x: asks %u bytes, gets %u (lr 0x%llx, buffer 0x%08x)\n", ARG32(0), want, n, (unsigned long long)c->lr, ARG32(1)); } }
     if (!r) st_u32(ARG32(2), n);
     RET(r);
 }
@@ -1916,8 +2204,8 @@ typedef struct { char key[32]; char str[256]; uint32_t num; int is_num; } sfo_en
 static sfo_entry_t sfo[64];
 static int sfo_count;
 static void sfo_load(void) {   /* PSF format: magic "\0PSF", key table, data table, index entries */
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%s\\extracted\\PS3_GAME\\PARAM.SFO", mnr_root);
+    char path[PLAT_PATH_MAX];
+    snprintf(path, sizeof path, "%s" PSEP "extracted" PSEP "PS3_GAME" PSEP "PARAM.SFO", mnr_root); fs_ci_resolve(path, sizeof path);
     FILE *f = fopen(path, "rb");
     if (!f) return;
     static uint8_t b[65536];
@@ -1947,8 +2235,8 @@ static void cell_game_boot_check(ctx_t *c) {   /* (u32 *type, u32 *attributes, C
     /* CELL_GAME_ATTRIBUTE_PATCH when the update is installed, as the PS3 reports a disc booted with its patch: the game
      * only then loads the patch's shader list (DATA\SHADERS\SHADERLIST_LOAD_01.XML), which brings the terrain, water and
      * sky shaders of track themes 6 and 7. Without it those tracks drew no ground (a black or blue screen). */
-    {   char hp[MAX_PATH]; uint32_t attr = 0;
-        if (fs_host_path("/dev_hdd0/game/BCUS98167/PARAM.SFO", hp, sizeof hp) && GetFileAttributesA(hp) != INVALID_FILE_ATTRIBUTES) attr = 1;
+    {   char hp[PLAT_PATH_MAX]; uint32_t attr = 0;
+        if (fs_host_path("/dev_hdd0/game/BCUS98167/PARAM.SFO", hp, sizeof hp) && plat_stat(hp, NULL)) attr = 1;
         const char *e = getenv("MNR_BOOT_ATTR"); if (e) attr = (uint32_t)strtoul(e, NULL, 0);   /* override (tests) */
         st_u32(ARG32(1), attr); }
     if (ARG32(2)) { st_u32(ARG32(2), 10 << 20); st_u32(ARG32(2) + 4, (uint32_t)-1); st_u32(ARG32(2) + 8, 0); }   /* hddFree 10 GB */
@@ -1960,12 +2248,12 @@ static void cell_game_boot_check(ctx_t *c) {   /* (u32 *type, u32 *attributes, C
 static void cell_game_data_check(ctx_t *c) {   /* (type, dirName, size *) */
     if (ARG32(2)) { st_u32(ARG32(2), 10 << 20); st_u32(ARG32(2) + 4, (uint32_t)-1); st_u32(ARG32(2) + 8, 0); }
     if (ARG32(0) != 3 || !ARG32(1)) {   /* 1 disc, 2 HDD boot game, 3 game data */ snprintf(game_content, sizeof game_content, "/dev_bdvd/PS3_GAME"); RET(0); return; }
-    char g[128], hp[MAX_PATH];
+    char g[128], hp[PLAT_PATH_MAX];
     snprintf(g, sizeof g, "/dev_hdd0/game/%s", (const char *)gp(ARG32(1)));
     snprintf(game_content, sizeof game_content, "%s", g);
     printf("[game] data check %s\n", g);
-    DWORD at = fs_host_path(g, hp, sizeof hp) ? GetFileAttributesA(hp) : INVALID_FILE_ATTRIBUTES;
-    int found = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+    plat_stat_t gst;
+    int found = fs_host_path(g, hp, sizeof hp) && plat_stat(hp, &gst) && gst.is_dir;
     RET(found ? 0 : 2);   /* OK / CELL_GAME_RET_NONE */
 }
 static void game_get_size_kb(ctx_t *c) { if (ARG32(0)) st_u32(ARG32(0), 0); RET(0); }   /* (s32 *sizeKB) */
@@ -2024,8 +2312,7 @@ static void sysutil_get_param_int(ctx_t *c) {   /* (id, s32 *value) */
     RET(0);
 }
 static uint64_t rtc_tick_now(void) {   /* CellRtcTick: microseconds since 0001-01-01 */
-    FILETIME ft; GetSystemTimeAsFileTime(&ft);
-    uint64_t t100 = ((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime);   /* since 1601 */
+    uint64_t t100 = plat_filetime_now();   /* since 1601 */
     return t100 / 10 + 50491123200000000ULL;                                 /* 0001 -> 1601 */
 }
 static void rtc_get_current_tick(ctx_t *c) { st_u64(ARG32(0), rtc_tick_now()); RET(0); }
@@ -2072,13 +2359,13 @@ static void rtc_win32_file_time(ctx_t *c) {   /* (const CellRtcDateTime *date, u
     RET(0);
 }
 static void game_create_game_data(ctx_t *c) {   /* (init*, char tmpContentInfoPath[128], char tmpUsrdirPath[128]) */
-    char b[160], hp[MAX_PATH];
+    char b[160], hp[PLAT_PATH_MAX];
     if (strncmp(game_content, "/dev_hdd0/game/", 15)) {
         const sfo_entry_t *id = sfo_find("TITLE_ID");
         snprintf(game_content, sizeof game_content, "/dev_hdd0/game/%s", id ? id->str : "BCUS98167");
     }
     snprintf(b, sizeof b, "%s/USRDIR", game_content);   /* created in place (no tmp + rename) */
-    if (fs_host_path(b, hp, sizeof hp)) { fs_mkdirs(hp); CreateDirectoryA(hp, NULL); }
+    if (fs_host_path(b, hp, sizeof hp)) { fs_mkdirs(hp); fsx_mkdir(hp); }
     memcpy(gp(ARG32(1)), game_content, strlen(game_content) + 1);
     memcpy(gp(ARG32(2)), b, strlen(b) + 1);
     printf("[game] create game data %s\n", b);
@@ -2107,21 +2394,21 @@ static void call_opd(ctx_t *c, uint32_t opd, uint64_t a0, uint64_t a1, uint64_t 
  * the game picture typed into with the keyboard: Enter accepts, Esc cancels, Ctrl+V pastes. */
 static struct { uint32_t status, param; } sysutil_q[32];
 static int sysutil_qn;
-static SRWLOCK sysutil_qlock = SRWLOCK_INIT;
+static plat_rwlock_t sysutil_qlock = PLAT_RWLOCK_INIT;
 static void sysutil_post(uint32_t status, uint32_t param) {
-    AcquireSRWLockExclusive(&sysutil_qlock);
+    plat_rwlock_lock(&sysutil_qlock);
     if (sysutil_qn < 32) { sysutil_q[sysutil_qn].status = status; sysutil_q[sysutil_qn].param = param; sysutil_qn++; }
-    ReleaseSRWLockExclusive(&sysutil_qlock);
+    plat_rwlock_unlock(&sysutil_qlock);
 }
 static void np_deliver(ctx_t *c);
 static void cell_sysutil_check_callback(ctx_t *c) {
     for (;;) {
         uint32_t st, pa;
-        AcquireSRWLockExclusive(&sysutil_qlock);
-        if (!sysutil_qn) { ReleaseSRWLockExclusive(&sysutil_qlock); break; }
+        plat_rwlock_lock(&sysutil_qlock);
+        if (!sysutil_qn) { plat_rwlock_unlock(&sysutil_qlock); break; }
         st = sysutil_q[0].status; pa = sysutil_q[0].param;
         memmove(sysutil_q, sysutil_q + 1, --sysutil_qn * sizeof sysutil_q[0]);
-        ReleaseSRWLockExclusive(&sysutil_qlock);
+        plat_rwlock_unlock(&sysutil_qlock);
         printf("[sysutil] event 0x%04x\n", st);
         for (int i = 0; i < 4; i++) if (sysutil_cb[i][0]) call_opd(c, sysutil_cb[i][0], st, pa, sysutil_cb[i][1]);
     }
@@ -2133,93 +2420,128 @@ static void cell_sysutil_check_callback(ctx_t *c) {
 #define OSK_FINISHED 0x0503
 #define OSK_UNLOADED 0x0504
 #define OSK_INPUT_CANCELED 0x0506
-static struct { volatile long open; int result; uint32_t limit; WCHAR title[256], text[512]; } osk;
+static struct { volatile long open; int result; uint32_t limit; uint16_t title[256], text[512]; } osk;
+/* UTF-16 text (the guest's, and what the overlay draws): wchar_t is 4 bytes on Linux, so plain 16-bit units */
+static size_t u16len(const uint16_t *s) { size_t n = 0; while (s[n]) n++; return n; }
+static void u16ncpy(uint16_t *d, const uint16_t *s, size_t n) { size_t i = 0; for (; i < n && s[i]; i++) d[i] = s[i]; for (; i < n; i++) d[i] = 0; }
+static void u16_to_utf8(const uint16_t *s, char *out, size_t cap) {   /* (log output) */
+    size_t o = 0;
+    for (; *s && o + 4 < cap; s++) {
+        uint32_t ch = *s;
+        if (ch >= 0xD800 && ch < 0xDC00 && s[1] >= 0xDC00 && s[1] < 0xE000) { ch = 0x10000 + ((ch - 0xD800) << 10) + (s[1] - 0xDC00); s++; }
+        if (ch < 0x80) out[o++] = (char)ch;
+        else if (ch < 0x800) { out[o++] = (char)(0xC0 | ch >> 6); out[o++] = (char)(0x80 | (ch & 63)); }
+        else if (ch < 0x10000) { out[o++] = (char)(0xE0 | ch >> 12); out[o++] = (char)(0x80 | (ch >> 6 & 63)); out[o++] = (char)(0x80 | (ch & 63)); }
+        else { out[o++] = (char)(0xF0 | ch >> 18); out[o++] = (char)(0x80 | (ch >> 12 & 63)); out[o++] = (char)(0x80 | (ch >> 6 & 63)); out[o++] = (char)(0x80 | (ch & 63)); }
+    }
+    out[o] = 0;
+}
 /* The text entry is drawn over the game picture (rsx_d3d.c, osk_overlay) and typed into the game window (present.c,
  * osk_key): a separate Windows text box stayed hidden behind the game in fullscreen. */
 static volatile long osk_typing;   /* accepting keys */
-static SRWLOCK osk_lock = SRWLOCK_INIT;
+static plat_rwlock_t osk_lock = PLAT_RWLOCK_INIT;
 static void osk_finish(int result) {
-    AcquireSRWLockExclusive(&osk_lock);
+    plat_rwlock_lock(&osk_lock);
     int was = osk_typing; osk_typing = 0; osk.result = result;
-    ReleaseSRWLockExclusive(&osk_lock);
+    plat_rwlock_unlock(&osk_lock);
     if (!was) return;
     printf("[osk] %s\n", result ? "canceled" : "entered");
     if (result) sysutil_post(OSK_INPUT_CANCELED, 0);
     sysutil_post(OSK_FINISHED, 0);
 }
-int osk_overlay(WCHAR *title, size_t tcap, WCHAR *text, size_t xcap) {   /* (render thread) 1 while typing, with the texts */
+int osk_overlay(uint16_t *title, size_t tcap, uint16_t *text, size_t xcap) {   /* (render thread) 1 while typing, with the texts */
+    static const uint16_t enter_text[] = {'E', 'n', 't', 'e', 'r', ' ', 't', 'e', 'x', 't', 0};
     if (!osk_typing) return 0;
-    AcquireSRWLockShared(&osk_lock);
-    wcsncpy(title, osk.title[0] ? osk.title : L"Enter text", tcap - 1); title[tcap - 1] = 0;
-    wcsncpy(text, osk.text, xcap - 1); text[xcap - 1] = 0;
-    ReleaseSRWLockShared(&osk_lock);
+    plat_rwlock_lock_shared(&osk_lock);
+    u16ncpy(title, osk.title[0] ? osk.title : enter_text, tcap - 1); title[tcap - 1] = 0;
+    u16ncpy(text, osk.text, xcap - 1); text[xcap - 1] = 0;
+    plat_rwlock_unlock_shared(&osk_lock);
     return 1;
 }
+enum { OSK_WM_KEYDOWN = 0x0100, OSK_WM_CHAR = 0x0102, OSK_VK_RETURN = 0x0D, OSK_VK_ESCAPE = 0x1B };   /* the Win32 values, kept as the input backends' contract */
+int osk_active(void) { return osk_typing != 0; }   /* the text entry is open: the window backend starts text input */
 int osk_key(unsigned msg, unsigned wp) {   /* (window thread) WM_CHAR / WM_KEYDOWN; 1 when taken */
     if (!osk_typing) return 0;
-    if (msg == WM_KEYDOWN) {
-        if (wp == VK_RETURN) { osk_finish(0); return 1; }
-        if (wp == VK_ESCAPE) { osk_finish(1); return 1; }
+    if (msg == OSK_WM_KEYDOWN) {
+        if (wp == OSK_VK_RETURN) { osk_finish(0); return 1; }
+        if (wp == OSK_VK_ESCAPE) { osk_finish(1); return 1; }
+#ifndef _WIN32   /* Ctrl+V: the SDL clipboard (present_sdl.c; this runs on its window thread) */
+        if (wp == 'V' && present_sdl_ctrl_down()) {
+            uint16_t clip[1024]; int cn = present_sdl_clipboard_utf16(clip, 1024);
+            if (cn > 0) {
+                plat_rwlock_lock(&osk_lock);
+                size_t n = u16len(osk.text), lim = osk.limit ? osk.limit : 511;
+                for (const uint16_t *t = clip; *t && n < lim; t++) if (*t >= 32) osk.text[n++] = *t;
+                osk.text[n] = 0;
+                plat_rwlock_unlock(&osk_lock);
+            }
+            return 1;
+        }
+#else
         if (wp == 'V' && (GetKeyState(VK_CONTROL) & 0x8000) && OpenClipboard(NULL)) {   /* Ctrl+V */
             HANDLE h = GetClipboardData(CF_UNICODETEXT); const WCHAR *t = h ? GlobalLock(h) : NULL;
             if (t) {
-                AcquireSRWLockExclusive(&osk_lock);
-                size_t n = wcslen(osk.text), lim = osk.limit ? osk.limit : 511;
+                plat_rwlock_lock(&osk_lock);
+                size_t n = u16len(osk.text), lim = osk.limit ? osk.limit : 511;
                 for (; *t && n < lim; t++) if (*t >= 32) osk.text[n++] = *t;
                 osk.text[n] = 0;
-                ReleaseSRWLockExclusive(&osk_lock);
+                plat_rwlock_unlock(&osk_lock);
                 GlobalUnlock(h);
             }
             CloseClipboard(); return 1;
         }
+#endif
         return 1;   /* nothing reaches the game's keyboard controls while typing */
     }
-    if (msg == WM_CHAR) {
-        AcquireSRWLockExclusive(&osk_lock);
-        size_t n = wcslen(osk.text), lim = osk.limit ? osk.limit : 511;
+    if (msg == OSK_WM_CHAR) {
+        plat_rwlock_lock(&osk_lock);
+        size_t n = u16len(osk.text), lim = osk.limit ? osk.limit : 511;
         if (wp == 8) { if (n) osk.text[n - 1] = 0; }
         else if (wp == 0x7F) { while (n && osk.text[n - 1] == ' ') n--; while (n && osk.text[n - 1] != ' ') n--; osk.text[n] = 0; }   /* Ctrl+Backspace: a word */
-        else if (wp >= 32 && n < lim) { osk.text[n] = (WCHAR)wp; osk.text[n + 1] = 0; }
-        ReleaseSRWLockExclusive(&osk_lock);
+        else if (wp >= 32 && n < lim) { osk.text[n] = (uint16_t)wp; osk.text[n + 1] = 0; }
+        plat_rwlock_unlock(&osk_lock);
         return 1;
     }
     return 0;
 }
-static DWORD WINAPI osk_thread(void *p) {
+static int osk_thread(void *p) {
     (void)p;
     {   /* MNR_OSK_AUTO (tests): entered at once - the game's suggested text, or this text when not empty */
         const char *e = getenv("MNR_OSK_AUTO");
         if (e) {
-            Sleep(500);
-            if (*e) MultiByteToWideChar(CP_UTF8, 0, e, -1, osk.text, 512);
-            printf("[osk] entered automatically: %ls\n", osk.text);
+            plat_sleep_ms(500);
+            if (*e) plat_utf8_to_utf16(e, osk.text, 512);
+            char shown[1600]; u16_to_utf8(osk.text, shown, sizeof shown);
+            printf("[osk] entered automatically: %s\n", shown);
             osk_finish(0);
             return 0;
         }
     }
+#ifdef _WIN32   /* TODO(linux): SDL backend (step 3.x) */
     if (rsx_window) SetForegroundWindow(rsx_window);   /* the keys go to the game window */
+#endif
     return 0;
 }
-static void be_wstr_in(uint32_t a, WCHAR *out, size_t cap) {   /* guest big-endian UTF-16 -> host */
+static void be_wstr_in(uint32_t a, uint16_t *out, size_t cap) {   /* guest big-endian UTF-16 -> host */
     size_t i = 0;
     if (a) for (; i + 1 < cap; i++) { uint16_t ch = ld_u16(a + 2 * (uint32_t)i); if (!ch) break; out[i] = ch; }
     out[i] = 0;
 }
 static void osk_load_async(ctx_t *c) {   /* (container, CellOskDialogParam*, CellOskDialogInputFieldInfo* {u16 *message, u16 *init_text, u32 limit_length}) */
-    if (InterlockedExchange(&osk.open, 1)) { RET(0x8002b502); return; }   /* CELL_OSKDIALOG_ERROR_IME_ALREADY_IN_USE */
+    if (PLAT_ATOMIC_XCHG(&osk.open, 1)) { RET(0x8002b502); return; }   /* CELL_OSKDIALOG_ERROR_IME_ALREADY_IN_USE */
     uint32_t f = ARG32(2);
     be_wstr_in(f ? ld_u32(f) : 0, osk.title, 256);
     be_wstr_in(f ? ld_u32(f + 4) : 0, osk.text, 512);
     osk.limit = f ? ld_u32(f + 8) : 0; if (osk.limit > 511) osk.limit = 511;
     osk.result = 1; osk_typing = 1;
     sysutil_post(OSK_LOADED, 0);
-    CreateThread(NULL, 0, osk_thread, NULL, 0, NULL);
+    plat_thread_create(NULL, osk_thread, NULL, 0, 0);
     RET(0);
 }
 static void osk_unload_async(ctx_t *c) {   /* (CellOskDialogCallbackReturnParam* {s32 result, s32 numCharsResultString, u16 *pResultString}) */
     uint32_t o = ARG32(0);
     if (o) {
-        uint32_t s = ld_u32(o + 8); size_t n = wcslen(osk.text);
+        uint32_t s = ld_u32(o + 8); size_t n = u16len(osk.text);
         if (osk.limit && n > osk.limit) n = osk.limit;
         st_u32(o, (uint32_t)(osk.result ? 1 : n ? 0 : 3));   /* OK / CANCELED / NO_INPUT_TEXT */
         st_u32(o + 4, osk.result ? 0 : (uint32_t)n);
@@ -2235,15 +2557,15 @@ static void osk_abort(ctx_t *c) { osk_finish(1); RET(0); }
 static int savedata_log = -1;
 static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbuf, uint32_t fstat, uint32_t ffile, uint32_t userdata) {
     if (savedata_log < 0) savedata_log = getenv("MNR_SAVEDATA_LOG") != NULL;
-    char gdir[128], hdir[MAX_PATH], hp[MAX_PATH];
+    char gdir[128], hdir[PLAT_PATH_MAX], hp[PLAT_PATH_MAX];
     snprintf(gdir, sizeof gdir, "/dev_hdd0/home/00000001/savedata/%s", (const char *)gp(dir_name));
     if (!fs_host_path(gdir, hdir, sizeof hdir)) { RET(0x8002b402); return; }
     {   /* MNR_SAVEDATA_DIR=<host folder>: keep saves there instead (test runs leave the player's save alone) */
         const char *sd = getenv("MNR_SAVEDATA_DIR");
-        if (sd) { CreateDirectoryA(sd, NULL); snprintf(hdir, sizeof hdir, "%s\\%s", sd, (const char *)gp(dir_name)); }
+        if (sd) { plat_mkdir(sd); snprintf(hdir, sizeof hdir, "%s" PSEP "%s", sd, (const char *)gp(dir_name)); fs_ci_resolve(hdir, sizeof hdir); }
     }
-    DWORD at = GetFileAttributesA(hdir);
-    int exists = at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY);
+    plat_stat_t hst;
+    int exists = plat_stat(hdir, &hst) && hst.is_dir;
     if (savedata_log) printf("[savedata] auto%s %s (%s)\n", save ? "save" : "load", gdir, exists ? "exists" : "new");
     if (!save && !exists) { RET(0x8002b40b); return; }   /* CELL_SAVEDATA_ERROR_NODATA */
     static uint32_t blk;   /* result 32 | statGet 1704 | statSet 16 | fileGet 68 | fileSet 48 | file names */
@@ -2255,26 +2577,30 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
     st_u32(sget, 10 * 1024 * 1024);
     st_u32(sget + 4, !exists);
     memcpy(gp(sget + 8 + 24), gp(dir_name), strnlen((const char *)gp(dir_name), 31));
-    snprintf(hp, sizeof hp, "%s\\PARAM.BIN", hdir);
+    snprintf(hp, sizeof hp, "%s" PSEP "PARAM.BIN", hdir); fs_ci_resolve(hp, sizeof hp);
     FILE *pf = fopen(hp, "rb");
-    if (pf) { fread(gp(sget + 64), 1, SD_PARAM_SIZE, pf); fclose(pf); }
+    if (pf) {   /* (a read of this size goes from the kernel straight into guest memory: bracketed, see cell_fs_read) */
+        plat_ww_external_begin(gp(sget + 64), SD_PARAM_SIZE);
+        size_t got = fread(gp(sget + 64), 1, SD_PARAM_SIZE, pf); fclose(pf);
+        plat_ww_mark(gp(sget + 64), got);
+    }
     uint32_t list_max = setbuf ? ld_u32(setbuf + 4) : 0, list = setbuf ? ld_u32(setbuf + 36) : 0, nfiles = 0, nlist = 0;
     uint64_t total = 0;
     if (exists) {
-        WIN32_FIND_DATAA fd; snprintf(hp, sizeof hp, "%s\\*", hdir);
-        HANDLE h = FindFirstFileA(hp, &fd);
-        if (h != INVALID_HANDLE_VALUE) {
-            do {
-                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY || !_stricmp(fd.cFileName, "PARAM.BIN")) continue;
-                nfiles++; total += fd.nFileSizeLow;
-                if (list && nlist < list_max && strlen(fd.cFileName) < 13) {   /* CellSaveDataFileStat {type, pad, u64 size, 3 times, name[13]} = 56 bytes */
+        plat_dirent_t fd;
+        fs_dir_t *h = fs_dir_open(hdir, NULL);   /* (the order shows in the file list the game gets) */
+        if (h) {
+            while (fs_dir_next(h, &fd)) {
+                if (fd.is_dir || !plat_stricmp(fd.name, "PARAM.BIN")) continue;
+                nfiles++; total += (uint32_t)fd.size;   /* nFileSizeLow */
+                if (list && nlist < list_max && strlen(fd.name) < 13) {   /* CellSaveDataFileStat {type, pad, u64 size, 3 times, name[13]} = 56 bytes */
                     uint32_t e = list + 56 * nlist++;
                     mem_zero(e, 56);
-                    st_u64(e + 8, fd.nFileSizeLow);
-                    memcpy(gp(e + 40), fd.cFileName, strlen(fd.cFileName));
+                    st_u64(e + 8, (uint32_t)fd.size);
+                    memcpy(gp(e + 40), fd.name, strlen(fd.name));
                 }
-            } while (FindNextFileA(h, &fd));
-            FindClose(h);
+            }
+            fs_dir_close(h);
         }
     }
     st_u32(sget + 1620, (uint32_t)((total + 1023) / 1024));
@@ -2284,10 +2610,10 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
     if (savedata_log) printf("[savedata]   stat callback -> %d\n", r);
     if (r < 0) { RET(0x8002b401); return; }   /* CELL_SAVEDATA_ERROR_CBRESULT */
     if (save) {
-        CreateDirectoryA(hdir, NULL);   /* parent folders: created by fs_host_path users below */
-        if (GetFileAttributesA(hdir) == INVALID_FILE_ATTRIBUTES) { fs_mkdirs(hdir); CreateDirectoryA(hdir, NULL); }
+        fsx_mkdir(hdir);   /* parent folders: created by fs_host_path users below */
+        if (!plat_stat(hdir, NULL)) { fs_mkdirs(hdir); fsx_mkdir(hdir); }
         uint32_t param = ld_u32(sset);
-        if (param) { snprintf(hp, sizeof hp, "%s\\PARAM.BIN", hdir); FILE *f = fopen(hp, "wb"); if (f) { fwrite(gp(param), 1, SD_PARAM_SIZE, f); fclose(f); } }
+        if (param) { snprintf(hp, sizeof hp, "%s" PSEP "PARAM.BIN", hdir); fs_ci_resolve(hp, sizeof hp); FILE *f = fopen(hp, "wb"); fs_ci_changed(hp); if (f) { fwrite(gp(param), 1, SD_PARAM_SIZE, f); fclose(f); } }
     }
     if (r == 1 || r == 2) { RET(0); return; }   /* OK_LAST(_NOCONFIRM): no file operations */
     mem_zero(fget, 0x80);   /* fileGet.excSize reports the previous operation to the next callback: don't clear it per call */
@@ -2304,7 +2630,7 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
          * "ICONS/ICON0.PNG", and refusing that ended every save before UP-OPS/UP-CREA ("corrupt save" on the next load) */
         const char *name = type >= 2 && type < 6 ? fixed[type] : nm ? (const char *)gp(nm) : NULL;
         if (!name || strchr(name, '/') || strchr(name, '\\') || strstr(name, "..")) { RET(0x8002b402); return; }
-        snprintf(hp, sizeof hp, "%s\\%s", hdir, name);
+        snprintf(hp, sizeof hp, "%s" PSEP "%s", hdir, name); fs_ci_resolve(hp, sizeof hp);
         uint32_t done = 0;
         if (op == 0) {   /* READ */
             FILE *f = fopen(hp, "rb");
@@ -2312,14 +2638,17 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
                 if (savedata_log) printf("[savedata]   read %s: no such file -> CELL_SAVEDATA_ERROR_FAILURE\n", name);
                 RET(0x8002b407); return;
             }
-            fseek(f, off, SEEK_SET); done = (uint32_t)fread(gp(buf), 1, size < bufsize ? size : bufsize, f); fclose(f); ww_touch(buf, done);
+            fseek(f, off, SEEK_SET);
+            plat_ww_external_begin(gp(buf), size < bufsize ? size : bufsize);
+            done = (uint32_t)fread(gp(buf), 1, size < bufsize ? size : bufsize, f); fclose(f); plat_ww_mark(gp(buf), done);
         } else if (op == 1 || op == 3) {   /* WRITE (truncating), WRITE_NOTRUNC */
             if (!save) { RET(0x8002b402); return; }
             FILE *f = fopen(hp, op == 1 ? "wb" : "r+b");
             if (!f && op == 3) f = fopen(hp, "wb");
+            fs_ci_changed(hp);
             if (f) { fseek(f, off, SEEK_SET); done = (uint32_t)fwrite(gp(buf), 1, size, f); fclose(f); }
         } else if (op == 2) {   /* DELETE */
-            if (save) DeleteFileA(hp);
+            if (save) fsx_remove(hp);
         }
         st_u32(fget, done);
         if (savedata_log) printf("[savedata]   %s %s: %u bytes\n", op == 0 ? "read" : op == 2 ? "delete" : "write", name, done);
@@ -2345,9 +2674,9 @@ static struct { int32_t event, result; } np_q[16];
 static int np_qn;
 static uint8_t *np_ticket; static int np_ticket_len;
 static void np_post(int32_t event, int32_t result) {
-    AcquireSRWLockExclusive(&sysutil_qlock);
+    plat_rwlock_lock(&sysutil_qlock);
     if (np_qn < 16) { np_q[np_qn].event = event; np_q[np_qn].result = result; np_qn++; }
-    ReleaseSRWLockExclusive(&sysutil_qlock);
+    plat_rwlock_unlock(&sysutil_qlock);
 }
 /* sceNpBasic's handler and its queued calls (the friends block below) */
 static struct { int32_t event, ret; uint32_t req; } npb_calls[64]; static int npb_ncalls;
@@ -2356,21 +2685,21 @@ static int npb_log(void) { static int on = -1; if (on < 0) on = getenv("MNR_NP_L
 static void np_deliver(ctx_t *c) {   /* (from cellSysutilCheckCallback) */
     for (;;) {
         int32_t ev, re;
-        AcquireSRWLockExclusive(&sysutil_qlock);
-        if (!np_qn) { ReleaseSRWLockExclusive(&sysutil_qlock); break; }
+        plat_rwlock_lock(&sysutil_qlock);
+        if (!np_qn) { plat_rwlock_unlock(&sysutil_qlock); break; }
         ev = np_q[0].event; re = np_q[0].result;
         memmove(np_q, np_q + 1, --np_qn * sizeof np_q[0]);
-        ReleaseSRWLockExclusive(&sysutil_qlock);
+        plat_rwlock_unlock(&sysutil_qlock);
         printf("[np] manager event %d result 0x%x\n", ev, re);
         if (np_cb) call_opd(c, np_cb, (uint64_t)(int64_t)ev, (uint64_t)(int64_t)re, np_cb_arg);
     }
     for (;;) {   /* sceNpBasic events: handler(s32 event, s32 retCode, u32 reqId, void *arg) */
         int32_t ev, re; uint32_t rq;
-        AcquireSRWLockExclusive(&sysutil_qlock);
-        if (!npb_ncalls) { ReleaseSRWLockExclusive(&sysutil_qlock); break; }
+        plat_rwlock_lock(&sysutil_qlock);
+        if (!npb_ncalls) { plat_rwlock_unlock(&sysutil_qlock); break; }
         ev = npb_calls[0].event; re = npb_calls[0].ret; rq = npb_calls[0].req;
         memmove(npb_calls, npb_calls + 1, --npb_ncalls * sizeof npb_calls[0]);
-        ReleaseSRWLockExclusive(&sysutil_qlock);
+        plat_rwlock_unlock(&sysutil_qlock);
         if (npb_log()) printf("[np] basic event %d result %d\n", ev, re);
         if (npb_handler) {
             ctx_t save = *c;
@@ -2458,7 +2787,7 @@ static int np_fetch_ticket(const char *service, const uint8_t *cookie, int cooki
     return np_ticket_len > 0;
 }
 static struct { char service[256]; uint8_t cookie[1024]; int cookie_len; } np_req;
-static DWORD WINAPI np_ticket_thread(void *p) {
+static int np_ticket_thread(void *p) {
     (void)p;
     np_post(255, np_fetch_ticket(np_req.service, np_req.cookie, np_req.cookie_len) ? np_ticket_len : (int32_t)0x8002a1a0);   /* SCE_NP_MANAGER_EVENT_GOT_TICKET (size, or an auth error) */
     return 0;
@@ -2469,7 +2798,7 @@ static void np_request_ticket_common(ctx_t *c, uint32_t service, uint32_t cookie
     np_req.cookie_len = cookie && cookie_size <= sizeof np_req.cookie ? (int)cookie_size : 0;
     if (np_req.cookie_len) memcpy(np_req.cookie, gp(cookie), np_req.cookie_len);
     printf("[np] ticket requested: service %s, cookie %d bytes\n", np_req.service, np_req.cookie_len);
-    CloseHandle(CreateThread(NULL, 0, np_ticket_thread, NULL, 0, NULL));
+    plat_thread_create(NULL, np_ticket_thread, NULL, 0, 0);
     RET(0);
 }
 /* (const SceNpId *, const char *serviceId, const void *cookie, size_t cookieSize, const char *entitlementId, u32 consumedCount) */
@@ -2495,7 +2824,7 @@ static void ssl_certificate_loader(ctx_t *c) {
  * profiles). Answered locally and at once: an NP id is the online name plus fixed option bytes. */
 static volatile long np_lookup_next;
 static void np_lookup_create_title_ctx(ctx_t *c) { RET(1); }
-static void np_lookup_create_transaction_ctx(ctx_t *c) { RET(1 + (InterlockedIncrement(&np_lookup_next) & 0x3FF)); }
+static void np_lookup_create_transaction_ctx(ctx_t *c) { RET(1 + (PLAT_ATOMIC_INC(&np_lookup_next) & 0x3FF)); }
 static void np_lookup_np_id_async(ctx_t *c) {   /* (transId, const SceNpOnlineId *, SceNpId *out, option, ...) */
     uint32_t id = ARG32(1), out = ARG32(2);
     if (out) {
@@ -2527,25 +2856,25 @@ static void np_commerce2_create_ctx(ctx_t *c) {
  * cellSysutilCheckCallback; it then fetches each with sceNpBasicGetEvent. */
 /* Friend notices for the player (the console's own pop-ups, RPCS3's overlay messages): drawn for 6 s in the corner box
  * with the volume and microphone (rsx_d3d.c, draw_hud). */
-static struct { DWORD at; char text[96]; } npb_notes[8]; static int npb_note_next;
-static SRWLOCK npb_note_lock = SRWLOCK_INIT;
+static struct { uint32_t at; char text[96]; } npb_notes[8]; static int npb_note_next;
+static plat_rwlock_t npb_note_lock = PLAT_RWLOCK_INIT;
 static void np_notice(const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
-    AcquireSRWLockExclusive(&npb_note_lock);
+    plat_rwlock_lock(&npb_note_lock);
     vsnprintf(npb_notes[npb_note_next].text, sizeof npb_notes[0].text, fmt, ap);
-    npb_notes[npb_note_next].at = GetTickCount(); npb_note_next = (npb_note_next + 1) % 8;
-    ReleaseSRWLockExclusive(&npb_note_lock);
+    npb_notes[npb_note_next].at = plat_tick_ms32(); npb_note_next = (npb_note_next + 1) % 8;
+    plat_rwlock_unlock(&npb_note_lock);
     va_end(ap);
 }
-int np_notices(wchar_t out[][96], int max) {   /* the notices still shown, oldest first */
-    int n = 0; DWORD now = GetTickCount();
-    AcquireSRWLockShared(&npb_note_lock);
+int np_notices(uint16_t out[][96], int max) {   /* the notices still shown, oldest first */
+    int n = 0; uint32_t now = plat_tick_ms32();
+    plat_rwlock_lock_shared(&npb_note_lock);
     for (int k = 0; k < 8 && n < max; k++) {
         int i = (npb_note_next + k) % 8;
         if (!npb_notes[i].at || now - npb_notes[i].at > 6000) continue;
-        MultiByteToWideChar(CP_UTF8, 0, npb_notes[i].text, -1, out[n], 96); n++;
+        plat_utf8_to_utf16(npb_notes[i].text, out[n], 96); n++;
     }
-    ReleaseSRWLockShared(&npb_note_lock);
+    plat_rwlock_unlock_shared(&npb_note_lock);
     return n;
 }
 static void np_util_cmp_np_id(ctx_t *c) {   /* (const SceNpId *, const SceNpId *): the same online id? */
@@ -2557,7 +2886,7 @@ typedef struct { char name[17]; int online; char com[13]; char title[128], statu
 typedef struct { int32_t event; char from[17]; uint8_t data[1024]; uint32_t size; } npb_event_t;
 static npb_friend_t npb_f[NPB_MAXF]; static int npb_nf;
 static npb_event_t npb_ev[32]; static int npb_nev;
-static SRWLOCK npb_lock = SRWLOCK_INIT;
+static plat_rwlock_t npb_lock = PLAT_RWLOCK_INIT;
 static int npb_ctx_sensitive; static char npb_com[13];
 static const char *npb_helper(void) { const char *h = getenv("MNR_NP_HELPER"); return np_online() && h && *h ? h : NULL; }
 static int npb_unhex(const char *s, uint8_t *out, int max) {   /* "-" = empty */
@@ -2568,9 +2897,9 @@ static int npb_unhex(const char *s, uint8_t *out, int max) {   /* "-" = empty */
 }
 static void npb_hex(char *out, const uint8_t *b, int n) { if (!n) { strcpy(out, "-"); return; } for (int i = 0; i < n; i++) sprintf(out + 2 * i, "%02X", b[i]); }
 static void npb_call(int32_t event, int32_t ret) {   /* the game's basic handler, from cellSysutilCheckCallback */
-    AcquireSRWLockExclusive(&sysutil_qlock);
+    plat_rwlock_lock(&sysutil_qlock);
     if (npb_ncalls < 64) { npb_calls[npb_ncalls].event = event; npb_calls[npb_ncalls].ret = ret; npb_calls[npb_ncalls].req = 0; npb_ncalls++; }
-    ReleaseSRWLockExclusive(&sysutil_qlock);
+    plat_rwlock_unlock(&sysutil_qlock);
 }
 static void npb_event(int32_t event, const char *from, const uint8_t *data, uint32_t size) {   /* (npb_lock held) for sceNpBasicGetEvent */
     if (npb_nev == 32) { memmove(npb_ev, npb_ev + 1, 31 * sizeof npb_ev[0]); npb_nev--; }
@@ -2603,30 +2932,30 @@ static void npb_load_friends(void) {   /* the list at registration, then an init
     uint8_t *b = NULL; int n = net_http_get(h, "/rpcn/friends", &b);
     if (n < 0) { free(b); return; }
     char *s = malloc(n + 1); memcpy(s, b, n); s[n] = 0; free(b);
-    AcquireSRWLockExclusive(&npb_lock);
+    plat_rwlock_lock(&npb_lock);
     npb_nf = 0;
     char *save = NULL;
-    for (char *line = strtok_s(s, "\n", &save); line; line = strtok_s(NULL, "\n", &save)) {
+    for (char *line = plat_strtok_r(s, "\n", &save); line; line = plat_strtok_r(NULL, "\n", &save)) {
         char *tok[8]; int k = npb_split(line, tok, 8);
         if (k == 8 && !strcmp(tok[0], "friend")) { npb_friend_t *f = npb_find(tok[1], 1); if (f) npb_set_presence(f, tok + 2); }
     }
     for (int i = 0; i < npb_nf; i++) npb_presence_event(&npb_f[i]);
     printf("[np] %d friends\n", npb_nf);
-    ReleaseSRWLockExclusive(&npb_lock);
+    plat_rwlock_unlock(&npb_lock);
     npb_call(6, 0);   /* SCE_NP_BASIC_EVENT_END_OF_INITIAL_PRESENCE */
     free(s);
 }
-static DWORD WINAPI npb_poll(void *p) {
+static int npb_poll(void *p) {
     (void)p;
     for (;;) {
-        Sleep(1000);
+        plat_sleep_ms(1000);
         const char *h = npb_helper(); if (!h || !npb_handler) continue;
         uint8_t *b = NULL; int n = net_http_get(h, "/rpcn/friendevents", &b);
         if (n <= 0) { free(b); continue; }
         char *s = malloc(n + 1); memcpy(s, b, n); s[n] = 0; free(b);
-        AcquireSRWLockExclusive(&npb_lock);
+        plat_rwlock_lock(&npb_lock);
         char *save = NULL;
-        for (char *line = strtok_s(s, "\n", &save); line; line = strtok_s(NULL, "\n", &save)) {
+        for (char *line = plat_strtok_r(s, "\n", &save); line; line = plat_strtok_r(NULL, "\n", &save)) {
             if (npb_log()) printf("[np] friend event: %.120s\n", line);
             char *tok[8]; int k = npb_split(line, tok, 8);
             npb_friend_t *f;
@@ -2655,7 +2984,7 @@ static DWORD WINAPI npb_poll(void *p) {
                              np_notice(main_type == 3 ? "%s sent you an invite" : "Message from %s", tok[1]); }
             }
         }
-        ReleaseSRWLockExclusive(&npb_lock);
+        plat_rwlock_unlock(&npb_lock);
         free(s);
     }
     return 0;
@@ -2666,7 +2995,7 @@ static void npb_register(ctx_t *c, int sensitive) {   /* (const SceNpCommunicati
     npb_handler = ARG32(1); npb_arg = ARG32(2); npb_ctx_sensitive = sensitive;
     printf("[np] basic handler registered (%s)\n", npb_com);
     if (npb_helper()) {
-        static int started; if (!started++) CreateThread(NULL, 1 << 16, npb_poll, NULL, 0, NULL);
+        static int started; if (!started++) plat_thread_create(NULL, npb_poll, NULL, 1 << 16, 0);
         npb_load_friends();
     }
     RET(0);
@@ -2676,14 +3005,14 @@ static void np_basic_register_cs_handler(ctx_t *c) { npb_register(c, 1); }
 static void np_basic_unregister_handler(ctx_t *c) { npb_handler = 0; RET(0); }
 static void np_basic_friend_count(ctx_t *c) {   /* (u32 *count) */
     if (!ARG32(0)) { RET(0x8002a665); return; }
-    AcquireSRWLockShared(&npb_lock); st_u32(ARG32(0), np_online() ? (uint32_t)npb_nf : 0); ReleaseSRWLockShared(&npb_lock);
+    plat_rwlock_lock_shared(&npb_lock); st_u32(ARG32(0), np_online() ? (uint32_t)npb_nf : 0); plat_rwlock_unlock_shared(&npb_lock);
     RET(0);
 }
 static void np_basic_friend_presence(ctx_t *c) {   /* (u32 index, SceNpUserInfo *user, SceNpBasicPresenceDetails *pres, u32 options) */
     uint32_t i = ARG32(0), user = ARG32(1), pres = ARG32(2);
     if (!user || !pres) { RET(0x8002a665); return; }
-    AcquireSRWLockShared(&npb_lock);
-    if (i >= (uint32_t)npb_nf) { ReleaseSRWLockShared(&npb_lock); RET(0x8002a665); return; }
+    plat_rwlock_lock_shared(&npb_lock);
+    if (i >= (uint32_t)npb_nf) { plat_rwlock_unlock_shared(&npb_lock); RET(0x8002a665); return; }
     const npb_friend_t *f = &npb_f[i];
     mem_zero(user, 216);   /* {SceNpId (36), SceNpOnlineName (52), SceNpAvatarUrl (128)} */
     memcpy(gp(user), f->name, strlen(f->name)); memcpy(gp(user + 36), f->name, strlen(f->name));
@@ -2691,16 +3020,16 @@ static void np_basic_friend_presence(ctx_t *c) {   /* (u32 index, SceNpUserInfo 
     memcpy(gp(pres), f->title, strlen(f->title)); memcpy(gp(pres + 128), f->status, strlen(f->status)); memcpy(gp(pres + 192), f->comment, strlen(f->comment));
     memcpy(gp(pres + 256), f->data, f->size); st_u32(pres + 384, f->size);
     st_u32(pres + 388, f->online ? (!strcmp(f->com, npb_com) ? 2 : 1) : 0);   /* IN_CONTEXT / OUT_OF_CONTEXT / OFFLINE */
-    ReleaseSRWLockShared(&npb_lock);
+    plat_rwlock_unlock_shared(&npb_lock);
     RET(0);
 }
 static void np_basic_get_event(ctx_t *c) {   /* (s32 *event, SceNpUserInfo *from, u8 *data, u32 *size) */
     uint32_t pe = ARG32(0), from = ARG32(1), data = ARG32(2), psize = ARG32(3);
     if (!pe || !from || !data || !psize) { RET(0x8002a665); return; }
-    AcquireSRWLockExclusive(&npb_lock);
-    if (!npb_nev) { ReleaseSRWLockExclusive(&npb_lock); RET(0x8002a66a); return; }   /* SCE_NP_BASIC_ERROR_NO_EVENT */
+    plat_rwlock_lock(&npb_lock);
+    if (!npb_nev) { plat_rwlock_unlock(&npb_lock); RET(0x8002a66a); return; }   /* SCE_NP_BASIC_ERROR_NO_EVENT */
     npb_event_t e = npb_ev[0]; memmove(npb_ev, npb_ev + 1, --npb_nev * sizeof npb_ev[0]);
-    ReleaseSRWLockExclusive(&npb_lock);
+    plat_rwlock_unlock(&npb_lock);
     st_u32(pe, (uint32_t)e.event);
     mem_zero(from, 216); memcpy(gp(from), e.from, strlen(e.from)); memcpy(gp(from + 36), e.from, strlen(e.from));
     uint32_t r = 0;
@@ -2933,8 +3262,8 @@ static void qtask_run_spu(ctx_t *c, uint32_t task) {
     int r = spu_run_func(elf, qtask_elfs[k].init, entry, regs, 0x3FF00, 60000000);
     st_u32(task + 0x1C, QTASK_EMPTY_OPD);
     static volatile long fails; static volatile long seen[32];
-    if (r && InterlockedIncrement(&fails) <= 10) printf("[qtask] SPU function 0x%x of %s (task 0x%08x) failed: %d\n", entry, qtask_elfs[k].name, task, r);
-    if (InterlockedIncrement(&seen[k]) == 1) printf("[qtask] running %s functions on the SPU core\n", qtask_elfs[k].name);
+    if (r && PLAT_ATOMIC_INC(&fails) <= 10) printf("[qtask] SPU function 0x%x of %s (task 0x%08x) failed: %d\n", entry, qtask_elfs[k].name, task, r);
+    if (PLAT_ATOMIC_INC(&seen[k]) == 1) printf("[qtask] running %s functions on the SPU core\n", qtask_elfs[k].name);
 }
 /* qTask runner (0x7B4318: manager, isMain, task): SPU versions (above); MNR_QTASK_STATS=1 prints how many
  * tasks ran, per PPU function, every 2 seconds (to tell long task chains from stalls). */
@@ -2945,25 +3274,25 @@ void prehook_qtask_run(ctx_t *c) {
     if (!on) return;
     static volatile long total;
     static struct { uint32_t fn; long n; } per[64];
-    static SRWLOCK l = SRWLOCK_INIT;
-    static DWORD last;
+    static plat_rwlock_t l = PLAT_RWLOCK_INIT;
+    static uint32_t last;
     uint32_t task = ARG32(2), fd = task ? ld_u32(task + 0x1C) : 0, fn = (fd && fd != 0xFFFFFFFF && fd != 0xFFFFFFFE) ? ld_u32(fd) : fd;
     if (fn == G_FN_QTASK_STAT && (total % 997) == 0)
         printf("[qtask] 22f1c0 task 0x%08x args %08x %08x %08x %08x state %016llx\n", task, ld_u32(task + 0x20), ld_u32(task + 0x24),
                ld_u32(task + 0x28), ld_u32(task + 0x2C), (unsigned long long)ld_u64(task + 0x38));
-    AcquireSRWLockExclusive(&l);
+    plat_rwlock_lock(&l);
     total++;
     int i = 0;
     while (i < 64 && per[i].n && per[i].fn != fn) i++;
     if (i < 64) { per[i].fn = fn; per[i].n++; }
-    DWORD now = GetTickCount();
+    uint32_t now = plat_tick_ms32();
     if (now - last > 2000) {
         last = now;
         printf("[qtask] %ld tasks run:", total);
         for (int k = 0; k < 64 && per[k].n; k++) printf(" %08x x%ld", per[k].fn, per[k].n);
         printf("\n");
     }
-    ReleaseSRWLockExclusive(&l);
+    plat_rwlock_unlock(&l);
 }
 
 /* Havok hkSpuJobThreadPool::waitForCompletion replacement (see hooks.txt) */
@@ -3011,11 +3340,11 @@ void prehook_lua_panic(ctx_t *c) {
 
 /* ------------------------------------------------------------------ misc system */
 static void sys_ppu_thread_once(ctx_t *c) {   /* (once_ctrl *, init opd) */
-    static SRWLOCK once_lock = SRWLOCK_INIT;
-    AcquireSRWLockExclusive(&once_lock);
+    static plat_rwlock_t once_lock = PLAT_RWLOCK_INIT;
+    plat_rwlock_lock(&once_lock);
     int run = ld_u32(ARG32(0)) == 0;
     if (run) st_u32(ARG32(0), 1);
-    ReleaseSRWLockExclusive(&once_lock);
+    plat_rwlock_unlock(&once_lock);
     if (run) {
         uint32_t opd = ARG32(1);
         uint64_t save_r2 = c->r[2], save_lr = c->lr;
@@ -3038,12 +3367,12 @@ static void sys_cache_mount(ctx_t *c) {   /* CellSysCacheParam {char cacheId[32]
  * (2026-10-26, online, both players at the second race's intro). */
 static kqueue_t *spurs_port_q[64];   /* where an SPU event on the port goes; kept after a detach for events still in flight */
 static uint8_t spurs_port_used[64];   /* attached (a detach frees the number for the next attach) */
-static SRWLOCK spurs_port_lock = SRWLOCK_INIT;
+static plat_rwlock_t spurs_port_lock = PLAT_RWLOCK_INIT;
 static int jobchain_log = -1;
 static void spurs_attach_queue(ctx_t *c) {   /* (spurs, queue, u8 *port, isDynamic) */
     kqueue_t *q = kobj_get(ARG32(1));
     if (!q) { RET(0x80410711); return; }   /* CELL_SPURS_CORE_ERROR_INVAL */
-    AcquireSRWLockExclusive(&spurs_port_lock);
+    plat_rwlock_lock(&spurs_port_lock);
     int port = -1;
     if (ARG32(3) || !ARG32(2)) {   /* dynamic: the next free one after the last handed out (a freed port is reused only after a full cycle) */
         static int next = 16;
@@ -3052,7 +3381,7 @@ static void spurs_attach_queue(ctx_t *c) {   /* (spurs, queue, u8 *port, isDynam
     }
     else { port = ld_u8(ARG32(2)) & 63; if (spurs_port_used[port] && spurs_port_q[port] != q) port = -2; }       /* the port asked for */
     if (port >= 0) { spurs_port_q[port] = q; spurs_port_used[port] = 1; }
-    ReleaseSRWLockExclusive(&spurs_port_lock);
+    plat_rwlock_unlock(&spurs_port_lock);
     if (port < 0) {
         printf("[spurs] attach queue 0x%08x: %s\n", ARG32(1), port == -1 ? "no free SPU event port" : "port in use");
         RET(port == -1 ? 0x80410710 : 0x80410708); return;   /* CELL_SPURS_CORE_ERROR_AGAIN / _BUSY */
@@ -3064,9 +3393,9 @@ static void spurs_attach_queue(ctx_t *c) {   /* (spurs, queue, u8 *port, isDynam
 }
 static void spurs_detach_queue(ctx_t *c) {   /* (spurs, port) */
     uint32_t port = ARG32(1) & 63;
-    AcquireSRWLockExclusive(&spurs_port_lock);
+    plat_rwlock_lock(&spurs_port_lock);
     spurs_port_used[port] = 0;
-    ReleaseSRWLockExclusive(&spurs_port_lock);
+    plat_rwlock_unlock(&spurs_port_lock);
     if (jobchain_log > 0) printf("[spurs] SPU event port %u detached\n", port);
     RET(0);
 }
@@ -3078,7 +3407,7 @@ int spurs_send_event(uint32_t port, uint32_t data0, uint32_t data1) {
     kevent_t e = {0xFFFFFFFF53505501ull, 0x02000000, (uint64_t)(port & 0xFF) << 32 | (data0 & 0xFFFFFF), data1};
     if (kqueue_push(q, e)) return 0;
     {   /* an event lost because the queue is full: whoever waits for it may wait forever (a freeze), so say so */
-        static volatile long n; if (InterlockedIncrement(&n) <= 20) printf("[spurs] SPU event on port %u DROPPED: queue full (data0 0x%x data1 0x%x)\n", port, data0, data1);
+        static volatile long n; if (PLAT_ATOMIC_INC(&n) <= 20) printf("[spurs] SPU event on port %u DROPPED: queue full (data0 0x%x data1 0x%x)\n", port, data0, data1);
     }
     return -2;
 }
@@ -3089,10 +3418,10 @@ int spurs_send_event(uint32_t port, uint32_t data0, uint32_t data1) {
  * chain walks the list; consecutive jobs run on the SPU worker pool when the chain allows more than one
  * SPU (jobchain_job), and every other command first waits for them. Our own attribute layout (the game
  * never reads it back): +0 command list, +4 job descriptor size, +8 max descriptor size, +12 max contention. */
-typedef struct { uint32_t chain, pc, desc_size, max_desc, contention; uint32_t stack[16]; int sp; HANDLE wake; volatile int running;
-                 volatile long launched, done;
-                 volatile long passes, at_guard;   /* guards passed; 1 while the thread waits at a guard (lockstep) */
-                 SRWLOCK guard_lock;               /* a guard's count: notifications and the chain's reset after passing */
+typedef struct { uint32_t chain, pc, desc_size, max_desc, contention; uint32_t stack[16]; int sp; plat_event_t *wake; volatile int running;
+                 volatile int32_t launched, done;   /* 32-bit: done and at_guard are waited on with plat_wait32 */
+                 volatile int32_t passes, at_guard;   /* guards passed; 1 while the thread waits at a guard (lockstep) */
+                 plat_rwlock_t guard_lock;               /* a guard's count: notifications and the chain's reset after passing */
                  struct { uint32_t guard; long count; } early[8]; } jobchain_t;   /* notifications that came while a guard's count was 0 */
 static jobchain_t jobchains[16];
 static int njobchains;
@@ -3115,7 +3444,7 @@ static void spurs_jc_create(ctx_t *c) {   /* (spurs, chain, attr) */
     memset(j, 0, sizeof *j);
     j->chain = ARG32(1); j->pc = ld_u32(ARG32(2)); j->desc_size = ld_u32(ARG32(2) + 4); j->max_desc = ld_u32(ARG32(2) + 8);
     j->contention = ld_u32(ARG32(2) + 12);
-    j->wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+    j->wake = plat_event_create(0, 0);
     if (jobchain_log) printf("[jobchain] create 0x%08x: commands at 0x%08x, descriptors %u bytes (max %u), max contention %u\n", j->chain, j->pc, j->desc_size, j->max_desc, j->contention);
     RET(0);
 }
@@ -3134,29 +3463,29 @@ static void spurs_jc_guard_init(ctx_t *c) {   /* (chain, guard, notifyCount, req
  * on the garbage soon after (2026-11-25, a hidden race; also 2026-11-06). So the thread that opens a guard waits
  * here until the chain has run that batch and stands at its next guard; it then fills in the next batch while
  * nothing reads it. MNR_JOBCHAIN_LOCKSTEP=0 turns it off (tests). */
-static struct { long batches, waited; double longest_ms, total_ms; DWORD since; } lockstep_stats;
-static void lockstep_wait(jobchain_t *j, long passes_before) {
-    LARGE_INTEGER f, t0, t; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&t0);
+static struct { long batches, waited; double longest_ms, total_ms; uint32_t since; } lockstep_stats;
+static void lockstep_wait(jobchain_t *j, int32_t passes_before) {
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t;
     int waited = 0;
     for (;;) {
         if (!j->running) break;
         if (j->passes > passes_before && j->at_guard) break;
-        QueryPerformanceCounter(&t);
-        if ((t.QuadPart - t0.QuadPart) * 1000 / f.QuadPart >= 250) {   /* never hang the game on it */
+        t = plat_ticks();
+        if ((t - t0) * 1000 / f >= 250) {   /* never hang the game on it */
             static volatile long timeouts;
-            if (InterlockedIncrement(&timeouts) <= 10) printf("[jobchain] lockstep: the chain did not reach its next guard in 250 ms\n");
+            if (PLAT_ATOMIC_INC(&timeouts) <= 10) printf("[jobchain] lockstep: the chain did not reach its next guard in 250 ms\n");
             break;
         }
         waited = 1;
-        long at = j->at_guard;
-        if (!at) WaitOnAddress((volatile void *)&j->at_guard, &at, sizeof at, 1);
-        else SwitchToThread();   /* at the old guard still: it is about to pass */
+        int32_t at = j->at_guard;
+        if (!at) plat_wait32(&j->at_guard, (uint32_t)at, 1);
+        else plat_yield();   /* at the old guard still: it is about to pass */
     }
-    QueryPerformanceCounter(&t);
-    double ms = (double)(t.QuadPart - t0.QuadPart) * 1000 / f.QuadPart;
+    t = plat_ticks();
+    double ms = (double)(t - t0) * 1000 / f;
     lockstep_stats.batches++;   /* one line every 30 s while the audio thread had to wait: how far behind the mixer was */
     if (waited) { lockstep_stats.waited++; lockstep_stats.total_ms += ms; if (ms > lockstep_stats.longest_ms) lockstep_stats.longest_ms = ms; }
-    DWORD tick = GetTickCount();
+    uint32_t tick = plat_tick_ms32();
     if (!lockstep_stats.since) lockstep_stats.since = tick;
     if (tick - lockstep_stats.since >= 30000) {
         if (lockstep_stats.waited)
@@ -3172,12 +3501,12 @@ static void spurs_jc_guard_notify(ctx_t *c) {   /* (guard) */
     static int lockstep = -1;
     if (lockstep < 0) { const char *e = getenv("MNR_JOBCHAIN_LOCKSTEP"); lockstep = !(e && *e == '0'); }   /* MNR_JOBCHAIN_LOCKSTEP: =0 the thread that opens a job chain's guard does not wait for the chain to run that batch (tests; the default waits) */
     jobchain_t *j = jobchain_find(ld_u32(g + 12));
-    long passes_before = j ? j->passes : 0;   /* (read before the guard can open) */
-    volatile LONG *n = (volatile LONG *)gp(g);   /* big-endian in guest memory: update under the chain's view */
+    int32_t passes_before = j ? j->passes : 0;   /* (read before the guard can open) */
+    volatile uint32_t *n = (volatile uint32_t *)gp(g);   /* big-endian in guest memory: update under the chain's view */
     int opened = 0;
-    if (j) AcquireSRWLockExclusive(&j->guard_lock);
+    if (j) plat_rwlock_lock(&j->guard_lock);
     for (;;) {
-        LONG old = *n; uint32_t v = __builtin_bswap32((uint32_t)old);
+        uint32_t old = *n; uint32_t v = __builtin_bswap32(old);
         if (!v) {
             /* the guard is open already: the chain has not got back to it since the last notification. Dropping this
              * one left the chain waiting at the guard for a notification that had come, while the audio thread
@@ -3188,14 +3517,14 @@ static void spurs_jc_guard_notify(ctx_t *c) {   /* (guard) */
                 while (i < 8 && j->early[i].guard && j->early[i].guard != g) i++;
                 if (i < 8) { j->early[i].guard = g; j->early[i].count++; }
                 static volatile long noted;
-                if (InterlockedIncrement(&noted) <= 10) printf("[jobchain] guard 0x%08x notified while open: kept for the chain's next pass\n", g);
+                if (PLAT_ATOMIC_INC(&noted) <= 10) printf("[jobchain] guard 0x%08x notified while open: kept for the chain's next pass\n", g);
             }
             break;
         }
-        if (InterlockedCompareExchange(n, (LONG)__builtin_bswap32(v - 1), old) == old) { opened = v == 1; break; }
+        if (PLAT_ATOMIC_CMPXCHG(n, __builtin_bswap32(v - 1), old) == old) { opened = v == 1; break; }
     }
-    if (j) ReleaseSRWLockExclusive(&j->guard_lock);
-    if (j) SetEvent(j->wake);
+    if (j) plat_rwlock_unlock(&j->guard_lock);
+    if (j) plat_event_set(j->wake);
     if (j && opened && lockstep) lockstep_wait(j, passes_before);
     RET(0);
 }
@@ -3207,19 +3536,19 @@ int spu_run_job(uint32_t job, uint32_t desc_size);   /* spu.c */
 static void jobchain_job(jobchain_t *j, uint32_t job, uint32_t size) {
     spu_async_start();
     if (async_workers && j->contention > 1) { j->launched++; spu_async_push(0, NULL, job, size, &j->done); return; }
-    LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
+    int64_t t0 = plat_ticks(), t1;
     int r = spu_run_job(job, size);
-    QueryPerformanceCounter(&t1); tl_rec("jobchain: job", t0.QuadPart, t1.QuadPart, 0, (uint32_t)ld_u64(job));   /* MNR_TIMELINE: arg = binary */
+    t1 = plat_ticks(); tl_rec("jobchain: job", t0, t1, 0, (uint32_t)ld_u64(job));   /* MNR_TIMELINE: arg = binary */
     if (r && jobchain_log) printf("[jobchain] job 0x%08x failed (%d)\n", job, r);
 }
 static void jobchain_drain(jobchain_t *j) {   /* spin a little, then sleep until a worker finishes one (spinning took a core) */
     for (int spins = 0; j->done < j->launched; spins++) {
-        if (spins < 64) { SwitchToThread(); continue; }
-        long cur = j->done;
-        if (cur < j->launched) WaitOnAddress((volatile void *)&j->done, &cur, sizeof cur, 2);
+        if (spins < 64) { plat_yield(); continue; }
+        int32_t cur = j->done;
+        if (cur < j->launched) plat_wait32(&j->done, (uint32_t)cur, 2);
     }
 }
-static DWORD WINAPI jobchain_thread(void *p) {
+static int jobchain_thread(void *p) {
     jobchain_t *j = p;
     static ctx_t jc_ctx; thread_register(&jc_ctx, "SPURS job chain");
     /* MNR's only job chain is Wwise's audio renderer (created with the first audio port; its jobs fill the
@@ -3227,7 +3556,7 @@ static DWORD WINAPI jobchain_thread(void *p) {
      * starts, fell behind, and the sound cut out (once the renderer even halted on a descriptor the game had
      * already reused, and the game froze). MNR_JOBCHAIN_HIGH_PRIO=1 runs it above the game's threads (off: in
      * tests it helped one race and not the next; the chain is short of CPU time, not of priority). */
-    if (getenv("MNR_JOBCHAIN_HIGH_PRIO")) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    if (getenv("MNR_JOBCHAIN_HIGH_PRIO")) plat_thread_set_priority(NULL, PLAT_PRIO_HIGHEST);
     while (j->running) {
         uint64_t cmd = ld_u64(j->pc);
         uint32_t op = (uint32_t)cmd & 7, ea = (uint32_t)cmd & ~0xFu;
@@ -3251,19 +3580,19 @@ static DWORD WINAPI jobchain_thread(void *p) {
             switch (((uint32_t)cmd >> 3) & 15) {
             case 1: {   /* GUARD: wait until the PPU has notified it often enough */
                 uint32_t g = (uint32_t)cmd & ~0x7Fu;
-                LARGE_INTEGER t0, t1; QueryPerformanceCounter(&t0);
-                j->at_guard = 1; WakeByAddressAll((void *)&j->at_guard);   /* (lockstep: the batch before this guard is done) */
-                while (j->running && ld_u32(g)) WaitForSingleObject(j->wake, 5);
-                QueryPerformanceCounter(&t1); tl_rec("jobchain: guard wait", t0.QuadPart, t1.QuadPart, 0, g);
+                int64_t t0 = plat_ticks(), t1;
+                j->at_guard = 1; plat_wake32_all(&j->at_guard);   /* (lockstep: the batch before this guard is done) */
+                while (j->running && ld_u32(g)) plat_event_wait(j->wake, 5);
+                t1 = plat_ticks(); tl_rec("jobchain: guard wait", t0, t1, 0, g);
                 if (ld_u32(g + 8)) {   /* auto reset; a notification that came early counts for this next round */
-                    AcquireSRWLockExclusive(&j->guard_lock);
+                    plat_rwlock_lock(&j->guard_lock);
                     uint32_t count = ld_u32(g + 4);
                     for (int i = 0; i < 8; i++)
                         if (j->early[i].guard == g && j->early[i].count > 0 && count > 0) { j->early[i].count--; count--; }
                     st_u32(g, count);
-                    ReleaseSRWLockExclusive(&j->guard_lock);
+                    plat_rwlock_unlock(&j->guard_lock);
                 }
-                j->at_guard = 0; InterlockedIncrement(&j->passes);
+                j->at_guard = 0; PLAT_ATOMIC_INC(&j->passes);
                 j->pc += 8; break;
             }
             case 14: j->pc = j->sp ? j->stack[--j->sp] : j->pc + 8; break;   /* RET */
@@ -3280,7 +3609,7 @@ static DWORD WINAPI jobchain_thread(void *p) {
 static void spurs_jc_run(ctx_t *c) {   /* (chain) */
     jobchain_t *j = jobchain_find(ARG32(0));
     if (!j) { RET(0x80410902); return; }   /* CELL_SPURS_JOB_ERROR_INVAL */
-    if (!j->running) { j->running = 1; CreateThread(NULL, 1 << 20, jobchain_thread, j, 0, NULL); }
+    if (!j->running) { j->running = 1; plat_thread_create(NULL, jobchain_thread, j, 1 << 20, 0); }
     RET(0);
 }
 static void audio_out_get_state(ctx_t *c) {   /* (audioOut, deviceIndex, CellAudioOutState *) */
@@ -3316,15 +3645,15 @@ static void net_ctl_get_state(ctx_t *c) { st_u32(ARG32(0), net_enabled ? 3 : 0);
  * Arrows = d-pad and left stick, Enter = START, Backspace = SELECT, Z/Space = Cross, X = Circle,
  * A = Square, S = Triangle, Q/W = L1/R1, 1/2 = L2/R2. MNR_AUTOPRESS=1 taps Start, then Cross, every
  * 3 seconds (for headless runs). */
-typedef struct { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } xi_pad_t;
-static int xinput_read(DWORD slot, xi_pad_t *out);
+typedef input_xpad_t xi_pad_t;   /* = XINPUT_GAMEPAD (input.h) */
+static int xinput_read(uint32_t slot, xi_pad_t *out);
 /* Which XInput slot a port reads: normally slot 0 is player 1 and slot 1 player 2; with a controller from the
  * launcher's Controls page connected (input.c), that one is player 1 and XInput slot 0 is player 2 */
 static int xi_slot(unsigned port) {
     int bound = input_bound_present(); static int was = -1;
     if (bound != was) { was = bound; printf("[pad] %s\n", bound ? "controller from the Controls page is player 1, the Xbox controller player 2" : "Xbox controllers: first is player 1, second player 2"); }
     return port == 0 ? (bound ? -1 : 0) : (bound ? 0 : 1); }
-static int xinput_port(unsigned port, xi_pad_t *out) { int s = xi_slot(port); return s >= 0 && xinput_read((DWORD)s, out); }
+static int xinput_port(unsigned port, xi_pad_t *out) { int s = xi_slot(port); return s >= 0 && xinput_read((uint32_t)s, out); }
 static int pad2_fake(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_PAD2"); on = e && *e == '1'; } return on; }   /* tests */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2);
 static void pad_get_info2(ctx_t *c) {   /* CellPadInfo2 {max_connect, now_connect, system_info, port_status[7], port_setting[7], device_capability[7], device_type[7]} */
@@ -3344,6 +3673,7 @@ static void pad_get_info2(ctx_t *c) {   /* CellPadInfo2 {max_connect, now_connec
 }
 static int key(int vk);
 int mnr_key_down(int vk) { return key(vk); }   /* voice.c: push to talk */
+#ifdef _WIN32
 static int key(int vk) {
     static HWND con; static int con_known;   /* (asked once: without a console it returns NULL, and at 15 us a call the
                                               * 20 key checks per pad read cost the main thread 0.3 ms a frame) */
@@ -3352,10 +3682,15 @@ static int key(int vk) {
     if (osk_typing) return 0;   /* the keyboard is typing text */
     return fg && (fg == con || fg == rsx_window) && (GetAsyncKeyState(vk) & 0x8000);
 }
+#else
+static int key(int vk) { return !osk_typing && input_sdl_key(vk); }   /* input_sdl.c: SDL keyboard state, while the window has focus */
+enum { VK_BACK = 0x08, VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28 };   /* the Win32 key codes mnr_key_down(vk) takes */
+#endif
 /* XInput (Xbox-layout controllers: slot 0 is player 1, slot 1 player 2 for split screen), loaded at runtime: buttons
  * map by position (A = Cross, B = Circle, X = Square, Y = Triangle), LB/RB = L1/R1, triggers = L2/R2 (analog), Back = Select. */
+#ifdef _WIN32
 typedef struct { DWORD packet; xi_pad_t pad; } xi_state_t;
-static int xinput_read(DWORD slot, xi_pad_t *out) {
+static int xinput_read(uint32_t slot, xi_pad_t *out) {
     static DWORD (WINAPI *get)(DWORD, xi_state_t *); static int tried; static DWORD next_try[2];
     if (!tried) {
         tried = 1;
@@ -3364,12 +3699,15 @@ static int xinput_read(DWORD slot, xi_pad_t *out) {
         if (!m) m = LoadLibraryA("xinput9_1_0.dll");
         if (m) get = (DWORD (WINAPI *)(DWORD, xi_state_t *))GetProcAddress(m, "XInputGetState");
     }
-    if (!get || slot > 1 || GetTickCount() < next_try[slot]) return 0;
+    if (!get || slot > 1 || plat_tick_ms32() < next_try[slot]) return 0;
     xi_state_t st;
-    if (get(slot, &st) != 0) { next_try[slot] = GetTickCount() + 1000; return 0; }   /* not connected: poll again in a second */
+    if (get(slot, &st) != 0) { next_try[slot] = plat_tick_ms32() + 1000; return 0; }   /* not connected: poll again in a second */
     *out = st.pad;
     return 1;
 }
+#else
+static int xinput_read(uint32_t slot, xi_pad_t *out) { return slot <= 1 && input_gamepad_read(slot, out); }   /* input_sdl.c: SDL gamepads, same values as XInput */
+#endif
 static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualShock 0..255 (y down = 255), with a dead zone */
     if (v > -7849 && v < 7849) return 0x80;
     int u = (v + 32768) >> 8;
@@ -3379,7 +3717,7 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * or the first pad read), press <buttons> for 150 ms: '+'-joined names up down left right start select x o sq tri l1 r1
  * l2 r2 l3 r3, "hold<ms>" to make that press longer, "shot" for a screenshot (shot_<flip>.bmp), "p2" for player 2's pad
  * (split screen; MNR_PAD2=1 plugs it in). While a script runs, MNR_AUTOPRESS stays quiet. */
-volatile ULONGLONG pad_script_t0;
+volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
     static int n = -1; static struct { unsigned at, ms, b1, b2, shot, port; } ev[256]; static int fired[256];
@@ -3406,9 +3744,9 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
         if (n) printf("[padscript] %d steps\n", n);
     }
     if (!n) return 0;
-    if (!getenv("MNR_PAD_SCRIPT_AFTER") && !pad_script_t0) pad_script_t0 = GetTickCount64();
+    if (!getenv("MNR_PAD_SCRIPT_AFTER") && !pad_script_t0) pad_script_t0 = plat_tick_ms64();
     if (!pad_script_t0) return 0;   /* waiting for MNR_PAD_SCRIPT_AFTER: the usual automatic presses (title screen) */
-    unsigned now = (unsigned)(GetTickCount64() - pad_script_t0);
+    unsigned now = (unsigned)(plat_tick_ms64() - pad_script_t0);
     for (int i = 0; i < n; i++) {
         if (ev[i].port != port) continue;
         if (now >= ev[i].at && now < ev[i].at + ev[i].ms) { *d1 |= ev[i].b1; *d2 |= ev[i].b2; }
@@ -3443,8 +3781,8 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
     static long autodrive = -2;
     if (autodrive == -2) { const char *e = getenv("MNR_AUTODRIVE"); autodrive = e ? atol(e) : -1; }
     static int noskip = -1; if (noskip < 0) noskip = getenv("MNR_AUTOPRESS_NOSKIP") != NULL;
-    LARGE_INTEGER hq, hf; QueryPerformanceCounter(&hq); QueryPerformanceFrequency(&hf);
-    int hold = noskip && ((fs_movies_open > 0 && hq.QuadPart - fs_movie_read_qpc < 2 * hf.QuadPart) || GetTickCount64() < nis_hold_until);   /* let videos and cutscenes play out */
+    int64_t hq = plat_ticks(), hf = plat_ticks_freq();
+    int hold = noskip && ((fs_movies_open > 0 && hq - fs_movie_read_qpc < 2 * hf) || plat_tick_ms64() < nis_hold_until);   /* let videos and cutscenes play out */
 #ifdef G_AI_CONTROLS_HUMANS
     {   /* MNR_AI_PLAYER=1 (tests): the game's own debug option "AIControlsHumans", so the AI drives the player's kart;
          * =2: only once a race track (.TRK) has been opened (in ModSpot the AI drove off and menu presses did nothing);
@@ -3455,18 +3793,18 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
 #endif
     if (pad_script(0, &d1, &d2)) ;   /* MNR_PAD_SCRIPT: scripted presses only */
     else if (hold) ;
-    else if (autodrive_file_tick && GetTickCount64() < autodrive_file_tick) ;   /* MNR_AUTODRIVE_AFTER: waiting, no presses */
+    else if (autodrive_file_tick && plat_tick_ms64() < autodrive_file_tick) ;   /* MNR_AUTODRIVE_AFTER: waiting, no presses */
     else if ((autodrive >= 0 && rsx_flips >= autodrive) || autodrive_file_tick) {   /* MNR_AUTODRIVE=<flip>: from then on hold R2 (accelerate) and tap Cross (dismisses tutorial panels), no Start */
         d2 |= 0x02;
-        if (GetTickCount() % 3000 >= 1500 && GetTickCount() % 3000 < 1700) d2 |= 0x40;
+        if (plat_tick_ms32() % 3000 >= 1500 && plat_tick_ms32() % 3000 < 1700) d2 |= 0x40;
         static long drift = -2; if (drift == -2) { const char *e = getenv("MNR_AUTODRIFT"); drift = e ? atol(e) : -1; }
         if (drift >= 0 && rsx_flips >= drift) {   /* MNR_AUTODRIFT=<flip>: from then on also drift (R1 + steer) left then right, to fill the boost gauge (testing) */
-            DWORD t = GetTickCount() % 4000;
+            uint32_t t = plat_tick_ms32() % 4000;
             if (t < 1500) d2 |= 0x08, d1 |= 0x80; else if (t >= 2000 && t < 3500) d2 |= 0x08, d1 |= 0x20;
         }
     }
     else if (autopress) {   /* 3 s cycle: Start held 0.0-0.2 s, Cross held 1.5-1.7 s */
-        DWORD t = GetTickCount() % 3000;
+        uint32_t t = plat_tick_ms32() % 3000;
         if (t < 200) d1 |= 0x08;
         else if (t >= 1500 && t < 1700) d2 |= 0x40;
     }
@@ -3482,7 +3820,7 @@ static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp,
     input_state_t js = jy ? *jsp : (input_state_t){0};
     unsigned lt = 0, rt = 0;
     if (xi) {
-        WORD b = xp.buttons;
+        uint16_t b = xp.buttons;
         if (b & 0x0004) d1 |= 0x80; if (b & 0x0002) d1 |= 0x40; if (b & 0x0008) d1 |= 0x20; if (b & 0x0001) d1 |= 0x10;
         if (b & 0x0010) d1 |= 0x08; if (b & 0x0080) d1 |= 0x04; if (b & 0x0040) d1 |= 0x02; if (b & 0x0020) d1 |= 0x01;
         if (b & 0x4000) d2 |= 0x80; if (b & 0x1000) d2 |= 0x40; if (b & 0x2000) d2 |= 0x20; if (b & 0x8000) d2 |= 0x10;
@@ -3519,27 +3857,30 @@ static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp,
 #define CELL_FS_EBADF  0x8001002Au
 #define CELL_FS_EEXIST 0x80010014u
 #define CELL_FS_EMFILE 0x80010025u
-static char mnr_root[MAX_PATH];
+static char mnr_root[PLAT_PATH_MAX];
 /* Creations' paint jobs are composed on the GPU once and cached (DATA\COMPOSITES\LOCAL_2\COMPRESSED, keyed by the
  * creation's data). Ones composed before the shader fix of 2026-11-01 (source precision modifiers, rsx_hlsl.c) can have
  * pattern stamps spread over whole panels, so that cache is emptied once (the game composes them again as needed). */
 static void composites_reset_once(void) {
-    char dir[MAX_PATH], mark[MAX_PATH], pat[MAX_PATH];
-    snprintf(dir, sizeof dir, "%s\\hdd0\\game\\BCUS98167\\USRDIR\\DATA\\COMPOSITES\\LOCAL_2\\COMPRESSED", mnr_root);
-    snprintf(mark, sizeof mark, "%s\\..\\mnr_composed_v2", dir);
-    if (GetFileAttributesA(dir) == INVALID_FILE_ATTRIBUTES || GetFileAttributesA(mark) != INVALID_FILE_ATTRIBUTES) return;
-    snprintf(pat, sizeof pat, "%s\\*.BIN", dir);
-    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd); int n = 0;
-    if (h != INVALID_HANDLE_VALUE) {
-        do { char f[MAX_PATH]; snprintf(f, sizeof f, "%s\\%s", dir, fd.cFileName); if (DeleteFileA(f)) n++; } while (FindNextFileA(h, &fd));
-        FindClose(h);
+    char dir[PLAT_PATH_MAX], mark[PLAT_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s" PSEP "hdd0" PSEP "game" PSEP "BCUS98167" PSEP "USRDIR" PSEP "DATA" PSEP "COMPOSITES" PSEP "LOCAL_2" PSEP "COMPRESSED", mnr_root);
+    fs_ci_resolve(dir, sizeof dir);
+    snprintf(mark, sizeof mark, "%s" PSEP ".." PSEP "mnr_composed_v2", dir);
+    if (!plat_stat(dir, NULL) || plat_stat(mark, NULL)) return;
+    int n = 0;
+    plat_dir_t *h = plat_dir_open(dir, "*.BIN");
+    if (h) {
+        plat_dirent_t fd;
+        while (plat_dir_next(h, &fd)) { char f[PLAT_PATH_MAX]; snprintf(f, sizeof f, "%s" PSEP "%s", dir, fd.name); if (plat_remove(f)) n++; }
+        plat_dir_close(h);
     }
+    fs_ci_changed(dir);
     FILE *m = fopen(mark, "w"); if (m) { fputs("paint jobs composed with the 2026-11-01 shader fix\n", m); fclose(m); }
     printf("[composites] %d cached paint jobs cleared (composed again with the shader fix)\n", n);
 }
-typedef struct { FILE *f; HANDLE dir; WIN32_FIND_DATAA fd; int dir_first; char path[MAX_PATH];  int movie; } fsh_t;
+typedef struct { FILE *f; fs_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; } fsh_t;
 static fsh_t *fs_handles[256];
-static SRWLOCK fs_lock = SRWLOCK_INIT;
+static plat_rwlock_t fs_lock = PLAT_RWLOCK_INIT;
 
 static int fs_host_path(const char *g, char *out, size_t cap) {
     static const struct { const char *prefix, *dir; } map[] = {
@@ -3548,9 +3889,10 @@ static int fs_host_path(const char *g, char *out, size_t cap) {
     };
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) {
         size_t n = strlen(map[i].prefix);
-        if (!_strnicmp(g, map[i].prefix, n) && (g[n] == '/' || g[n] == 0)) {
+        if (!plat_strnicmp(g, map[i].prefix, n) && (g[n] == '/' || g[n] == 0)) {
             snprintf(out, cap, "%s/%s%s", mnr_root, map[i].dir, g + n);
-            for (char *p = out; *p; p++) if (*p == '/') *p = '\\';
+            for (char *p = out; *p; p++) if (*p == '/') *p = PLAT_SEP;
+            fs_ci_resolve(out, cap);   /* Linux: the game's spelling -> the case on disk (no-op on Windows) */
             return 1;
         }
     }
@@ -3573,14 +3915,15 @@ static int fs_mod_path(const char *g, char *out, size_t cap) {
     if (!nmods) return 0;
     static const char *roots[] = {"/dev_bdvd/PS3_GAME/USRDIR/", "/dev_hdd0/game/BCUS98167/USRDIR/", "/app_home/"};
     const char *rest = NULL;
-    for (int i = 0; i < 3 && !rest; i++) { size_t n = strlen(roots[i]); if (!_strnicmp(g, roots[i], n)) rest = g + n; }
+    for (int i = 0; i < 3 && !rest; i++) { size_t n = strlen(roots[i]); if (!plat_strnicmp(g, roots[i], n)) rest = g + n; }
     if (!rest || !*rest) return 0;
     while (*rest == '/') rest++;
     for (int i = 0; i < nmods; i++) {
-        snprintf(out, cap, "%s\\files\\%s", mods[i], rest);
-        for (char *q = out; *q; q++) if (*q == '/') *q = '\\';
-        DWORD at = GetFileAttributesA(out);
-        if (at != INVALID_FILE_ATTRIBUTES && !(at & FILE_ATTRIBUTE_DIRECTORY)) {
+        snprintf(out, cap, "%s" PSEP "files" PSEP "%s", mods[i], rest);
+        for (char *q = out; *q; q++) if (*q == '/') *q = PLAT_SEP;
+        fs_ci_resolve(out, cap);
+        plat_stat_t mst;
+        if (plat_stat(out, &mst) && !mst.is_dir) {
             static int nlog; if (nlog++ < 200) printf("[mods] %s -> %s\n", g, out);
             return 1;
         }
@@ -3597,32 +3940,34 @@ static void fs_name_key(const char *s, char *k, size_t cap) {
     k[n] = 0;
 }
 static int fs_creation_fallback(char *out, size_t cap) {
-    char *file = strrchr(out, '\\');
-    char up[MAX_PATH]; snprintf(up, sizeof up, "%s", out); _strupr(up);
-    if (!file || !strstr(up, "\\USRDIR\\1\\DATA\\") || GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES) return 0;
+    char *file = fs_last_sep(out);
+    char up[PLAT_PATH_MAX]; snprintf(up, sizeof up, "%s", out); plat_strupr(up);
+    if (!file || !strstr(up, PSEP "USRDIR" PSEP "1" PSEP "DATA" PSEP) || plat_stat(out, NULL)) return 0;
     file++;
     if (strlen(file) < 10 || file[8] != '_') return 0;
     for (int i = 0; i < 8; i++) if (!isxdigit((unsigned char)file[i])) return 0;
-    char want[MAX_PATH], pat[MAX_PATH], key[MAX_PATH];
+    char want[PLAT_PATH_MAX], pat[PLAT_PATH_MAX], key[PLAT_PATH_MAX], dir[PLAT_PATH_MAX];
     fs_name_key(file + 9, want, sizeof want);
-    snprintf(pat, sizeof pat, "%.*s%.8s_*", (int)(file - out), out, file);
-    WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    snprintf(dir, sizeof dir, "%.*s", (int)(file - out) - 1, out);
+    snprintf(pat, sizeof pat, "%.8s_*", file);
+    fs_dir_t *h = fs_dir_open(dir, pat);   /* sorted: the first of several candidates is the same on every OS */
+    if (!h) return 0;
+    plat_dirent_t fd;
     int found = 0;
     /* else the one file with this id and the same kind (extension; _SMALL picture or not): the launcher cut names longer
      * than 24 characters short ("Sonic Kart - Transformed" for the game's "...Transformed2"), and a missing kart there
      * crashed the game on leaving the studio. Ids are unique in a folder (the launcher won't install a second). */
     const char *ext = strrchr(file, '.'); if (!ext) ext = file + strlen(file);
-    int small = ext - file >= 6 && !_strnicmp(ext - 6, "_SMALL", 6), nkind = 0;
-    char kind[MAX_PATH] = "";
-    do {
-        fs_name_key(fd.cFileName + 9, key, sizeof key);
-        if (!strcmp(key, want)) { snprintf(file, cap - (size_t)(file - out), "%s", fd.cFileName); found = 1; break; }
-        const char *e2 = strrchr(fd.cFileName, '.'); if (!e2) e2 = fd.cFileName + strlen(fd.cFileName);
-        int s2 = e2 - fd.cFileName >= 6 && !_strnicmp(e2 - 6, "_SMALL", 6);
-        if (!_stricmp(e2, ext) && s2 == small) { nkind++; snprintf(kind, sizeof kind, "%s", fd.cFileName); }
-    } while (FindNextFileA(h, &fd));
-    FindClose(h);
+    int small = ext - file >= 6 && !plat_strnicmp(ext - 6, "_SMALL", 6), nkind = 0;
+    char kind[PLAT_PATH_MAX] = "";
+    while (fs_dir_next(h, &fd)) {
+        fs_name_key(fd.name + 9, key, sizeof key);
+        if (!strcmp(key, want)) { snprintf(file, cap - (size_t)(file - out), "%s", fd.name); found = 1; break; }
+        const char *e2 = strrchr(fd.name, '.'); if (!e2) e2 = fd.name + strlen(fd.name);
+        int s2 = e2 - fd.name >= 6 && !plat_strnicmp(e2 - 6, "_SMALL", 6);
+        if (!plat_stricmp(e2, ext) && s2 == small) { nkind++; snprintf(kind, sizeof kind, "%s", fd.name); }
+    }
+    fs_dir_close(h);
     if (!found && nkind == 1) { snprintf(file, cap - (size_t)(file - out), "%s", kind); found = 1; }
     if (found) { static int nlog; if (nlog++ < 50) printf("[fs] creation file found as %s\n", out); }
     return found;
@@ -3634,16 +3979,21 @@ static int fs_host_path_read(const char *g, char *out, size_t cap) {
     return 1;
 }
 static void fs_mkdirs(const char *path) {   /* create parent directories of a host path */
-    char tmp[MAX_PATH];
+    char tmp[PLAT_PATH_MAX];
     snprintf(tmp, sizeof tmp, "%s", path);
-    for (char *p = tmp + 3; *p; p++) if (*p == '\\') { *p = 0; CreateDirectoryA(tmp, NULL); *p = '\\'; }
+#ifdef _WIN32
+    char *p = tmp + 3;   /* after the drive: "X:\" */
+#else
+    char *p = tmp + (tmp[0] == '/');   /* after the leading '/' */
+#endif
+    for (; *p; p++) if (*p == PLAT_SEP) { *p = 0; fsx_mkdir(tmp); *p = PLAT_SEP; }
 }
 volatile int race_track_opened;   /* a .TRK was opened (MNR_AI_PLAYER=2) */
 volatile int race_began;          /* the game logged GameStateKart_Race OnEnter (MNR_AI_PLAYER=3) */
 static int fs_alloc(fsh_t *h) {
-    AcquireSRWLockExclusive(&fs_lock);
-    for (int i = 3; i < 256; i++) if (!fs_handles[i]) { fs_handles[i] = h; ReleaseSRWLockExclusive(&fs_lock); return i; }
-    ReleaseSRWLockExclusive(&fs_lock);
+    plat_rwlock_lock(&fs_lock);
+    for (int i = 3; i < 256; i++) if (!fs_handles[i]) { fs_handles[i] = h; plat_rwlock_unlock(&fs_lock); return i; }
+    plat_rwlock_unlock(&fs_lock);
     return -1;
 }
 static fsh_t *fs_get(uint32_t fd) { return fd < 256 ? fs_handles[fd] : NULL; }
@@ -3652,7 +4002,7 @@ static int fs_log;
 static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
     const char *g = (const char *)gp(ARG32(0));
     uint32_t flags = ARG32(1);
-    char hp[MAX_PATH];
+    char hp[PLAT_PATH_MAX];
     int reading = !(flags & 3) && !(flags & 0x240);
     if (!(reading ? fs_host_path_read : fs_host_path)(g, hp, sizeof hp)) { if (fs_log) printf("[fs] open %s -> unmapped\n", g); RET(CELL_FS_ENOENT); return; }
     const char *mode = "rb";
@@ -3664,29 +4014,37 @@ static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
     if (flags & 0x40) fs_mkdirs(hp);   /* CREAT */
     if (acc == 0) mode = "rb";
     else if (flags & 0x400) mode = acc == 1 ? "ab" : "a+b";                               /* APPEND */
-    else if ((flags & 0x200) || ((flags & 0x40) && GetFileAttributesA(hp) == INVALID_FILE_ATTRIBUTES)) mode = acc == 1 ? "wb" : "w+b";
+    else if ((flags & 0x200) || ((flags & 0x40) && !plat_stat(hp, NULL))) mode = acc == 1 ? "wb" : "w+b";
     else mode = "r+b";
     FILE *f = fopen(hp, mode);
     /* another program holding the file (a picture viewer, Explorer's preview, antivirus): the game reports a failed
      * save as "not enough space in the HDD", so wait for it a little (up to 2 s) before giving up */
-    for (int tries = 0; !f && acc != 0 && tries < 40 && GetLastError() == ERROR_SHARING_VIOLATION; tries++) { Sleep(50); f = fopen(hp, mode); }
-    if (fs_log) { static LARGE_INTEGER q0, qf; if (!q0.QuadPart) { QueryPerformanceFrequency(&qf); QueryPerformanceCounter(&q0); } LARGE_INTEGER q; QueryPerformanceCounter(&q);
-                  printf("[fs] open %s (flags 0x%x) -> %s at %.2f s\n", g, flags, f ? "ok" : "ENOENT", (double)(q.QuadPart - q0.QuadPart) / qf.QuadPart); }
+    for (int tries = 0; !f && acc != 0 && tries < 40 && plat_fopen_busy(); tries++) { plat_sleep_ms(50); f = fopen(hp, mode); }
+#ifndef _WIN32
+    int open_errno = errno;
+#endif
+    if (f && acc != 0) fs_ci_changed(hp);   /* maybe a new file: the cached listing of its folder is stale */
+    if (fs_log) { static int64_t q0; if (!q0) q0 = plat_ticks(); int64_t q = plat_ticks();
+                  printf("[fs] open %s (flags 0x%x) -> %s at %.2f s\n", g, flags, f ? "ok" : "ENOENT", (double)(q - q0) / plat_ticks_freq()); }
     if (!f) {   /* say why: the game only reports "failed", which hides open vs read problems */
+#ifdef _WIN32
         HANDLE probe = CreateFileA(hp, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
         if (probe != INVALID_HANDLE_VALUE) { CloseHandle(probe); fprintf(stderr, "[fs] open %s: fopen failed but CreateFile succeeds (CRT/sharing)\n", g); }
         else fprintf(stderr, "[fs] open %s: win32 error %lu\n", g, (unsigned long)GetLastError());
+#else
+        fprintf(stderr, "[fs] open %s: %s\n", g, strerror(open_errno));
+#endif
         RET(CELL_FS_ENOENT); return;
     }
     fsh_t *h = calloc(1, sizeof *h); h->f = f; snprintf(h->path, sizeof h->path, "%s", hp);
-    { size_t L = strlen(g); if (L > 4 && !_stricmp(g + L - 4, ".BIK")) { h->movie = 1; InterlockedIncrement(&fs_movies_open); } }
+    { size_t L = strlen(g); if (L > 4 && !plat_stricmp(g + L - 4, ".BIK")) { h->movie = 1; PLAT_ATOMIC_INC(&fs_movies_open); } }
     {   /* MNR_AUTODRIVE_AFTER=<file>:<seconds> (benchmarks): no more Start presses once <file> is opened, driving <seconds> later */
         static char want[64]; static int secs = -1;
         if (secs < 0) { const char *e = getenv("MNR_AUTODRIVE_AFTER"); secs = 0; if (e) { const char *c2 = strchr(e, ':'); size_t n = c2 ? (size_t)(c2 - e) : strlen(e); if (n < sizeof want) { memcpy(want, e, n); want[n] = 0; } secs = c2 ? atoi(c2 + 1) : 0; } }
         if (want[0] && !autodrive_file_tick) {
             char up[512]; size_t i = 0; for (; g[i] && i < sizeof up - 1; i++) up[i] = (char)toupper((unsigned char)g[i]); up[i] = 0;
             char w2[64]; for (i = 0; want[i] && i < sizeof w2 - 1; i++) w2[i] = (char)toupper((unsigned char)want[i]); w2[i] = 0;
-            if (strstr(up, w2)) { autodrive_file_tick = GetTickCount64() + 1000ull * secs; printf("[autodrive] %s opened: driving in %d s\n", want, secs); }
+            if (strstr(up, w2)) { autodrive_file_tick = plat_tick_ms64() + 1000ull * secs; printf("[autodrive] %s opened: driving in %d s\n", want, secs); }
         }
     }
     {   /* MNR_PAD_SCRIPT_AFTER=<file>: the pad script's clock starts when that file is first opened */
@@ -3695,16 +4053,16 @@ static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
             char up[512], w2[64]; size_t i = 0;
             for (; g[i] && i < sizeof up - 1; i++) up[i] = (char)toupper((unsigned char)g[i]); up[i] = 0;
             for (i = 0; want[i] && i < sizeof w2 - 1; i++) w2[i] = (char)toupper((unsigned char)want[i]); w2[i] = 0;
-            if (strstr(up, w2)) { pad_script_t0 = GetTickCount64(); printf("[padscript] %s opened: script clock started\n", want); }
+            if (strstr(up, w2)) { pad_script_t0 = plat_tick_ms64(); printf("[padscript] %s opened: script clock started\n", want); }
         }
     }
     {   size_t L = strlen(g); const char *base = strrchr(g, '/'); base = base ? base + 1 : g;
-        if (L > 4 && !_stricmp(g + L - 4, ".ACT") && !_strnicmp(base, "NIS_SCENE", 9)) {
-            const char *e = getenv("MNR_AUTOPRESS_NIS_HOLD"); nis_hold_until = GetTickCount64() + 1000ull * (e ? atoi(e) : 90);
+        if (L > 4 && !plat_stricmp(g + L - 4, ".ACT") && !plat_strnicmp(base, "NIS_SCENE", 9)) {
+            const char *e = getenv("MNR_AUTOPRESS_NIS_HOLD"); nis_hold_until = plat_tick_ms64() + 1000ull * (e ? atoi(e) : 90);
             if (getenv("MNR_AUTOPRESS_NOSKIP")) printf("[autopress] cutscene %s: presses held\n", base);
         }
     }
-    {   size_t L = strlen(g); if (L > 4 && !_stricmp(g + L - 4, ".TRK")) race_track_opened = 1; }   /* MNR_AI_PLAYER=2 */
+    {   size_t L = strlen(g); if (L > 4 && !plat_stricmp(g + L - 4, ".TRK")) race_track_opened = 1; }   /* MNR_AI_PLAYER=2 */
     int fd = fs_alloc(h);
     if (fd < 0) { fclose(f); free(h); fprintf(stderr, "[fs] open %s: no free handles (256 in use)\n", g); RET(CELL_FS_EMFILE); return; }
     st_u32(ARG32(2), (uint32_t)fd);
@@ -3712,27 +4070,27 @@ static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
 }
 /* Large freads go straight from the kernel (ReadFile) into guest memory, and the kernel's writes are not counted by
  * GetWriteWatch: the renderer then kept a texture's old contents when a file (thumbnails, ...) was read over it.
- * One user-mode write per page marks them written. */
-static void ww_touch(uint32_t addr, size_t n) {
-    if (!n) return;
-    for (uint64_t a = addr & ~0xFFFu; a < (uint64_t)addr + n; a += 0x1000) {
-        uint32_t p = a < addr ? addr : (uint32_t)a;
-        volatile uint8_t *b = gp(p); *b = *b;
-    }
-}
+ * plat_ww_external_begin before the read and plat_ww_mark after it (one user-mode write per page on Windows) report them. */
 static void cell_fs_read(ctx_t *c) {   /* (fd, buf, nbytes, *nread) */
     fsh_t *h = fs_get(ARG32(0));
     if (!h || !h->f) { RET(CELL_FS_EBADF); return; }
     size_t want = (size_t)ARG(2);
+    plat_ww_external_begin(gp(ARG32(1)), want);
     size_t n = fread(gp(ARG32(1)), 1, want, h->f);
     if (n == 0 && want) {   /* the game only says "failed"; name the file and the reason */
-        const char *bn = strrchr(h->path, '\\'); bn = bn ? bn + 1 : h->path;
+        const char *bn = fs_last_sep(h->path); bn = bn ? bn + 1 : h->path;
+#ifdef _WIN32
         fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (win32 %lu)\n", bn, want,
                 ferror(h->f) ? ", error" : " at end of file", (unsigned long)GetLastError());
+#else
+        { int err = errno;   /* fread's error (kept before anything else can change it) */
+          fprintf(stderr, "[fs] read %s: 0 of %zu bytes%s (%s)\n", bn, want,
+                  ferror(h->f) ? ", error" : " at end of file", ferror(h->f) && err ? strerror(err) : "no error"); }
+#endif
     }
-    ww_touch(ARG32(1), n);
+    plat_ww_mark(gp(ARG32(1)), n);
     if (ARG32(3)) st_u64(ARG32(3), n);
-    if (h->movie && n) { LARGE_INTEGER q; QueryPerformanceCounter(&q); fs_movie_read_qpc = q.QuadPart; }
+    if (h->movie && n) fs_movie_read_qpc = plat_ticks();
     RET(0);
 }
 static void cell_fs_write(ctx_t *c) {  /* (fd, buf, nbytes, *nwrite) */
@@ -3746,23 +4104,23 @@ static void cell_fs_close(ctx_t *c) {
     fsh_t *h = fs_get(ARG32(0));
     if (!h) { RET(CELL_FS_EBADF); return; }
     if (h->f) fclose(h->f);
-    if (h->movie) InterlockedDecrement(&fs_movies_open);
-    if (h->dir && h->dir != INVALID_HANDLE_VALUE) FindClose(h->dir);
-    AcquireSRWLockExclusive(&fs_lock); fs_handles[ARG32(0)] = NULL; ReleaseSRWLockExclusive(&fs_lock);
+    if (h->movie) PLAT_ATOMIC_DEC(&fs_movies_open);
+    if (h->dir) fs_dir_close(h->dir);
+    plat_rwlock_lock(&fs_lock); fs_handles[ARG32(0)] = NULL; plat_rwlock_unlock(&fs_lock);
     free(h);
     RET(0);
 }
 static void cell_fs_lseek(ctx_t *c) {   /* (fd, s64 offset, whence, u64 *pos) */
     fsh_t *h = fs_get(ARG32(0));
     if (!h || !h->f) { RET(CELL_FS_EBADF); return; }
-    _fseeki64(h->f, (int64_t)ARG(1), (int)ARG32(2));   /* SEEK_SET/CUR/END = 0/1/2 on both sides */
-    if (ARG32(3)) st_u64(ARG32(3), (uint64_t)_ftelli64(h->f));
+    plat_fseek64(h->f, (int64_t)ARG(1), (int)ARG32(2));   /* SEEK_SET/CUR/END = 0/1/2 on both sides */
+    if (ARG32(3)) st_u64(ARG32(3), (uint64_t)plat_ftell64(h->f));
     RET(0);
 }
-static void fs_fill_stat(uint32_t st, const WIN32_FILE_ATTRIBUTE_DATA *a) {   /* CellFsStat, packed, 52 bytes */
-    int dir = a->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY;
-    uint64_t size = (uint64_t)a->nFileSizeHigh << 32 | a->nFileSizeLow;
-    uint64_t t = (((uint64_t)a->ftLastWriteTime.dwHighDateTime << 32 | a->ftLastWriteTime.dwLowDateTime) - 116444736000000000ULL) / 10000000ULL;
+static void fs_fill_stat(uint32_t st, const plat_stat_t *a) {   /* CellFsStat, packed, 52 bytes */
+    int dir = a->is_dir;
+    uint64_t size = a->size;
+    uint64_t t = (uint64_t)a->mtime;   /* Unix seconds: plat_stat did the (FILETIME - 1970) / 10^7 */
     mem_zero(st, 52);
     st_u32(st + 0, dir ? 0040777 : 0100666);
     st_u64(st + 12, t); st_u64(st + 20, t); st_u64(st + 28, t);
@@ -3770,9 +4128,9 @@ static void fs_fill_stat(uint32_t st, const WIN32_FILE_ATTRIBUTE_DATA *a) {   /*
 }
 static void cell_fs_stat(ctx_t *c) {   /* (path, *stat) */
     const char *g = (const char *)gp(ARG32(0));
-    char hp[MAX_PATH];
-    WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!fs_host_path_read(g, hp, sizeof hp) || !GetFileAttributesExA(hp, GetFileExInfoStandard, &a)) {
+    char hp[PLAT_PATH_MAX];
+    plat_stat_t a;
+    if (!fs_host_path_read(g, hp, sizeof hp) || !plat_stat(hp, &a)) {
         if (fs_log) printf("[fs] stat %s -> ENOENT\n", g);
         RET(CELL_FS_ENOENT); return;
     }
@@ -3782,71 +4140,71 @@ static void cell_fs_stat(ctx_t *c) {   /* (path, *stat) */
 }
 static void cell_fs_fstat(ctx_t *c) {
     fsh_t *h = fs_get(ARG32(0));
-    WIN32_FILE_ATTRIBUTE_DATA a;
-    if (!h || !GetFileAttributesExA(h->path, GetFileExInfoStandard, &a)) { RET(CELL_FS_EBADF); return; }
+    plat_stat_t a;
+    if (!h || !plat_stat(h->path, &a)) { RET(CELL_FS_EBADF); return; }
     fs_fill_stat(ARG32(1), &a);
     RET(0);
 }
 static void cell_fs_opendir(ctx_t *c) {   /* (path, *fd) */
     const char *g = (const char *)gp(ARG32(0));
-    char hp[MAX_PATH], pat[MAX_PATH];
+    char hp[PLAT_PATH_MAX];
     if (!fs_host_path(g, hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
-    snprintf(pat, sizeof pat, "%s\\*", hp);
     fsh_t *h = calloc(1, sizeof *h);
-    h->dir = FindFirstFileA(pat, &h->fd);
-    if (fs_log) printf("[fs] opendir %s -> %s\n", g, h->dir == INVALID_HANDLE_VALUE ? "ENOENT" : "ok");
-    if (h->dir == INVALID_HANDLE_VALUE) { free(h); RET(CELL_FS_ENOENT); return; }
-    h->dir_first = 1; snprintf(h->path, sizeof h->path, "%s", hp);
+    h->dir = fs_dir_open(hp, NULL);
+    if (fs_log) printf("[fs] opendir %s -> %s\n", g, h->dir ? "ok" : "ENOENT");
+    if (!h->dir) { free(h); RET(CELL_FS_ENOENT); return; }
+    snprintf(h->path, sizeof h->path, "%s", hp);
     int fd = fs_alloc(h);
-    if (fd < 0) { FindClose(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
+    if (fd < 0) { fs_dir_close(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
     st_u32(ARG32(1), (uint32_t)fd);
     RET(0);
 }
 static void cell_fs_readdir(ctx_t *c) {   /* (fd, CellFsDirent *, u64 *nread) */
     fsh_t *h = fs_get(ARG32(0));
     if (!h || !h->dir) { RET(CELL_FS_EBADF); return; }
-    int have = h->dir_first ? 1 : FindNextFileA(h->dir, &h->fd);
-    h->dir_first = 0;
+    int have = fs_dir_next(h->dir, &h->ent);   /* the first call returns the first entry (".") */
     if (!have) { if (ARG32(2)) st_u64(ARG32(2), 0); RET(0); return; }
     uint32_t d = ARG32(1);
-    size_t n = strlen(h->fd.cFileName);
-    st_u8(d, (h->fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 2);
+    size_t n = strlen(h->ent.name);
+    if (n > 255) n = 255;   /* CellFsDirent.d_name[256]: Windows names never get here */
+    st_u8(d, h->ent.is_dir ? 1 : 2);
     st_u8(d + 1, (uint8_t)n);
-    memcpy(gp(d + 2), h->fd.cFileName, n + 1);
+    memcpy(gp(d + 2), h->ent.name, n); st_u8(d + 2 + (uint32_t)n, 0);
     if (ARG32(2)) st_u64(ARG32(2), 258);
     RET(0);
 }
 /* lv2 fs syscalls (801..818) used directly by the game's libc. Destructive ones only act under hdd0/hdd1. */
 static int fs_writable(const char *host) {
-    char a[MAX_PATH], b[MAX_PATH];
-    snprintf(a, sizeof a, "%s\\hdd0\\", mnr_root); snprintf(b, sizeof b, "%s\\hdd1\\", mnr_root);
-    for (char *q = a; *q; q++) if (*q == '/') *q = '\\';   /* MNR_ROOT may use forward slashes */
-    for (char *q = b; *q; q++) if (*q == '/') *q = '\\';
-    return !_strnicmp(host, a, strlen(a)) || !_strnicmp(host, b, strlen(b));
+    char a[PLAT_PATH_MAX], b[PLAT_PATH_MAX];
+    snprintf(a, sizeof a, "%s" PSEP "hdd0" PSEP, mnr_root); snprintf(b, sizeof b, "%s" PSEP "hdd1" PSEP, mnr_root);
+    for (char *q = a; *q; q++) if (*q == '/') *q = PLAT_SEP;   /* MNR_ROOT may use forward slashes */
+    for (char *q = b; *q; q++) if (*q == '/') *q = PLAT_SEP;
+    return !plat_strnicmp(host, a, strlen(a)) || !plat_strnicmp(host, b, strlen(b));
 }
 static void ksys_fs_path_op(ctx_t *c, int op) {   /* 811 mkdir, 813 rmdir, 814 unlink, 816 access */
-    char hp[MAX_PATH];
+    char hp[PLAT_PATH_MAX];
     if (!fs_host_path((const char *)gp(ARG32(0)), hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
-    DWORD attr = GetFileAttributesA(hp);
+    int exists = plat_stat(hp, NULL);
     switch (op) {
-    case 811: if (!fs_writable(hp)) { RET(CELL_FS_ENOENT); return; } fs_mkdirs(hp); RET(CreateDirectoryA(hp, NULL) ? 0 : CELL_FS_EEXIST); return;
-    case 813: RET(fs_writable(hp) && RemoveDirectoryA(hp) ? 0 : CELL_FS_ENOENT); return;
-    case 814: RET(attr != INVALID_FILE_ATTRIBUTES && fs_writable(hp) && DeleteFileA(hp) ? 0 : CELL_FS_ENOENT); return;
-    case 816: RET(attr != INVALID_FILE_ATTRIBUTES ? 0 : CELL_FS_ENOENT); return;
+    case 811: if (!fs_writable(hp)) { RET(CELL_FS_ENOENT); return; } fs_mkdirs(hp); RET(fsx_mkdir(hp) == PLAT_MKDIR_OK ? 0 : CELL_FS_EEXIST); return;
+    case 813: RET(fs_writable(hp) && fsx_rmdir(hp) ? 0 : CELL_FS_ENOENT); return;
+    case 814: RET(exists && fs_writable(hp) && fsx_remove(hp) ? 0 : CELL_FS_ENOENT); return;
+    case 816: RET(exists ? 0 : CELL_FS_ENOENT); return;
     }
 }
 static void ksys_fs_rename(ctx_t *c) {   /* 812 (from, to) */
-    char a[MAX_PATH], b[MAX_PATH];
+    char a[PLAT_PATH_MAX], b[PLAT_PATH_MAX];
     if (!fs_host_path((const char *)gp(ARG32(0)), a, sizeof a) || !fs_host_path((const char *)gp(ARG32(1)), b, sizeof b)
         || !fs_writable(a) || !fs_writable(b)) { RET(CELL_FS_ENOENT); return; }
-    RET(MoveFileExA(a, b, MOVEFILE_REPLACE_EXISTING) ? 0 : CELL_FS_ENOENT);
+    RET(fsx_rename(a, b) ? 0 : CELL_FS_ENOENT);
 }
 
 static void cell_fs_mkdir(ctx_t *c) {
-    char hp[MAX_PATH];
+    char hp[PLAT_PATH_MAX];
     if (!fs_host_path((const char *)gp(ARG32(0)), hp, sizeof hp)) { RET(CELL_FS_ENOENT); return; }
     fs_mkdirs(hp);
-    RET(CreateDirectoryA(hp, NULL) || GetLastError() == ERROR_ALREADY_EXISTS ? (GetLastError() == ERROR_ALREADY_EXISTS ? CELL_FS_EEXIST : 0) : CELL_FS_ENOENT);
+    int mk = fsx_mkdir(hp);
+    RET(mk == PLAT_MKDIR_FAIL ? CELL_FS_ENOENT : mk == PLAT_MKDIR_EXISTS ? CELL_FS_EEXIST : 0);
 }
 
 static const struct { const char *name; hle_fn fn; } hle_table[] = {
@@ -4151,9 +4509,9 @@ void hle_call(ctx_t *c, const char *name, uint32_t stub) {   /* MNR_HLE_TRACE=a,
     if (trace == (const char *)1) trace = getenv("MNR_HLE_TRACE");
     int hit = 0;
     if (trace) { char t[256]; snprintf(t, sizeof t, "%s", trace); char *ctx_s = NULL;
-        for (char *k = strtok_s(t, ",", &ctx_s); k; k = strtok_s(NULL, ",", &ctx_s)) if (strstr(name, k)) { hit = 1; break; } }
+        for (char *k = plat_strtok_r(t, ",", &ctx_s); k; k = plat_strtok_r(NULL, ",", &ctx_s)) if (strstr(name, k)) { hit = 1; break; } }
     if (!hit) {
-        if (tl_state == 1) { LARGE_INTEGER a, b; uint32_t lr = (uint32_t)c->lr, a0 = (uint32_t)c->r[3]; QueryPerformanceCounter(&a); hle_call_inner(c, name, stub); QueryPerformanceCounter(&b); tl_rec(name, a.QuadPart, b.QuadPart, lr, a0); return; }
+        if (tl_state == 1) { uint32_t lr = (uint32_t)c->lr, a0 = (uint32_t)c->r[3]; int64_t a = plat_ticks(), b; hle_call_inner(c, name, stub); b = plat_ticks(); tl_rec(name, a, b, lr, a0); return; }
         hle_call_inner(c, name, stub); return; }
     uint64_t a0 = ARG(0), a1 = ARG(1), a2 = ARG(2), a3 = ARG(3), lr = c->lr;
     hle_call_inner(c, name, stub);
@@ -4184,8 +4542,8 @@ void hle_syscall(ctx_t *c) {
     treg_t *tr = my_treg;
     if (tr) { if (!names[n][0]) snprintf(names[n], 16, "syscall %u", n); tr->hle_lr = (uint32_t)c->lr; tr->hle = names[n]; }
     if (tl_state == 1) { if (!names[n][0]) snprintf(names[n], 16, "syscall %u", n);
-        LARGE_INTEGER a, b; uint32_t lr = (uint32_t)c->lr, a0 = (uint32_t)c->r[3]; QueryPerformanceCounter(&a); hle_syscall_inner(c); QueryPerformanceCounter(&b);
-        tl_rec(names[n], a.QuadPart, b.QuadPart, lr, a0); if (tr) tr->hle = NULL; return; }
+        uint32_t lr = (uint32_t)c->lr, a0 = (uint32_t)c->r[3]; int64_t a = plat_ticks(), b; hle_syscall_inner(c); b = plat_ticks();
+        tl_rec(names[n], a, b, lr, a0); if (tr) tr->hle = NULL; return; }
     hle_syscall_inner(c);
     if (tr) tr->hle = NULL;
 }
@@ -4244,16 +4602,16 @@ static void hle_syscall_inner(ctx_t *c) {
     case 105: ksys_cond_create(c); return;        /* sys_cond_create(*id, mutex_id, attr) */
     case 106: RET(0); return;
     case 107: ksys_cond_wait(c); return;          /* sys_cond_wait(id, timeout) */
-    case 108: { kcond_t *k = kobj_get(ARG32(0)); if (k) WakeConditionVariable(&k->cv); RET(0); return; }
-    case 109: { kcond_t *k = kobj_get(ARG32(0)); if (k) WakeAllConditionVariable(&k->cv); RET(0); return; }
-    case 110: { kcond_t *k = kobj_get(ARG32(0)); if (k) WakeAllConditionVariable(&k->cv); RET(0); return; }  /* sys_cond_signal_to(id, thread): waking all is safe, waiters recheck */
+    case 108: { kcond_t *k = kobj_get(ARG32(0)); if (k) plat_cond_signal(&k->cv); RET(0); return; }
+    case 109: { kcond_t *k = kobj_get(ARG32(0)); if (k) plat_cond_broadcast(&k->cv); RET(0); return; }
+    case 110: { kcond_t *k = kobj_get(ARG32(0)); if (k) plat_cond_broadcast(&k->cv); RET(0); return; }  /* sys_cond_signal_to(id, thread): waking all is safe, waiters recheck */
     case 90: ksys_sema_create(c); return;         /* sys_semaphore_create(*id, attr, initial, max) */
     case 91: RET(0); return;
     case 92: ksys_sema_wait(c); return;           /* sys_semaphore_wait(id, timeout) */
-    case 93: { ksema_t *s = kobj_get(ARG32(0)); RET(s && WaitForSingleObject(s->h, 0) == WAIT_OBJECT_0 ? 0 : CELL_EBUSY); return; }
-    case 94: { ksema_t *s = kobj_get(ARG32(0)); if (s) ReleaseSemaphore(s->h, (LONG)ARG32(1), NULL); RET(0); return; }
+    case 93: { ksema_t *s = kobj_get(ARG32(0)); RET(s && plat_sema_wait(s->h, 0) ? 0 : CELL_EBUSY); return; }
+    case 94: { ksema_t *s = kobj_get(ARG32(0)); if (s) plat_sema_post(s->h, ARG32(1)); RET(0); return; }
     case 41: ppu_thread_exit(c); return;          /* sys_ppu_thread_exit(value) */
-    case 43: SwitchToThread(); RET(0); return;    /* sys_ppu_thread_yield */
+    case 43: plat_yield(); RET(0); return;    /* sys_ppu_thread_yield */
     case 82: ksys_eflag_create(c); return;        /* sys_event_flag_create(*id, attr, init) */
     case 83: RET(0); return;                       /* sys_event_flag_destroy */
     case 85: ksys_eflag_wait(c, 0); return;       /* sys_event_flag_wait(id, pat, mode, *result, timeout) */
@@ -4273,7 +4631,7 @@ static void hle_syscall_inner(ctx_t *c) {
     case 44: {                                     /* sys_ppu_thread_join(id, *value) */
         pthr_t *t = kobj_get(ARG32(0));
         if (!t) { RET(CELL_ESRCH); return; }
-        WaitForSingleObject(t->h, INFINITE);
+        plat_thread_wait(t->h, PLAT_INFINITE);
         if (ARG32(1)) st_u64(ARG32(1), t->exit_value);
         RET(0);
         return;
@@ -4284,30 +4642,26 @@ static void hle_syscall_inner(ctx_t *c) {
         {   /* MNR_USLEEP_LOG=1 (debug): the GCM labels polled with usleep(300) (r31 holds the label's address), per 5 s */
             static int on = -1; if (on < 0) on = getenv("MNR_USLEEP_LOG") != NULL;
             if (on && us == 300) {
-                static long cnt[256]; static ULONGLONG t0; uint32_t a = (uint32_t)c->r[31];
+                static long cnt[256]; static uint64_t t0; uint32_t a = (uint32_t)c->r[31];
                 if (a >= GCM_LABELS && a < GCM_LABELS + 0x1000) cnt[(a - GCM_LABELS) / 16]++;
-                ULONGLONG t = GetTickCount64(); if (!t0) t0 = t;
+                uint64_t t = plat_tick_ms64(); if (!t0) t0 = t;
                 if (t - t0 >= 5000) { t0 = t; printf("[usleep] label polls (5 s):"); for (int i = 0; i < 256; i++) if (cnt[i]) printf(" %d(0x%x)=%ld", i, i * 16, cnt[i]); printf(" flips %ld\n", (long)gcm_flips); memset(cnt, 0, sizeof cnt); }
             }
         }
-        if (us >= 1000) Sleep((DWORD)(us / 1000));
+        if (us >= 1000) plat_sleep_ms((uint32_t)(us / 1000));
         else if (us == 300 && (uint32_t)c->r[31] >= GCM_LABELS && (uint32_t)c->r[31] < GCM_LABELS + 0x1000 && !(c->r[31] & 3) && ld_u32((uint32_t)c->r[31]) == 0) {
             /* the render thread's fence wait (FUN_007cad24: while (label == 0) usleep(300), r31 = the label): sleep on the
              * label itself, woken the moment the command processor writes it (gcm_method wakes every released label) */
-            uint32_t zero = 0; WaitOnAddress(gp((uint32_t)c->r[31]), &zero, 4, 1);
+            plat_wait32(gp((uint32_t)c->r[31]), 0, 1);
         } else {   /* a real short sleep: the game polls labels with usleep(300), and yielding made that loop spin a whole core */
-            static __thread HANDLE tm; static __thread int tried;
-            if (!tried++) tm = CreateWaitableTimerExW(NULL, NULL, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
-            LARGE_INTEGER due; due.QuadPart = -(LONGLONG)(us ? us : 1) * 10;
-            if (tm && SetWaitableTimer(tm, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(tm, INFINITE); else SwitchToThread();
+            plat_sleep_us((uint32_t)(us ? us : 1));
         }
         RET(0);
         return;
     }
-    case 142: Sleep((DWORD)(ARG(0) * 1000)); RET(0); return;   /* sys_timer_sleep(sec) */
+    case 142: plat_sleep_ms((uint32_t)(ARG(0) * 1000)); RET(0); return;   /* sys_timer_sleep(sec) */
     case 145: {                        /* sys_time_get_current_time(*sec, *nsec) */
-        FILETIME ft; GetSystemTimeAsFileTime(&ft);
-        uint64_t t100 = ((uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime) - 116444736000000000ULL;
+        uint64_t t100 = plat_filetime_now() - PLAT_FILETIME_UNIX_EPOCH;
         st_u64(ARG32(0), t100 / 10000000ULL);
         st_u64(ARG32(1), (t100 % 10000000ULL) * 100);
         RET(0);
@@ -4369,9 +4723,7 @@ void trap_always(ctx_t *c, uint32_t addr) {
     exit(8);
 }
 uint64_t host_timebase(void) {
-    LARGE_INTEGER t, f;
-    QueryPerformanceCounter(&t); QueryPerformanceFrequency(&f);
-    return (uint64_t)((double)t.QuadPart / (double)f.QuadPart * 79800000.0);
+    return (uint64_t)((double)plat_ticks() / (double)plat_ticks_freq() * 79800000.0);
 }
 
 /* ------------------------------------------------------------------ loading */
@@ -4461,25 +4813,34 @@ static const char *lua_global_string(ctx_t *c, uint32_t L, const char *g, char *
 }
 
 static void log_drain(void);
-static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
-    EXCEPTION_RECORD *er = ep->ExceptionRecord;
+static void crash_handler(const plat_fault_t *f) {
     log_drain();
-    fprintf(stderr, "\n*** host exception 0x%08lx at host pc %p (exe offset 0x%llx; addr2line -e mnr.exe 0x%llx)\n",
-            er->ExceptionCode, er->ExceptionAddress,
-            (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)GetModuleHandleA(NULL)),
-            (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)GetModuleHandleA(NULL) + 0x140000000ULL));
+#ifdef _WIN32
+    fprintf(stderr, "\n*** host exception 0x%08x at host pc %p (addr2line -e mnr.exe 0x%llx)\n",
+            (unsigned)f->code, f->pc, (unsigned long long)plat_pc_to_exe_addr(f->pc));
+#else   /* f->code is the signal number; the launcher's bug report greps for the "*** host exception" prefix */
+    {
+        const char *sn = f->code == SIGSEGV ? "SIGSEGV" : f->code == SIGBUS ? "SIGBUS" : f->code == SIGILL ? "SIGILL" :
+                         f->code == SIGFPE ? "SIGFPE" : f->code == SIGTRAP ? "SIGTRAP" : "?";
+        fprintf(stderr, "\n*** host exception: signal %u (%s) at host pc %p (addr2line -e mnr 0x%llx)\n",
+                (unsigned)f->code, sn, f->pc, (unsigned long long)plat_pc_to_exe_addr(f->pc));
+    }
+#endif
     fprintf(stderr, "    thread '%s' (guest thread 0x%08llx, lr %08llx, r1 %08llx, r3 %08llx)\n", my_treg ? my_treg->name : "?",
             crash_ctx ? (unsigned long long)crash_ctx->thread_id : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->lr : 0ULL,
             crash_ctx ? (unsigned long long)crash_ctx->r[1] : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->r[3] : 0ULL);
     fflush(stderr);
-    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
-        uintptr_t a = (uintptr_t)er->ExceptionInformation[1];
+    if (f->kind == PLAT_FAULT_ACCESS) {
+        uintptr_t a = (uintptr_t)f->addr;
         if (a >= (uintptr_t)guest_mem && a < (uintptr_t)guest_mem + 0x100000000ULL)
-            fprintf(stderr, "    %s of guest address 0x%08llx\n", er->ExceptionInformation[0] ? "write" : "read",
+            fprintf(stderr, "    %s of guest address 0x%08llx\n", f->is_write ? "write" : "read",
                     (unsigned long long)(a - (uintptr_t)guest_mem));
         else
-            fprintf(stderr, "    %s of host address %p (outside guest memory)\n", er->ExceptionInformation[0] ? "write" : "read", (void *)a);
+            fprintf(stderr, "    %s of host address %p (outside guest memory)\n", f->is_write ? "write" : "read", (void *)a);
     }
+#ifndef _WIN32
+    else fprintf(stderr, "    not a memory access (illegal instruction, arithmetic error or breakpoint): no fault address\n");   /* PLAT_FAULT_OTHER / _STEP */
+#endif
     fprintf(stderr, "    last functions entered on this thread (oldest first, function<-caller):\n     ");
     for (unsigned i = 0; i < 32; i++) {
         uint64_t e = trace_ring[(trace_pos + i) & 31];
@@ -4494,7 +4855,6 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
     }
     fprintf(stderr, "\n");
     fflush(stderr);
-    return EXCEPTION_EXECUTE_HANDLER;
 }
 
 /* MNR_WATCH=<hex addr>[,<hex len>]: debug write watchpoint on guest memory. The page is made read-only;
@@ -4502,13 +4862,11 @@ static LONG WINAPI crash_handler(EXCEPTION_POINTERS *ep) {
  * the page writable, logs the new value and protects the page again. */
 static uint32_t watch_lo, watch_hi;
 static __thread uint32_t watch_hit;
-static LONG WINAPI watch_handler(EXCEPTION_POINTERS *ep) {
-    EXCEPTION_RECORD *er = ep->ExceptionRecord;
-    DWORD old;
+static int watch_handler(plat_fault_t *f) {   /* (a signal handler on Linux: see PORTING.md, Faults) */
     uint8_t *page = guest_mem + (watch_lo & ~0xFFFu);
-    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2 && er->ExceptionInformation[0] == 1) {
-        uintptr_t a = (uintptr_t)er->ExceptionInformation[1];
-        if (a < (uintptr_t)page || a >= (uintptr_t)page + 0x1000) return EXCEPTION_CONTINUE_SEARCH;
+    if (f->kind == PLAT_FAULT_ACCESS && f->is_write) {
+        uintptr_t a = (uintptr_t)f->addr;
+        if (a < (uintptr_t)page || a >= (uintptr_t)page + 0x1000) return PLAT_FAULT_CONTINUE_SEARCH;
         uint32_t g = (uint32_t)(a - (uintptr_t)guest_mem);
         watch_hit = g >= watch_lo && g < watch_hi ? g : 0;
         if (watch_hit) {
@@ -4516,17 +4874,17 @@ static LONG WINAPI watch_handler(EXCEPTION_POINTERS *ep) {
             for (unsigned i = 24; i < 32; i++) { uint64_t e = trace_ring[(trace_pos + i) & 31]; printf(" %08x<-%08x", (uint32_t)(e >> 32), (uint32_t)e); }
             printf("\n");
         }
-        VirtualProtect(page, 0x1000, PAGE_READWRITE, &old);
-        ep->ContextRecord->EFlags |= 0x100;   /* trap after the store */
-        return EXCEPTION_CONTINUE_EXECUTION;
+        plat_mem_protect(page, 0x1000, PLAT_PROT_RW);
+        plat_fault_single_step(f);   /* trap after the store */
+        return PLAT_FAULT_HANDLED;
     }
-    if (er->ExceptionCode == EXCEPTION_SINGLE_STEP && watch_lo) {
+    if (f->kind == PLAT_FAULT_STEP && watch_lo) {
         if (watch_hit) printf("[watch]   0x%08x now %08x\n", watch_hit, ld_u32(watch_hit & ~3u));
         watch_hit = 0;
-        VirtualProtect(page, 0x1000, PAGE_READONLY, &old);
-        return EXCEPTION_CONTINUE_EXECUTION;
+        plat_mem_protect(page, 0x1000, PLAT_PROT_READ);
+        return PLAT_FAULT_HANDLED;
     }
-    return EXCEPTION_CONTINUE_SEARCH;
+    return PLAT_FAULT_CONTINUE_SEARCH;
 }
 static void watch_init(void) {
     const char *e = getenv("MNR_WATCH");
@@ -4535,9 +4893,8 @@ static void watch_init(void) {
       if (at && !armed && gcm_flips < atol(at)) return;
       if (armed++) return; }
     char *end; watch_lo = (uint32_t)strtoul(e, &end, 16); watch_hi = watch_lo + (*end == ',' ? (uint32_t)strtoul(end + 1, NULL, 16) : 4);
-    DWORD old;
-    AddVectoredExceptionHandler(1, watch_handler);
-    VirtualProtect(guest_mem + (watch_lo & ~0xFFFu), 0x1000, PAGE_READONLY, &old);
+    plat_fault_install(watch_handler);
+    plat_mem_protect(guest_mem + (watch_lo & ~0xFFFu), 0x1000, PLAT_PROT_READ);
     printf("[watch] watching 0x%08x..0x%08x\n", watch_lo, watch_hi);
 }
 
@@ -4551,6 +4908,7 @@ static char *read_file(const char *path, size_t *len) {
     return b;
 }
 
+#ifdef _WIN32
 /* The log reaches the launcher (a pipe) or a console window, and both can be slow readers: written a line at a time,
  * a detailed log (every network packet) stalled the game's network threads until the servers dropped it from online
  * ModSpot. So stdout goes into a 16 MB pipe of our own, and this thread copies it out at whatever pace the reader
@@ -4676,23 +5034,52 @@ static void log_async_setup(void) {
     log_async_on = 1;
     setvbuf(stdout, NULL, _IOFBF, 1 << 16);   /* flushed every second by f9_thread, and at exit */
 }
+#else
+/* TODO(linux): a pipe()/dup2() async log like the Windows one (a later step); until then stdout is line buffered */
+static void log_drain(void) { fflush(stdout); fflush(stderr); }
+void log_state(FILE *f) { (void)f; }
+static void log_async_setup(void) { setvbuf(stdout, NULL, _IOLBF, 0); }
+#endif
 
 #ifdef MNR_PGO_GEN   /* build.py --pgo-gen, hidden profiling runs: MNR_PGO_EXIT_AFTER=<s> writes re\mnr.profraw and exits */
-static DWORD WINAPI pgo_exit_thread(void *p) {
+static int pgo_exit_thread(void *p) {
     extern void __llvm_profile_set_filename(const char *); extern int __llvm_profile_write_file(void);
-    Sleep((DWORD)(uintptr_t)p * 1000);
+    plat_sleep_ms((uint32_t)(uintptr_t)p * 1000);
     __llvm_profile_set_filename("mnr.profraw"); int r = __llvm_profile_write_file();
     printf("[pgo] profile written (%d), exiting\n", r); fflush(stdout);
-    ExitProcess(0);
+    plat_exit_now(0);
 }
+#endif
+static int guest_main(int argc, char **argv);   /* everything the process does once its fault hooks are in (below) */
+#ifndef _WIN32
+/* The generated code nests calls very deeply: Windows links the exe with a 256 MB main stack (-Wl,--stack), but the main
+ * thread of a Linux process is limited by RLIMIT_STACK (8 MB by default). So on Linux the guest's main PPU work runs
+ * on a thread of its own (plat_thread_create: stack 0 = PLAT_STACK_DEFAULT, 256 MB, with its own alternate signal
+ * stack) and the real main thread only waits for it and returns its exit code, as main used to return it. */
+static int guest_argc, guest_rc;
+static char **guest_argv;
+static int guest_thread(void *p) { (void)p; guest_rc = guest_main(guest_argc, guest_argv); return 0; }
 #endif
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s EBOOT.elf [file.LBIN ...]\n", argv[0]); return 1; }
     log_async_setup();
-    timeBeginPeriod(1);   /* 1 ms timer resolution: guest sleeps and timed waits are short */
-    SetUnhandledExceptionFilter(crash_handler);
-    guest_mem = VirtualAlloc(NULL, 0x100000000ULL, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS);
-    if (!guest_mem || !VirtualAlloc(guest_mem, COMMIT, MEM_COMMIT, PAGE_READWRITE)) {
+    plat_timer_hires_begin();   /* 1 ms timer resolution: guest sleeps and timed waits are short */
+    plat_crash_install(crash_handler);   /* on the main thread (Linux: it gets its alternate signal stack here) */
+#ifdef _WIN32
+    return guest_main(argc, argv);
+#else
+    setenv("SDL_NO_SIGNAL_HANDLERS", "1", 0);   /* SDL would turn Ctrl+C/SIGTERM into a quit event nothing reads headless */
+    guest_argc = argc; guest_argv = argv;
+    plat_thread_t *t = NULL;
+    if (!plat_thread_create(&t, guest_thread, NULL, 0, 0)) { fprintf(stderr, "cannot start the guest main thread\n"); return 1; }
+    plat_thread_wait(t, PLAT_INFINITE);
+    plat_thread_release(t);
+    return guest_rc;   /* (a guest exit() or plat_exit_now() ends the process from the guest thread before this) */
+#endif
+}
+static int guest_main(int argc, char **argv) {
+    guest_mem = plat_mem_reserve(0x100000000ULL, PLAT_MEM_WRITE_WATCH);
+    if (!guest_mem || !plat_mem_commit(guest_mem, COMMIT)) {
         fprintf(stderr, "cannot reserve guest memory\n"); return 1;
     }
     load_elf(argv[1]);
@@ -4703,10 +5090,8 @@ int main(int argc, char **argv) {
     ctx_t *c = &ctx;
     crash_ctx = c;
     {   /* which machine, for the [perf] lines */
-        char cpu[128] = "?"; DWORD sz = sizeof cpu; MEMORYSTATUSEX ms = {sizeof ms}; SYSTEM_INFO si;
-        RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString", RRF_RT_REG_SZ, NULL, cpu, &sz);
-        GlobalMemoryStatusEx(&ms); GetSystemInfo(&si);
-        printf("[sys] CPU %s, %lu logical cores, %.0f GB RAM\n", cpu, (unsigned long)si.dwNumberOfProcessors, ms.ullTotalPhys / 1073741824.0);
+        char cpu[128] = "?"; plat_cpu_name(cpu, sizeof cpu);
+        printf("[sys] CPU %s, %d logical cores, %.0f GB RAM\n", cpu, plat_cpu_count(), plat_mem_total() / 1073741824.0);
     }
     atexit(perf_exit);   /* after log_async_setup: atexit runs it before the log drains */
     thread_register(c, "main");
@@ -4721,17 +5106,17 @@ int main(int argc, char **argv) {
     hle_lenient = getenv("MNR_HLE_STRICT") == NULL;   /* unimplemented imports return 0 and are logged; MNR_HLE_STRICT=1 stops at the first */
     fs_log = getenv("MNR_FS_LOG") != NULL;
     syscall_log = getenv("MNR_SYSCALL_LOG") != NULL;
-    if (getenv("MNR_SPU_SAMPLE")) CreateThread(NULL, 0, spu_sample_thread, (void *)(uintptr_t)atoi(getenv("MNR_SPU_SAMPLE")), 0, NULL);
-    if (getenv("MNR_TIMELINE")) CreateThread(NULL, 0, tl_thread, (void *)(uintptr_t)atoi(getenv("MNR_TIMELINE")), 0, NULL);
-    if (getenv("MNR_PROFILE")) CreateThread(NULL, 0, profiler_thread, (void *)(uintptr_t)atoi(getenv("MNR_PROFILE")), 0, NULL);
+    if (getenv("MNR_SPU_SAMPLE")) plat_thread_create(NULL, spu_sample_thread, (void *)(uintptr_t)atoi(getenv("MNR_SPU_SAMPLE")), 0, 0);
+    if (getenv("MNR_TIMELINE")) plat_thread_create(NULL, tl_thread, (void *)(uintptr_t)atoi(getenv("MNR_TIMELINE")), 0, 0);
+    if (getenv("MNR_PROFILE")) plat_thread_create(NULL, profiler_thread, (void *)(uintptr_t)atoi(getenv("MNR_PROFILE")), 0, 0);
 #ifdef MNR_PGO_GEN
-    if (getenv("MNR_PGO_EXIT_AFTER")) CreateThread(NULL, 0, pgo_exit_thread, (void *)(uintptr_t)atoi(getenv("MNR_PGO_EXIT_AFTER")), 0, NULL);
+    if (getenv("MNR_PGO_EXIT_AFTER")) plat_thread_create(NULL, pgo_exit_thread, (void *)(uintptr_t)atoi(getenv("MNR_PGO_EXIT_AFTER")), 0, 0);
 #endif
-    CreateThread(NULL, 0, f9_thread, NULL, 0, NULL);
-    if (getenv("MNR_DUMP_AFTER")) CreateThread(NULL, 0, watchdog_thread, (void *)(uintptr_t)atoi(getenv("MNR_DUMP_AFTER")), 0, NULL);
+    plat_thread_create(NULL, f9_thread, NULL, 0, 0);
+    if (getenv("MNR_DUMP_AFTER")) plat_thread_create(NULL, watchdog_thread, (void *)(uintptr_t)atoi(getenv("MNR_DUMP_AFTER")), 0, 0);
     {   /* file-system root: the MNR folder, three levels above recomp\out\mnr.exe */
-        GetModuleFileNameA(NULL, mnr_root, sizeof mnr_root);
-        for (int up = 0; up < 4; up++) { char *s = strrchr(mnr_root, '\\'); if (s) *s = 0; }
+        plat_exe_path(mnr_root, sizeof mnr_root);
+        for (int up = 0; up < 4; up++) { char *s = fs_last_sep(mnr_root); if (s) *s = 0; }
         if (getenv("MNR_ROOT")) snprintf(mnr_root, sizeof mnr_root, "%s", getenv("MNR_ROOT"));
     }
     composites_reset_once();
@@ -4800,7 +5185,7 @@ int main(int argc, char **argv) {
         size_t len;
         char *b = read_file(argv[i], &len);
         if (!b) { printf("cannot read %s\n", argv[i]); continue; }
-        const char *base = strrchr(argv[i], '\\') ? strrchr(argv[i], '\\') + 1 : argv[i];
+        const char *base = fs_last_sep(argv[i]) ? fs_last_sep(argv[i]) + 1 : argv[i];
         uint32_t Ls = lua_open_state(c);
         int r = lua_run(c, Ls, b, len, base);
         total++; ok += r == 0;
@@ -4823,7 +5208,7 @@ int main(int argc, char **argv) {
  * ahead of time. */
 static void apply_patch_file(const char *path);
 static void apply_patches(void) {
-    char path[MAX_PATH];
+    char path[PLAT_PATH_MAX];
     const char *e = getenv("MNR_PATCHES");
     if (e) snprintf(path, sizeof path, "%s", e); else snprintf(path, sizeof path, "%s/patches/%s", mnr_root, G_PATCH_FILE);
     apply_patch_file(path);
@@ -4872,11 +5257,11 @@ void prehook_lod_detail(ctx_t *c) {   /* LuaReader::Open(reader, L, const char *
             name = gmalloc(n);
             memcpy(gp(name), table, n);
         }
-        MemoryBarrier();   /* (name before level, for another thread opening a table meanwhile) */
+        PLAT_FENCE();   /* (name before level, for another thread opening a table meanwhile) */
         level = v;
     }
     uint32_t table = ARG32(2);
-    if (!level || !table || _stricmp((const char *)gp(table), "LODDefinitionsP1") != 0) return;
+    if (!level || !table || plat_stricmp((const char *)gp(table), "LODDefinitionsP1") != 0) return;
     c->r[5] = name;
     printf("[params] low detail: one player uses %s\n", (const char *)gp(name));
 }
@@ -4910,7 +5295,7 @@ void prehook_game_printf(ctx_t *c) {
     out[o] = 0;
     { if (!race_began && strstr(out, "GameStateKart_Race OnEnter")) race_began = 1; }
     static int stamp = -1; if (stamp < 0) stamp = getenv("MNR_GAME_LOG_TIME") != NULL;   /* tests: seconds since boot */
-    if (stamp) { printf("[game] @%.3f %s%s", GetTickCount64() / 1000.0, out, o && out[o - 1] == '\n' ? "" : "\n"); return; }
+    if (stamp) { printf("[game] @%.3f %s%s", plat_tick_ms64() / 1000.0, out, o && out[o - 1] == '\n' ? "" : "\n"); return; }
     printf("[game] %s%s", out, o && out[o - 1] == '\n' ? "" : "\n");
 }
 

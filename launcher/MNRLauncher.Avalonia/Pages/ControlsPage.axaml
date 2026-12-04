@@ -1,0 +1,87 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:pages="using:MNRLauncher.Pages"
+             xmlns:plat="using:MNRLauncher.Core.Platform"
+             x:Class="MNRLauncher.Pages.ControlsPage">
+    <UserControl.Resources>
+        <!-- one control and what it is bound to: Bind starts listening, Clear removes its bindings -->
+        <DataTemplate x:Key="BindRow" x:DataType="pages:ControlRow">
+            <Border Background="{DynamicResource Panel}" CornerRadius="3" Padding="10,7" Margin="0,0,0,5">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Clear" Click="Clear_Click" Margin="6,0,0,0" Padding="10,3"/>
+                    <Button DockPanel.Dock="Right" Content="Bind" Click="Bind_Click" Margin="6,0,0,0" Padding="12,3"/>
+                    <TextBlock DockPanel.Dock="Left" Text="{Binding Def.Name}" Width="205" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Def.Name}"/>
+                    <TextBlock Text="{Binding Text}" Classes="sub" TextWrapping="NoWrap" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip.Tip="{Binding Text}"/>
+                </DockPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+    <DockPanel Margin="8,12,24,0">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Controls" Classes="h1"/>
+            <TextBlock Classes="sub" Text="Keyboard, wheels, pedals, sticks and button boxes. Click Bind next to a control, then press the key, or move or press what you want for it: for the steering turn the wheel to the RIGHT; for a pedal press it all the way down. Several devices can be used together (e.g. a wheel with separate pedals). Xbox controllers work without setup."/>
+        </StackPanel>
+        <Grid Margin="0,14,0,0" ColumnDefinitions="300,20,*">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel Margin="0,0,8,0">
+                    <TextBlock Text="CONNECTED CONTROLLERS" Classes="h2" Margin="0,0,0,6"/>
+                    <Button Content="Refresh list" HorizontalAlignment="Left" Click="Rescan_Click" Margin="0,0,0,8"/>
+                    <TextBlock x:Name="DeviceProblem" Classes="sub" IsVisible="False" Margin="0,0,0,8"/>
+                    <ListBox x:Name="Devices" MaxHeight="190">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="plat:JoystickInfo">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                    <TextBlock Classes="sub">
+                                        <Run Text="{Binding Key, Mode=OneWay}"/><Run Text="  ·  "/><Run Text="{Binding Axes, Mode=OneWay}"/><Run Text=" axes, "/><Run Text="{Binding Buttons, Mode=OneWay}"/><Run Text=" buttons"/>
+                                    </TextBlock>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <StackPanel x:Name="Live" Margin="0,12,0,0"/>
+                    <StackPanel>
+                        <TextBlock Text="WHEEL" Classes="h2"/>
+                        <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto">
+                            <TextBlock Text="Wheel rotation (degrees)" VerticalAlignment="Center"/>
+                            <TextBox x:Name="WheelDeg" Grid.Column="1" Width="70" HorizontalAlignment="Left" Margin="0,2"/>
+                            <TextBlock Grid.Row="1" Text="Full lock in game at (°)" VerticalAlignment="Center"/>
+                            <TextBox x:Name="SteerLock" Grid.Row="1" Grid.Column="1" Width="70" HorizontalAlignment="Left" Margin="0,2"/>
+                        </Grid>
+                        <TextBlock Classes="sub" Text="E.g. 900 and 270: turning 135° to a side gives full steering. Lower = more sensitive."/>
+                        <DockPanel Margin="0,6,0,2"><TextBlock x:Name="BoostText" DockPanel.Dock="Right" Width="40" TextAlignment="Right" VerticalAlignment="Center"/><TextBlock Text="Steering boost" Width="110" VerticalAlignment="Center"/><Slider x:Name="Boost" Minimum="0" Maximum="50" ValueChanged="Ffb_ValueChanged"/></DockPanel>
+                        <TextBlock Classes="sub" Text="Small turns already steer (the game ignores small stick movements). Raise it if the kart doesn't react near the centre."/>
+                        <CheckBox x:Name="Ffb" Content="Force feedback" Margin="0,8,0,2"/>
+                        <TextBlock Classes="sub" Text="Replaces the wheel's stiff default centring with a smooth spring and damper."/>
+                        <DockPanel Margin="0,2"><TextBlock x:Name="SpringText" DockPanel.Dock="Right" Width="40" TextAlignment="Right" VerticalAlignment="Center"/><TextBlock Text="Centring spring" Width="110" VerticalAlignment="Center"/><Slider x:Name="Spring" Minimum="0" Maximum="100" ValueChanged="Ffb_ValueChanged"/></DockPanel>
+                        <DockPanel Margin="0,2"><TextBlock x:Name="DamperText" DockPanel.Dock="Right" Width="40" TextAlignment="Right" VerticalAlignment="Center"/><TextBlock Text="Damper" Width="110" VerticalAlignment="Center"/><Slider x:Name="Damper" Minimum="0" Maximum="100" ValueChanged="Ffb_ValueChanged"/></DockPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,16">
+                            <Button Content="Apply" Classes="primary" Click="ApplyWheel_Click"/>
+                            <TextBlock x:Name="WheelSaved" Classes="sub" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+            <DockPanel Grid.Column="2">
+                <Border DockPanel.Dock="Top" x:Name="Listening" Background="{DynamicResource Accent}" CornerRadius="3" Padding="10,6" Margin="0,0,0,8" IsVisible="False">
+                    <TextBlock x:Name="ListeningText" FontWeight="SemiBold" Foreground="{DynamicResource OnAccent}" TextWrapping="Wrap"/>
+                </Border>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel Margin="0,0,8,16">
+                        <DockPanel Margin="0,0,0,4">
+                            <Button DockPanel.Dock="Right" Content="Reset keys" Click="ResetKeys_Click" Margin="0"/>
+                            <TextBlock Text="KEYBOARD" Classes="h2" Margin="0" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <TextBlock Classes="sub" Margin="0,0,0,8" Text="Click Bind, then press the key. The game window keeps F8, F9, F11, - and = for itself, and T for push to talk."/>
+                        <ItemsControl x:Name="KeyRows" ItemTemplate="{StaticResource BindRow}"/>
+                        <DockPanel Margin="0,14,0,6">
+                            <Button DockPanel.Dock="Right" Content="Clear all" Click="ClearAll_Click" Margin="0"/>
+                            <TextBlock Text="WHEELS, PEDALS AND OTHER CONTROLLERS" Classes="h2" Margin="0" VerticalAlignment="Center"/>
+                        </DockPanel>
+                        <ItemsControl x:Name="Rows" ItemTemplate="{StaticResource BindRow}"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Grid>
+    </DockPanel>
+</UserControl>

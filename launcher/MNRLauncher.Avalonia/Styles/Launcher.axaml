@@ -1,0 +1,153 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- The launcher's own styles: the port of the WPF App.xaml's. The colour brushes (Bg, Panel, PanelHi, Line, Text, SubText,
+         Accent, AccentHi, OnAccent, Accent2, Good, Warn) are the app resources ThemeApplier replaces; everything here uses them
+         as DynamicResource so a new theme shows at once.
+
+         For page authors (WPF Style="{StaticResource X}" becomes a style class):
+           TextBlock  Classes="h1"       page title, the game's title font, 32 px          (WPF H1)
+           TextBlock  Classes="h2"       section heading, accent colour, body font, 16 px   (WPF H2)
+           TextBlock  Classes="sub"      grey, small, wrapping help text                    (WPF Sub)
+           Border     Classes="card"     a section of a page: rounded panel                 (WPF Card)
+           Button     Classes="primary"  the accent-coloured main button                    (WPF Primary)
+           RadioButton Theme="{StaticResource NavButton}" Classes="nav"  sidebar entry; Tag = the icon (Icon.* geometry)
+         Every Button gets a right margin of 8 and CheckBox a vertical one of 4, as in WPF; ListBox rows are cards.
+         The fonts: FontFamily="{DynamicResource TitleFont}" / "{DynamicResource BodyFont}" (App.axaml). -->
+
+    <Styles.Resources>
+        <!-- the sidebar entry: icon (Tag), name, accent pill on the page shown -->
+        <ControlTheme x:Key="NavButton" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource SubText}"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Margin" Value="8,1"/>
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <Border Name="PART_Bg" Background="Transparent" CornerRadius="6" Padding="12,9">
+                        <Grid>
+                            <Border Name="PART_Bar" Width="3" Height="16" CornerRadius="2" HorizontalAlignment="Left" Margin="-12,0,0,0" Background="Transparent"/>
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <PathIcon Data="{TemplateBinding Tag}" Width="18" Height="18" Foreground="{TemplateBinding Foreground}"/>
+                                <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                                  VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </ControlTemplate>
+            </Setter>
+            <Style Selector="^:pointerover /template/ Border#PART_Bg">
+                <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+            </Style>
+            <Style Selector="^:checked">
+                <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+            </Style>
+            <Style Selector="^:checked /template/ Border#PART_Bg">
+                <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+            </Style>
+            <Style Selector="^:checked /template/ Border#PART_Bar">
+                <Setter Property="Background" Value="{DynamicResource Accent}"/>
+            </Style>
+        </ControlTheme>
+    </Styles.Resources>
+
+    <Style Selector="TextBlock.h1">
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+        <Setter Property="FontFamily" Value="{DynamicResource TitleFont}"/>
+        <Setter Property="FontSize" Value="32"/>
+        <Setter Property="Margin" Value="0,0,0,12"/>
+    </Style>
+    <Style Selector="TextBlock.h2">
+        <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+        <Setter Property="FontFamily" Value="{DynamicResource BodyFont}"/>
+        <Setter Property="FontSize" Value="16"/>
+        <Setter Property="Margin" Value="0,18,0,6"/>
+    </Style>
+    <Style Selector="TextBlock.sub">
+        <Setter Property="Foreground" Value="{DynamicResource SubText}"/>
+        <Setter Property="FontSize" Value="12"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style Selector="Border.card">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Padding" Value="16,12"/>
+        <Setter Property="Margin" Value="0,0,0,10"/>
+    </Style>
+
+    <Style Selector="Button">
+        <Setter Property="Margin" Value="0,0,8,0"/>
+    </Style>
+    <Style Selector="CheckBox">
+        <Setter Property="Margin" Value="0,4"/>
+    </Style>
+    <Style Selector="RadioButton:not(.nav)">
+        <Setter Property="Margin" Value="0,0,16,0"/>
+    </Style>
+
+    <!-- the accent-coloured main button; Fluent draws a button's states on its ContentPresenter, so each state is set there -->
+    <Style Selector="Button.primary">
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+    </Style>
+    <Style Selector="Button.primary /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource AccentHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource AccentHi}"/>
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+    </Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+        <Setter Property="Opacity" Value="0.85"/>
+    </Style>
+    <Style Selector="Button.primary:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+        <Setter Property="Opacity" Value="0.4"/>
+    </Style>
+
+    <!-- the tab strip of the tabbed pages (Settings, Creations, Profiles): Fluent's 28 px headers are far too large here -->
+    <Style Selector="TabItem">
+        <Setter Property="FontSize" Value="16"/>
+        <Setter Property="Padding" Value="12,6"/>
+        <Setter Property="Margin" Value="0,0,4,0"/>
+    </Style>
+
+    <!-- list rows as cards (the pages' lists of mods, creations, profiles, accounts) -->
+    <Style Selector="ListBox">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <Style Selector="ListBoxItem">
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+        <Setter Property="Padding" Value="12,10"/>
+        <Setter Property="Margin" Value="0,0,0,6"/>
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+    </Style>
+    <!-- (the card look itself is set on the item: Fluent's own rule for the row's presenter wins over a plain presenter selector; its
+         pointerover/selected rules are overridden below) -->
+    <Style Selector="ListBoxItem:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource SubText}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+    </Style>
+    <Style Selector="ListBoxItem:selected:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+    </Style>
+</Styles>
