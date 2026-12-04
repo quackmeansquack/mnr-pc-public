@@ -67,7 +67,11 @@ public class RevivalApi
 {
     /// <summary>Shared HTTP client with 30-second timeout and launcher User-Agent header.</summary>
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
-    static RevivalApi() { Http.DefaultRequestHeaders.UserAgent.ParseAdd("MNRLauncher/1.0"); }
+    /// <summary>How the launcher identifies itself to MNR Revival: the project and where it lives. (Since about
+    /// 2026-12 the site answered "MNRLauncher/1.0" with empty lists; the project's name and link are answered, with
+    /// the Revival admins' permission.)</summary>
+    public const string Agent = "MNR-PC/1.0 (+https://github.com/quackmeansquack/mnr-pc-public)";
+    static RevivalApi() { Http.DefaultRequestHeaders.UserAgent.ParseAdd(Agent); }
     /// <summary>The MNR Revival website base URL (e.g. "https://mnrrevival.derole.net").</summary>
     readonly string site;
 
