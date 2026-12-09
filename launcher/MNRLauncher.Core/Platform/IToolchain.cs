@@ -42,7 +42,8 @@ public sealed class ToolchainMissingException(ToolchainReport report)
 /// launcher does; build.py finds the compiler there.
 /// Linux: nothing is downloaded. The system's clang, ld.lld, python3 and the SDL3 / shaderc / Vulkan development
 /// packages are checked (a tiny test compile per library: exactly what the build will need), and what's missing is
-/// reported with the distribution's install command (dnf / apt / pacman / zypper).</summary>
+/// reported with the distribution's install command (dnf / apt / pacman / zypper). SteamOS, which has no headers and a
+/// read-only system, is the exception: Provision downloads a sysroot matching the installed SteamOS (SteamOsSysroot).</summary>
 public interface IToolchain
 {
     /// <summary>Whether <see cref="Provision"/> can fetch what's missing by itself (Windows) or only report it (Linux).</summary>
