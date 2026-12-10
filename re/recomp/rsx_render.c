@@ -1357,7 +1357,24 @@ void rsx_range_report(uint32_t addr, uint32_t size, uint64_t since) {
     }
     if (n > 6) printf("    ... %u runs\n", n);
 }
+static int tex_info_body(int u, rsx_texinfo_t *o);
+/* Every draw asks for all 16 units (4 tex_setup decodes and a mip walk each: 11% of the RSX thread in a race); the answer
+ * only depends on the unit's registers and, for main-memory textures, the IO mapping of its address, so it is kept per
+ * unit and recomputed when one of those changes. (GPU renderer only: the software one's tex_setup also fills a cache.) */
 int rsx_tex_info(int u, rsx_texinfo_t *o) {
+    static __thread struct { uint32_t key[9], ea; int ret, valid; rsx_texinfo_t ti; } memo[16];
+    if (rsx_use_gpu != 1 || u < 0 || u >= 16) return tex_info_body(u, o);
+    uint32_t base = 0x1A00 + 0x20 * u, k[9];
+    for (int i = 0; i < 8; i++) k[i] = REG(base + 4 * i);
+    k[8] = REG(0x1840 + 4 * u);
+    uint32_t ea = (k[1] & 3) == 2 ? loc_addr(k[0], 1) : 0;
+    if (memo[u].valid && memo[u].ea == ea && !memcmp(memo[u].key, k, sizeof k)) { if (memo[u].ret) *o = memo[u].ti; return memo[u].ret; }
+    int r = tex_info_body(u, o);
+    memcpy(memo[u].key, k, sizeof k); memo[u].ea = ea; memo[u].ret = r; memo[u].valid = 1;
+    if (r) memo[u].ti = *o;
+    return r;
+}
+static int tex_info_body(int u, rsx_texinfo_t *o) {
     tex_t t; tex_setup(u, &t);
     if (!t.enabled || !t.addr) return 0;
     o->addr = t.addr; o->fmt = t.fmt; o->w = t.w; o->h = t.h; o->pitch = t.pitch; o->linear = t.linear; o->unnorm = t.unnorm;

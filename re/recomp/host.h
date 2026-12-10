@@ -20,6 +20,7 @@ void perf_frame(void);
 void log_state(FILE *f);
 void mnr_print_thread_states(FILE *o);   /* one line per guest thread: the call it waits in, or running */
 void tl_rec(const char *what, int64_t t0, int64_t t1, uint32_t lr, uint32_t arg);   /* MNR_TIMELINE (debug); t0/t1: plat_ticks() */
+void host_pace_step(int64_t left, int64_t freq);   /* a pacing wait's last ms (left: plat_ticks until the deadline) */
 
 extern volatile int gcm_frame_ticked;
 extern volatile int race_began, race_track_opened;

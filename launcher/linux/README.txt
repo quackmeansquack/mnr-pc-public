@@ -25,3 +25,5 @@ Requirements
       openSUSE:       sudo zypper install clang lld python3 SDL3-devel shaderc-devel vulkan-devel libvulkan_radeon
   (NVIDIA and Intel: use your distribution's NVIDIA driver / vulkan-intel instead of the AMD driver package.
   Ubuntu 24.04 has no SDL3 package: use a newer release or build SDL3 yourself.)
+  Steam Deck (SteamOS): nothing to install. Set up downloads the compiler and the libraries' headers for your
+  SteamOS version (about 200 MB, from SteamOS's own package server) into the install folder; no sudo needed.

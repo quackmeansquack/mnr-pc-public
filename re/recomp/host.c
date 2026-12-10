@@ -597,6 +597,9 @@ static void thread_register(ctx_t *c, const char *name) {
         tregs[i].ctx = c; tregs[i].ring = trace_ring; tregs[i].pos = &trace_pos; tregs[i].name = name;
         tregs[i].h = plat_thread_self();
     }
+#ifndef _WIN32
+    { void prof_thread_start_(void); prof_thread_start_(); }
+#endif
 }
 
 /* MNR_PROFILE=<seconds>: sample every guest thread's host instruction pointer each millisecond and write
@@ -713,7 +716,68 @@ static int profiler_thread(void *p) {
     return 0;
 }
 #else
-static int profiler_thread(void *p) { (void)p; return 0; }
+/* Linux: each registered thread gets a CPU-time timer (1 kHz of its own CPU time, SIGPROF to that thread); the
+ * handler records the interrupted pc and its call stack into a ring. Every <seconds> the profiler appends the new
+ * samples to mnr_profile.bin (records: u32 thread index, u32 depth, depth x u64 pc) and writes the thread names to
+ * mnr_profile_threads.txt and the process maps to mnr_profile_maps.txt; prof_report.py turns them into per-thread flat
+ * and inclusive profiles (the exe is not position independent: pcs are its own addresses). */
+#include <execinfo.h>
+#include <time.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#define PROF_DEPTH 24
+typedef struct { uint32_t t, n; uint64_t pc[PROF_DEPTH]; } prof_rec_t;
+#define PROF_RING (1 << 19)
+static prof_rec_t *prof_ring; static volatile long prof_head; static int prof_on;
+static void prof_sig(int sig, siginfo_t *si, void *ucv) {
+    (void)sig; (void)si;
+    if (!prof_ring || !my_treg) return;
+    int e = errno;
+    long i = PLAT_ATOMIC_INC(&prof_head) - 1;
+    prof_rec_t *r = &prof_ring[i & (PROF_RING - 1)];
+    void *bt[PROF_DEPTH + 4]; int n = backtrace(bt, PROF_DEPTH + 4);
+    uint64_t rip = (uint64_t)((ucontext_t *)ucv)->uc_mcontext.gregs[16 /* REG_RIP */];
+    int k = 0; while (k < n && (uint64_t)bt[k] != rip) k++;   /* skip the handler and the signal trampoline */
+    if (k == n) { r->pc[0] = rip; r->n = 1; }
+    else { int m = 0; for (; k < n && m < PROF_DEPTH; k++) r->pc[m++] = (uint64_t)bt[k]; r->n = (uint32_t)m; }
+    r->t = (uint32_t)(my_treg - tregs);
+    errno = e;
+}
+static void prof_thread_start(void) {   /* on the registering thread */
+    if (!prof_on) return;
+    struct sigevent sev; memset(&sev, 0, sizeof sev);
+    sev.sigev_notify = SIGEV_THREAD_ID; sev.sigev_signo = SIGPROF; sev._sigev_un._tid = (int)syscall(SYS_gettid);
+    timer_t tm;
+    /* MNR_PROFILE_WALL=1: wall-clock ticks instead (waits show up too, at the call that blocked) */
+    if (timer_create(getenv("MNR_PROFILE_WALL") ? CLOCK_MONOTONIC : CLOCK_THREAD_CPUTIME_ID, &sev, &tm)) return;
+    struct itimerspec its = { { 0, 1000000 }, { 0, 1000000 } };
+    timer_settime(tm, 0, &its, NULL);
+}
+static int profiler_thread(void *p) {
+    unsigned every = (unsigned)(uintptr_t)p;
+    long done = 0;
+    remove("mnr_profile.bin");
+    for (;;) {
+        plat_sleep_ms(every * 1000);
+        long h = prof_head; if (h - done > PROF_RING) done = h - PROF_RING;
+        FILE *f = fopen("mnr_profile.bin", "ab");
+        if (f) { for (; done < h; done++) { prof_rec_t *r = &prof_ring[done & (PROF_RING - 1)]; fwrite(r, 8 + 8 * r->n, 1, f); } fclose(f); }
+        if ((f = fopen("mnr_profile_threads.txt", "w"))) { for (long t = 0; t < treg_count && t < 128; t++) fprintf(f, "%ld %s\n", t, tregs[t].name ? tregs[t].name : "?"); fclose(f); }
+        FILE *m = fopen("/proc/self/maps", "r"), *o = fopen("mnr_profile_maps.txt", "w");
+        if (m && o) { char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, m))) fwrite(b, 1, n, o); }
+        if (m) fclose(m); if (o) fclose(o);
+    }
+    return 0;
+}
+void prof_thread_start_(void) { prof_thread_start(); }
+static void profiler_setup(void) {
+    prof_ring = calloc(PROF_RING, sizeof *prof_ring);
+    void *bt[4]; backtrace(bt, 4);   /* loads libgcc_s outside the signal handler */
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = prof_sig; sa.sa_flags = SA_SIGINFO | SA_RESTART; sigemptyset(&sa.sa_mask);
+    sigaction(SIGPROF, &sa, NULL);
+    prof_on = 1;
+}
 #endif
 /* MNR_TIMELINE=<s> (debug): <s> seconds after the race began, record 3 s of every blocking call over 50 us on every
  * guest thread (what, caller, how long) and the command processor's waits and flips, then write mnr_timeline.txt:
@@ -734,7 +798,8 @@ void tl_mark(const char *what, uint32_t arg) {   /* an instant (recorded whateve
     tl_ev[i].t0 = tl_ev[i].t1 = t; tl_ev[i].th = my_treg && my_treg->name ? my_treg->name : "?"; tl_ev[i].what = what; tl_ev[i].lr = 0; tl_ev[i].arg = arg;
 }
 static int tl_thread(void *p) {
-    while (!race_began) plat_sleep_ms(100);
+    extern volatile uint64_t autodrive_file_tick;   /* (or from MNR_AUTODRIVE_AFTER's track open: race_began needs the run log) */
+    while (!race_began && !autodrive_file_tick) plat_sleep_ms(100);
     plat_sleep_ms((uint32_t)(uintptr_t)p * 1000);
     int64_t f = plat_ticks_freq(), t0; tl_us50 = f / 20000;
     tl_ev = calloc(TL_MAX, sizeof *tl_ev); t0 = plat_ticks(); tl_state = 1;
@@ -1064,6 +1129,15 @@ static void gcm_map(uint32_t ea, uint32_t io, uint32_t size) {
 }
 
 static uint32_t gcm_ea_to_io(uint32_t ea) { uint32_t io; return gcm_ea_to_io_fast(ea, &io) ? io : 0xFFFFFFFF; }
+/* The last millisecond before a pacing deadline (frame lock, flip cap, vblank): sleep most of it when this OS's short
+ * sleeps are precise (measured once: Linux hrtimers wake ~60 us late), yielding only the final 200 us; otherwise yield
+ * as before. Yielding through the whole millisecond cost the command processor ~10% of a core per 60 fps. */
+void host_pace_step(int64_t left, int64_t f) {
+    static int precise = -1;
+    if (precise < 0) { int64_t a = plat_ticks(); for (int i = 0; i < 5; i++) plat_sleep_us(50); precise = (plat_ticks() - a) * 1000000 / f < 5 * 150; }
+    int64_t us = left * 1000000 / f;
+    if (precise && us > 250) plat_sleep_us((uint32_t)(us - 200)); else plat_yield();
+}
 volatile int gcm_frame_ticked;   /* the game's frame lock (label 68) was paced here since the last flip */
 static volatile int64_t gcm_wrap_qpc; static volatile long gcm_wraps;   /* time the CPU waited in ring wraps */
 #define GCM_SEG 0x40000u
@@ -1164,7 +1238,7 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
                 t = plat_ticks(); if (t >= next) break;
                 RSX_LAZY_SERVICE();
                 rsx_cp_state = "semaphore acquire (30 Hz tick)";
-                if ((next - t) * 1000 / f > 1) plat_sleep_ms(1); else plat_yield();
+                if ((next - t) * 1000 / f > 1) plat_sleep_ms(1); else host_pace_step(next - t, f);
             }
             next += tick; gcm_frame_ticked = 1;   /* (rsx.c wait_vblank: this frame is paced already) */
             st_u32(GCM_LABELS + *sem_off, arg);
@@ -1211,6 +1285,7 @@ static int gcm_thread(void *p) {
      * semaphore wait, and every 64 packets: storing it after every packet shared a cache line with the game's put
      * writes (the two threads kept taking the line from each other) */
     uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
+    int64_t idle_since = 0;
     for (;;) {
         RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
         { uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g; }   /* get set from outside (a ring reset): follow it */
@@ -1229,7 +1304,14 @@ static int gcm_thread(void *p) {
             }
             spins = 0;
         }
-        if (get == put) { rsx_cp_state = "idle (get == put)"; int64_t a = plat_ticks(), b; plat_sleep_ms(1); b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
+        /* idle: poll put every 100 us (the game publishes commands with plain stores, nothing to wait on); 1 ms steps once
+         * idle for 20 ms. 1 ms steps throughout made every frame start up to 1 ms late, several times a frame (the render
+         * thread flushes in pieces), with the command processor on the race's critical path. */
+        if (get == put) { rsx_cp_state = "idle (get == put)"; int64_t a = plat_ticks(), b;
+            if (!idle_since) idle_since = a;
+            if ((a - idle_since) * 50 < plat_ticks_freq()) plat_sleep_us(100); else plat_sleep_ms(1);
+            b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
+        idle_since = 0;
         rsx_cp_state = "processing";
         uint32_t ea = gcm_io_to_ea(get);
         if (!ea) { fprintf(stderr, "[gcm] bad get offset 0x%x\n", get); plat_sleep_ms(100); continue; }
@@ -1241,13 +1323,15 @@ static int gcm_thread(void *p) {
         uint32_t count = (cmd >> 18) & 0x7FF, method = cmd & 0x1FFC, ninc = cmd & 0x40000000, sc = (cmd >> 13) & 7;
         gcm_cl_sp = (int)sp; if (cl_on()) { cl_newflip(); cl_bytes += 4 + 4 * count; }
         if ((method <= 0x0068 && method + 4 * count > 0x0068) || (cmd & 0xFFFC) == 0xFEAC) st_u32(GCM_CONTROL + 4, pub = get);   /* (a semaphore or flip wait may follow: the CPU sees how far we got) */
+        /* vertex constant uploads (most of the words in a race frame): the whole packet at once */
+        if (!ninc && sc == 0 && method >= 0x1F00 && method + 4 * count <= 0x1F80 && rsx_vpc_words(method, (const uint32_t *)gp(ea + 4), count)) { get += 4 + 4 * count; continue; }
         for (uint32_t i = 0; i < count; i++) {
             uint32_t m = ninc ? method : method + 4 * i, arg = ld_u32(ea + 4 + 4 * i);
             if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); int64_t a = plat_ticks(), b; rsx_flip(arg); b = plat_ticks(); tl_rec("rsx flip (pacing + present)", a, b, 0, 0); continue; }
             if (m == 0x1808 && arg) gcm_calllog_draw();
             rsx_method(sc, m, arg);          /* first: surface write-backs at semaphores must land before the label the CPU waits on */
             if (m == 0x0068 && tl_state == 1) { int64_t a = plat_ticks(), b; gcm_method(m, arg, &sem_off); b = plat_ticks(); tl_rec("rsx semaphore acquire", a, b, 0, sem_off); }
-            else gcm_method(m, arg, &sem_off);
+            else if (m <= 0x006C || (m >= 0x1D6C && m <= 0x1D74)) gcm_method(m, arg, &sem_off);   /* (the only methods it handles) */
         }
         get += 4 + 4 * count;
     }
@@ -1336,7 +1420,7 @@ static int vblank_thread(void *p) {
     for (;;) {
         next += period;
         for (;;) { now = plat_ticks(); int64_t left = next - now; if (left <= 0) break;
-                   if (left * 1000 / f > 1) plat_sleep_ms(1); else plat_yield(); }
+                   if (left * 1000 / f > 1) plat_sleep_ms(1); else host_pace_step(left, f); }
         if (now - next > 4 * period) next = now;   /* fell far behind (debugger, load): don't burst */
         long done = gcm_flips_done;
         static int flip_cb = -1; if (flip_cb < 0) flip_cb = getenv("MNR_FLIP_HANDLER") != NULL;   /* normally done at the flip in host code (gcm_flip_presented) */
@@ -2036,6 +2120,7 @@ static void ksys_eflag_set(ctx_t *c) {
     kflag_t *f = kobj_get(ARG32(0));
     if (!f) { RET(CELL_ESRCH); return; }
     plat_mutex_lock(&f->cs); f->bits |= ARG(1); plat_cond_broadcast(&f->cv); plat_mutex_unlock(&f->cs);
+    tl_mark("event flag set", ARG32(0));   /* (MNR_TIMELINE: who releases the waits) */
     RET(0);
 }
 static void ksys_eflag_clear(ctx_t *c) {   /* (id, bitptn): bits &= bitptn */
@@ -5094,6 +5179,9 @@ static int guest_main(int argc, char **argv) {
         printf("[sys] CPU %s, %d logical cores, %.0f GB RAM\n", cpu, plat_cpu_count(), plat_mem_total() / 1073741824.0);
     }
     atexit(perf_exit);   /* after log_async_setup: atexit runs it before the log drains */
+#ifndef _WIN32
+    if (getenv("MNR_PROFILE")) profiler_setup();
+#endif
     thread_register(c, "main");
     c->r[1] = STACK_TOP - 0x100;
     /* Thread-local storage: PowerPC64 ABI as used on the PS3, r13 = TLS block + 0x7030

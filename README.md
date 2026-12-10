@@ -42,6 +42,11 @@ for your distribution, for example:
 NVIDIA and Intel graphics: use the NVIDIA driver or `vulkan-intel` instead of the AMD driver package. Ubuntu 24.04
 has no SDL3 package; use a newer release or build SDL3 yourself.
 
+**Steam Deck (SteamOS)**: nothing to install. SteamOS has no compiler or header files and its system is read-only, so
+Set up downloads the compiler and the libraries' headers for your SteamOS version (about 200 MB, from SteamOS's own
+package server) into the launcher's install folder. No developer mode or sudo password is needed. Run the launcher
+in Desktop Mode for setup.
+
 ## Playing
 
 - **Online:** the launcher signs in with an RPCN account and plays on the MNR PC server (mnr.quackcraft.net) by
