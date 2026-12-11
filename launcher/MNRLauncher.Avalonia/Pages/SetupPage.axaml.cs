@@ -146,13 +146,20 @@ public partial class SetupPage : UserControl, IRefresh, IShotPage
 
     // ------------------------------------------------------------------------------------------------ setup and rebuild
 
-    /// <summary>Shows progress text and fraction on the UI thread (a negative fraction means indeterminate).</summary>
-    void Report(string text, double fraction) => Dispatcher.UIThread.Post(() =>
+    /// <summary>Shows progress text and fraction on the UI thread (a negative fraction means indeterminate). Progress that
+    /// arrives after its run has ended is dropped: a step that fails at once (e.g. the wrong update package) throws while an
+    /// earlier step's "already done" is still queued, and that would otherwise replace the error on screen.</summary>
+    void Report(string text, double fraction)
     {
-        Status.Text = text;
-        Bar.IsIndeterminate = fraction < 0;
-        if (fraction >= 0) Bar.Value = 1000 * Math.Clamp(fraction, 0, 1);
-    });
+        var run = cts;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (run == null || run != cts) return;
+            Status.Text = text;
+            Bar.IsIndeterminate = fraction < 0;
+            if (fraction >= 0) Bar.Value = 1000 * Math.Clamp(fraction, 0, 1);
+        });
+    }
     /// <summary>Appends a line to the setup log on the UI thread.</summary>
     void AddLog(string line) => Dispatcher.UIThread.Post(() => Log.Text = (Log.Text?.Length > 0 ? Log.Text + "\n" : "") + line);
 
