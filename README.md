@@ -3,6 +3,9 @@
 A native PC version of ModNation Racers (PS3, version 1.11) for **Windows and Linux**, made from your own copy of
 the game.
 
+**Website:** [mnr.quackcraft.net](https://mnr.quackcraft.net): server status, who's playing, leaderboards, and every
+creation on the server to browse and download.
+
 **Community:** join the [Discord](https://discord.gg/CkDggKNHsM) to find races, share creations, get help
 with setup and report bugs.
 
@@ -71,9 +74,10 @@ Bombd for matchmaking and races) run by the project's maintainer for players of 
 - **Creations:** the community archive, about 13,000 characters, karts and tracks the community collected in
   packs, each under its original id and credited to its original creator (a creator who signs
   in with the same name gets their account), plus everything players share in the game from now on. The launcher's
-  Creations page browses it by name, creator, type and pack.
-- **Status:** it runs on a home connection, so it can be down now and then; outages and maintenance are posted
-  in #server-status on the [Discord](https://discord.gg/CkDggKNHsM).
+  Creations page browses it by name, creator, type and pack; the [website](https://mnr.quackcraft.net) does too, and
+  its downloads install with Creations > Install from file.
+- **Status:** it runs on a home connection, so it can be down now and then. The website shows whether it's up, and
+  outages and maintenance are posted in #server-status on the [Discord](https://discord.gg/CkDggKNHsM).
 
 To run your own server, see [`server/README.md`](server/README.md): the setup, the small add-on it uses (the
 creation catalogue and archive import) and how to point players at it.
