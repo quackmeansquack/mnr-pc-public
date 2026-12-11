@@ -3,6 +3,9 @@
 A native PC version of ModNation Racers (PS3, version 1.11) for **Windows and Linux**, made from your own copy of
 the game.
 
+**Community:** join the [Discord](https://discord.gg/CkDggKNHsM) to find races, share creations, get help
+with setup and report bugs.
+
 This repository holds no game files and no game code. The launcher builds the PC version on your PC, once, from
 the copy you own: it translates the game's own executable to C and compiles it. That takes about 10 to 30
 minutes and about 20 GB of free space.
@@ -68,7 +71,8 @@ Bombd for matchmaking and races) run by the project's maintainer for players of 
   packs, each under its original id and credited to its original creator (a creator who signs
   in with the same name gets their account), plus everything players share in the game from now on. The launcher's
   Creations page browses it by name, creator, type and pack.
-- **Status:** it runs on a home connection, so it can be down now and then.
+- **Status:** it runs on a home connection, so it can be down now and then; outages and maintenance are posted
+  in #server-status on the [Discord](https://discord.gg/CkDggKNHsM).
 
 To run your own server, see [`server/README.md`](server/README.md): the setup, the small add-on it uses (the
 creation catalogue and archive import) and how to point players at it.
