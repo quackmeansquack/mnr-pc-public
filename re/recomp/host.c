@@ -2384,7 +2384,9 @@ static void np_trophy_space(ctx_t *c) { if (ARG32(2)) st_u64(ARG32(2), 0); RET(0
 static void sysutil_get_param_int(ctx_t *c) {   /* (id, s32 *value) */
     int32_t v = 0;
     switch (ARG32(0)) {
-    case 0x111: v = 1; break;   /* LANG: English (US) */
+    case 0x111: {   /* LANG: English (US); the European edition English (UK), whose text its 1.11 update adds */
+        const sfo_entry_t *id = sfo_find("TITLE_ID");
+        v = id && !strncmp(id->str, "BCES", 4) ? 18 : 1; break; }
     case 0x112: v = 1; break;   /* ENTER_BUTTON_ASSIGN: cross */
     case 0x114: v = 1; break;   /* DATE_FORMAT: DDMMYYYY */
     case 0x115: v = 1; break;   /* TIME_FORMAT: 24 hour */
