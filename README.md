@@ -45,16 +45,33 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
 
 ## Playing
 
-- **Online:** the launcher signs in with an RPCN account and plays on the MNR PC server (mnr.quackcraft.net) by
-  default; another server can be entered under Settings > Online.
-- **Creations:** browse the characters, karts and tracks shared on [MNR Revival](https://mnrrevival.derole.net)
-  from the launcher's Creations page and download them into the game.
+- **Online:** the launcher signs in with an RPCN account and plays on the MNR PC server (below) by default; another
+  server can be entered under Settings > Online.
+- **Creations:** browse the server's characters, karts and tracks on the launcher's Creations page, search them or
+  pick a whole pack, and download them into the game. In the game, the creation station shares and downloads them
+  as it always did.
 - **Controls:** Xbox controllers work without setup. Keys, wheels, pedals and other controllers can be bound under
   Settings > Controls.
 - **Slow PC?** Add `MNR_LOW_DETAIL=1` under Settings > Advanced > Extra environment switches: single player then
   uses the game's own two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances).
   `MNR_LOW_DETAIL=2` uses its three-player detail, lower still. The game needs a reasonably fast processor either
   way: the work of the PS3's own processors is now done by yours.
+
+## The MNR PC server
+
+The launcher plays on **mnr.quackcraft.net** by default: a private ModNation server (PLGarage for the web side,
+Bombd for matchmaking and races) run by the project's maintainer for players of this PC version.
+
+- **Sign-in:** your RPCN account; the server makes your ModNation profile the first time you sign in.
+- **Online play:** races, rooms and matchmaking as on the PS3.
+- **Creations:** the community archive, about 13,000 characters, karts and tracks the community collected in
+  packs, each under its original id and credited to its original creator (a creator who signs
+  in with the same name gets their account), plus everything players share in the game from now on. The launcher's
+  Creations page browses it by name, creator, type and pack.
+- **Status:** it runs on a home connection, so it can be down now and then.
+
+To run your own server, see [`server/README.md`](server/README.md): the setup, the small add-on it uses (the
+creation catalogue and archive import) and how to point players at it.
 
 ## Source
 
@@ -75,9 +92,10 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
 ## Credits
 
 The Linux port (platform layer, Vulkan renderer, SDL3 front end and the Avalonia launcher) is by
-[PlayingKarrde](https://github.com/PlayingKarrde). The creations you browse and download in the launcher come from
-[MNR Revival](https://mnrrevival.derole.net), who run the community's creation archive and let this launcher use
-it. The launcher's icons are Microsoft's Fluent System Icons (MIT
+[PlayingKarrde](https://github.com/PlayingKarrde). The server's creation archive is the community's: creations collected
+and shared in packs, each credited to its creator. Thanks to [MNR Revival](https://mnrrevival.derole.net)
+for keeping the community's creations available all these years. The Linux build kit uses [Zig](https://ziglang.org),
+SDL3, shaderc and the Vulkan loader (licences in the kit). The launcher's icons are Microsoft's Fluent System Icons (MIT
 licence, see `launcher/MNRLauncher.Avalonia/THIRD_PARTY_NOTICES.txt`).
 
 ModNation is a trademark of Sony Computer Entertainment America LLC. This project is not affiliated with or
