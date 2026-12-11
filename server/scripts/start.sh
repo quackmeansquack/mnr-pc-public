@@ -9,5 +9,6 @@ for i in $(seq 100); do (echo > /dev/tcp/127.0.0.1/10050) 2> /dev/null && break;
 pgrep -f "bombd-loop.sh" > /dev/null || su mnr-server -s /bin/bash -c "nohup bash $HERE/bombd-loop.sh > /dev/null 2>&1 &"
 pgrep -f "backup-loop.sh" > /dev/null || nohup bash $HERE/backup-loop.sh > /dev/null 2>&1 &   # nightly backups at 4:00 (backup.sh)
 pgrep -f "scripts/dashboard.sh" > /dev/null || su mnr-server -s /bin/bash -c "nohup bash $HERE/dashboard.sh > /dev/null 2>&1 &"   # the web dashboard, http://127.0.0.1:10090 (dashboard/)
+pgrep -f "scripts/site.sh" > /dev/null || su mnr-server -s /bin/bash -c "nohup bash $HERE/site.sh > /dev/null 2>&1 &"   # the public website, http://127.0.0.1:10092 (site/)
 sleep 6
 pgrep -fa "GameServer.dll|bombd-app/Bombd" | cut -c1-80

@@ -27,3 +27,5 @@ mods/
 rom/
 .claude/worktrees/
 /tools
+server/site/site.env
+server/site/site.log

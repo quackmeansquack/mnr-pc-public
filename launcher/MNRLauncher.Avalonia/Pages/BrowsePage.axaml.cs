@@ -308,6 +308,25 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
         catch (Exception ex) { DetailStatus.Text = "Download failed: " + ex.Message; DownloadButton.IsEnabled = true; }
     }
 
+    /// <summary>Installs creation files (.mnrcreation) downloaded from the website, as "Download to game" would.</summary>
+    async void InstallFile_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GameRunner.IsRunning) { await Dialogs.Message("Close the game first: it reads its creations when it starts.", "Install from file"); return; }
+        var files = await Dialogs.OpenFiles("Install creations", [("ModNation creations", ["*.mnrcreation"])], multiple: true);
+        if (files.Count == 0) return;
+        var done = new List<string>(); var failed = new List<string>();
+        foreach (var f in files)
+        {
+            try { var (id, name, type) = CreationDownload.InstallFile(f); InstalledCache.Add(id); done.Add($"{name} ({type.ToLowerInvariant()})"); }
+            catch (Exception ex) { failed.Add($"{Path.GetFileName(f)}: {ex.Message}"); }
+        }
+        ShowCounts();
+        if (List.SelectedItem is BrowseRow r) ShowInstalled(r.C);
+        var text = (done.Count > 0 ? $"Installed {string.Join(", ", done.Take(10))}{(done.Count > 10 ? $" and {done.Count - 10} more" : "")}. They're with your downloads the next time the game starts." : "")
+                 + (failed.Count > 0 ? (done.Count > 0 ? "\n\n" : "") + "Couldn't install:\n" + string.Join("\n", failed.Take(10)) : "");
+        await Dialogs.Message(text, "Install from file", failed.Count > 0 && done.Count == 0 ? DialogIcon.Error : DialogIcon.Information);
+    }
+
     /// <summary>Removes the selected creation from the game's local installations.</summary>
     void Remove_Click(object? sender, RoutedEventArgs e)
     {

@@ -46,11 +46,13 @@
                 <Button Grid.Column="3" Content="Search" Classes="primary" Click="Search_Click" Margin="8,0,0,0"/>
             </Grid>
             <!-- the community archive's packs: browse one, or download all of it at once -->
-            <Grid Margin="0,0,0,14" ColumnDefinitions="Auto,*,Auto,Auto">
+            <Grid Margin="0,0,0,14" ColumnDefinitions="Auto,*,Auto,Auto,Auto">
                 <TextBlock Text="Pack" Classes="sub" VerticalAlignment="Center" Margin="0,0,8,0"/>
                 <ComboBox x:Name="PackBox" Grid.Column="1" HorizontalAlignment="Stretch" SelectionChanged="Filter_Changed"/>
                 <Button x:Name="PackButton" Grid.Column="2" Content="Download this pack" Click="DownloadPack_Click" Margin="8,0,0,0" IsEnabled="False"/>
                 <Button x:Name="RandomButton" Grid.Column="3" Content="Surprise me" Click="Random_Click" Margin="8,0,0,0"/>
+                <Button Grid.Column="4" Content="Install from file…" Click="InstallFile_Click" Margin="8,0,0,0"
+                        ToolTip.Tip="Install .mnrcreation files downloaded from mnr.quackcraft.net"/>
             </Grid>
             <TextBlock x:Name="Counts" Classes="sub" Margin="0,0,0,10"/>
         </StackPanel>

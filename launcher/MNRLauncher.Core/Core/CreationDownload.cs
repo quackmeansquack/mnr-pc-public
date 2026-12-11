@@ -103,9 +103,13 @@ public static class CreationDownload
 
     /// <summary>The server's record of a creation (the attributes of its player_creations/&lt;id&gt;.xml), or null
     /// if the server doesn't have it or the status isn't "0" (success).</summary>
-    public static async Task<Dictionary<string, string>?> Record(string server, int id)
+    public static async Task<Dictionary<string, string>?> Record(string server, int id) =>
+        ParseRecord(await Http.GetStringAsync($"{server}/player_creations/{id}.xml"));
+
+    /// <summary>The attributes of a player_creations/&lt;id&gt;.xml answer, or null if its status isn't "0".</summary>
+    public static Dictionary<string, string>? ParseRecord(string xml)
     {
-        var x = XDocument.Parse(await Http.GetStringAsync($"{server}/player_creations/{id}.xml"));
+        var x = XDocument.Parse(xml);
         if ((string?)x.Root?.Element("status")?.Element("id") != "0") return null;
         var pc = x.Root!.Element("response")?.Element("player_creation");
         return pc?.Attributes().ToDictionary(a => a.Name.LocalName, a => a.Value);
@@ -162,8 +166,41 @@ public static class CreationDownload
         var type = rec.GetValueOrDefault("player_creation_type") ?? "";
         if (!Kinds.Any(k => k.type == type)) throw new IOException($"Not a character, kart or track ({type}).");
         var data = await Http.GetByteArrayAsync($"{server}/player_creations/{id}/data.bin");
+        byte[]? png = null;
+        try { png = await Http.GetByteArrayAsync($"{server}/player_creations/{id}/preview_image.png"); }
+        catch (Exception) { /* no picture: the menus show a blank one */ }
+        return Write(id, type, data, rec, png);
+    }
+
+    /// <summary>Installs a creation file downloaded from the website (.mnrcreation: a zip of data.bin, record.xml, the
+    /// server's player_creations/&lt;id&gt;.xml, and preview.png), exactly as <see cref="Install(Settings, int, Action{string}?)"/>
+    /// would from the server. Returns the creation's id, name and type.</summary>
+    public static (int id, string name, string type) InstallFile(string path)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        byte[]? Entry(string n)
+        {
+            var e = zip.Entries.FirstOrDefault(x => string.Equals(x.FullName, n, StringComparison.OrdinalIgnoreCase));
+            if (e == null) return null;
+            using var s = e.Open(); using var m = new MemoryStream(); s.CopyTo(m); return m.ToArray();
+        }
+        var data = Entry("data.bin"); var xml = Entry("record.xml");
+        if (data == null || xml == null) throw new IOException("This isn't a creation file from the website (no data.bin or record.xml in it).");
+        var rec = ParseRecord(Encoding.UTF8.GetString(xml)) ?? throw new IOException("The creation's record in this file is unreadable.");
+        var type = rec.GetValueOrDefault("player_creation_type") ?? "";
+        if (!int.TryParse(rec.GetValueOrDefault("id"), out var id)) throw new IOException("The creation's record has no id.");
+        Write(id, type, data, rec, Entry("preview.png"));
+        return (id, rec.GetValueOrDefault("name") ?? "", type);
+    }
+
+    /// <summary>Writes a downloaded creation where the game keeps its downloads: data.bin's body, its .CMD rewritten with
+    /// the server's record (state 3), and its pictures. Returns the files' stem.</summary>
+    static string Write(int id, string type, byte[] data, Dictionary<string, string> rec, byte[]? png)
+    {
+        if (!Kinds.Any(k => k.type == type)) throw new IOException($"Not a character, kart or track ({type}).");
         if (data.Length < 12 || data[0] != 'C' || data[1] != 'T' || data[2] != 'H') throw new IOException("The server sent something that isn't a creation.");
         int bodyLen = (int)U32(data, 4), cmdLen = (int)U32(data, 8);
+        if (12L + bodyLen + cmdLen > data.Length) throw new IOException("The creation's data is cut short.");
         var body = data.AsSpan(12, bodyLen).ToArray(); var cmd = data.AsSpan(12 + bodyLen, cmdLen).ToArray();
         var newCmd = Rebuild(cmd, rec, 3);
         if (!Valid(newCmd, body)) throw new IOException("The creation's data doesn't match its own checksum; the game would delete it.");
@@ -171,14 +208,13 @@ public static class CreationDownload
         var dir = PathCase.CreateDir(Path.Combine(DataDir, "DOWNLOAD", FolderOf(type)));   // PORT
         var own = NameInCmd(newCmd);
         var stem = Path.Combine(dir, $"{id:X8}_{FileName(own.Length > 0 ? own : rec.GetValueOrDefault("name") ?? "")}");
-        await File.WriteAllBytesAsync(PathCase.Resolve(stem + Kinds.First(k => k.type == type).ext), body);   // PORT: Resolve, here and below
-        await File.WriteAllBytesAsync(PathCase.Resolve(stem + ".CMD"), newCmd);
-        try
+        File.WriteAllBytes(PathCase.Resolve(stem + Kinds.First(k => k.type == type).ext), body);   // PORT: Resolve, here and below
+        File.WriteAllBytes(PathCase.Resolve(stem + ".CMD"), newCmd);
+        if (png is { Length: > 0 })
         {
-            await File.WriteAllBytesAsync(PathCase.Resolve(stem + ".PNG"), await Http.GetByteArrayAsync($"{server}/player_creations/{id}/preview_image.png"));
-            CreationInstaller.WriteSmallFrom(stem + ".PNG", stem + "_SMALL.PNG");
+            File.WriteAllBytes(PathCase.Resolve(stem + ".PNG"), png);
+            try { CreationInstaller.WriteSmallFrom(stem + ".PNG", stem + "_SMALL.PNG"); } catch (Exception) { }
         }
-        catch (Exception) { /* no picture: the menus show a blank one */ }
         return stem;
     }
 }
