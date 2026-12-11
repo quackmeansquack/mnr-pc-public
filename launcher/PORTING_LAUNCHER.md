@@ -300,7 +300,7 @@ the cut-over the linked files are moved (`git mv`) into `MNRLauncher.Core/Core/`
 
 | File | State (5.2c) | Notes |
 |---|---|---|
-| SelfDecrypter, Rpcn, RevivalApi | **linked** | no OS-specific code |
+| SelfDecrypter, Rpcn | **linked** | no OS-specific code |
 | Profiles, SaveBackup, Accounts | **linked** | audited: they only use `ModManager.SafeName` (the ported copy), `Settings.Unprotect` (kept) and `ApplicationData` (`~/.config` on Linux, where RPCS3 keeps `rpcn.yml`) |
 | IsoReader, PkgInstaller | **ported copy** | one line each: the "stay inside the folder" check used `OrdinalIgnoreCase` (`PathCase.IsInside`). The WPF originals stay linked by `MNRSetupCli` |
 | ModManager | **ported copy** | `mod.json`, `files`, `patches.txt`, `preview.png` are found in any case (`PathCase.Child`: mods are made on Windows; the game itself finds `files/` case-insensitively but opens `patches.txt` by the exact path in `MNR_MOD_PATCHES`); import resolves folder spellings and uses `IsInside`; `SafeName` forbids Windows' characters on every OS |
@@ -384,7 +384,7 @@ start with 5.2c in parallel if they stick to those names.
 * Files created in `MNRLauncher.Core/Core/`: `Paths, Settings, PcSettings, ControlMap, GameRunner, GameSetup, BugReport,
   CreationInstaller, CreationStore` (as planned), plus what the audit and the dependencies needed: `PathCase`, `AppInfo`,
   ported copies of `IsoReader, PkgInstaller, ModManager, CreationSync, CreationDownload`, and the interim `Updater`
-  (section 4). Linked: `SelfDecrypter, Rpcn, RevivalApi, Profiles, SaveBackup, Accounts`.
+  (section 4). Linked: `SelfDecrypter, Rpcn, Profiles, SaveBackup, Accounts`.
 * `MNRLauncher.Core.csproj`: `SkiaSharp` 3.119.4 and `SkiaSharp.NativeAssets.Linux` 3.119.4 (SkiaSharp itself carries only
   the Windows and macOS libraries; Avalonia.Skia pulls the same two, so the app has one copy).
 * Tests (`MNRLauncher.Core.Tests/CoreTests.cs`, 300+ checks, a throw-away MNR folder and config folder): Paths per platform

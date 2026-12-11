@@ -194,7 +194,7 @@ public class OnlineSettings : SettingsSection
 #if PUBLIC_EDITION
     public static readonly (string name, string address)[] Servers = { ("MNR PC", "mnr.quackcraft.net") };   // (any other: "Other…")
 #else
-    public static readonly (string name, string address)[] Servers = { ("MNR PC", "mnr.quackcraft.net"), ("MNR Revival", "45.32.179.33") };
+    public static readonly (string name, string address)[] Servers = { ("MNR PC", "mnr.quackcraft.net") };
 #endif
 
     /// <summary>Adds the online cards.</summary>

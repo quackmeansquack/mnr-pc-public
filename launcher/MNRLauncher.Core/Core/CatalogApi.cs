@@ -53,7 +53,7 @@ public class CatalogApi
         Tags = r.RequiresDlc ? "uses DLC parts" : null,
     };
 
-    /// <summary>Whether the server has a catalogue at all (other servers: stock PLGarage, MNR Revival).</summary>
+    /// <summary>Whether the server has a catalogue at all (other servers: stock PLGarage and the like).</summary>
     public async Task<bool> Available()
     {
         try { return (await Http.GetStringAsync($"{server}/mnrpc/caps")).Contains("catalog"); } catch (Exception) { return false; }

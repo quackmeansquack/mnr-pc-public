@@ -11,7 +11,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MNRLauncher</AssemblyName>
     <RootNamespace>MNRLauncher</RootNamespace>
-    <ApplicationIcon>..\MNRLauncher\app.ico</ApplicationIcon>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
   </PropertyGroup>
@@ -32,9 +32,9 @@
 
   <ItemGroup>
     <!-- the WPF launcher's icon and the game's fonts, shared (not copied) until the WPF project goes -->
-    <AvaloniaResource Include="..\MNRLauncher\app.ico" Link="Assets\app.ico" />
-    <AvaloniaResource Include="..\MNRLauncher\Fonts\ModNationTitle.ttf" Link="Assets\Fonts\ModNationTitle.ttf" />
-    <AvaloniaResource Include="..\MNRLauncher\Fonts\ModNationBody.ttf" Link="Assets\Fonts\ModNationBody.ttf" />
+    <AvaloniaResource Include="Assets\app.ico" />
+    <AvaloniaResource Include="Assets\Fonts\ModNationTitle.ttf" />
+    <AvaloniaResource Include="Assets\Fonts\ModNationBody.ttf" />
   </ItemGroup>
 
   <ItemGroup>

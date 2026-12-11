@@ -250,7 +250,7 @@ pre.small { margin: 0; font: 12px/1.6 var(--mono); color: var(--sub); white-spac
       <div class="bd tbl-wrap"><table id="playersTbl"></table></div>
     </div>
     <div class="card mt">
-      <div class="hd"><h2>Accounts that never came online</h2><span class="muted" style="font-size:12.5px">Mostly authors of creations imported from Revival</span></div>
+      <div class="hd"><h2>Accounts that never came online</h2><span class="muted" style="font-size:12.5px">Mostly authors of creations from the community archive</span></div>
       <div class="bd tbl-wrap"><table id="authorsTbl"></table></div>
     </div>
   </section>
@@ -288,7 +288,7 @@ pre.small { margin: 0; font: 12px/1.6 var(--mono); color: var(--sub); white-spac
       </div>
     </div>
     <div class="card mt">
-      <div class="hd"><h2>Imports from Revival</h2><span class="muted" style="font-size:12.5px">From PLGarage's log (kept from the day the dashboard started)</span></div>
+      <div class="hd"><h2>Imported creations</h2><span class="muted" style="font-size:12.5px">From PLGarage's log (kept from the day the dashboard started)</span></div>
       <div class="bd tbl-wrap"><table id="importsTbl"></table></div>
     </div>
   </section>
@@ -561,7 +561,7 @@ function renderCreations() {
   const c = S.creations, types = Object.entries(c.types).sort((a, b) => b[1] - a[1]);
   $('#creationKpis').innerHTML = [
     ['On the server', c.total, 'Tracks, karts and characters'],
-    ['Imported this week', S.totals.imports_week, 'From Revival'],
+    ['Imported this week', S.totals.imports_week, 'From other servers'],
     ['Downloads', c.downloads.length, c.downloads[0] ? 'Last ' + ago(c.downloads[0].ts) : 'None yet'],
   ].map(([l, v, n]) => `<div class="card kpi"><div class="lbl">${l}</div><div class="val">${v}</div><div class="note">${esc(n)}</div></div>`).join('');
   const max = Math.max(1, ...types.map(t => t[1]));

@@ -14,8 +14,8 @@ namespace MNRLauncher.Core;
 
 /// <summary>
 /// A minimal client for RPCN, RPCS3's free stand-in for PSN (np.rpcs3.net), used to sign in with the player's own
-/// RPCN account and get NP tickets: the signed proof of identity the game hands to MNR Revival's servers, which
-/// accept RPCN tickets as RPCS3 players use them.
+/// RPCN account and get NP tickets: the signed proof of identity the game hands to the
+/// ModNation server, which accepts RPCN tickets as RPCS3 players use them.
 ///
 /// Protocol (as RPCS3's rpcn_client.cpp, protocol version 34): TLS 1.2 over TCP (port 31313); every packet is a
 /// 15-byte little-endian header (u8 type, u16 command, u32 size incl. header, u64 id) and a payload. The server

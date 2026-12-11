@@ -19,14 +19,10 @@ namespace MNRLauncher.Core;
 ///   original creator, region), each as an offset from its own position.
 /// Downloading, the game takes data.bin from the server (the creation and its .CMD as the creator uploaded them),
 /// rewrites the ids, version, state and creator names from the server's player_creations/&lt;id&gt;.xml record and
-/// re-signs it (Rebuild reproduces the game's file byte for byte), into Data\Download\&lt;Type&gt;\&lt;id&gt;_&lt;name&gt;.
-///
-/// Creations from the MNR Revival site keep their Revival id. A server with the import (our PLGarage, mnrpc/caps)
-/// first copies the creation from Revival under that id, owned by an account named after its creator; Revival serves
-/// its own creations directly.</summary>
+/// re-signs it (Rebuild reproduces the game's file byte for byte), into Data\Download\&lt;Type&gt;\&lt;id&gt;_&lt;name&gt;.</summary>
 public static class CreationDownload
 {
-    public const string RevivalAddress = "45.32.179.33";
+    public const string DefaultServer = "mnr.quackcraft.net";
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
     static string DataDir => Paths.CreationsData;   // PORT: as spelled on disk
 
@@ -101,11 +97,9 @@ public static class CreationDownload
 
     // ---------------------------------------------------------------- the server
 
-    /// <summary>Constructs the server base URL from settings, using RevivalAddress as default if no address is set.</summary>
+    /// <summary>Constructs the server base URL from settings, using DefaultServer if no address is set.</summary>
     public static string ServerBase(Settings s) =>
-        $"http://{(s.ServerAddress.Trim().Length > 0 ? s.ServerAddress.Trim() : RevivalAddress)}:{(s.ServerPort > 0 ? s.ServerPort : 10050)}";
-    /// <summary>True when the settings point at the MNR Revival server.</summary>
-    public static bool OnRevival(Settings s) => s.ServerAddress.Trim() == RevivalAddress;
+        $"http://{(s.ServerAddress.Trim().Length > 0 ? s.ServerAddress.Trim() : DefaultServer)}:{(s.ServerPort > 0 ? s.ServerPort : 10050)}";
 
     /// <summary>The server's record of a creation (the attributes of its player_creations/&lt;id&gt;.xml), or null
     /// if the server doesn't have it or the status isn't "0" (success).</summary>

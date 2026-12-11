@@ -77,8 +77,6 @@ public class Settings
     public List<string> EnabledMods { get; set; } = new();
 
     // ==================== Network / Online Settings ====================
-    /// <summary>URL for the creation browser (MNR Revival's web interface).</summary>
-    public string BrowserUrl { get; set; } = "https://mnrrevival.derole.net";
 
     /// <summary>DNS hostname that the game resolves for PSN services.</summary>
     public string ServerHost { get; set; } = "modnation.ps3.playstationcloud.com";
@@ -156,7 +154,7 @@ public class Settings
     /// Loads settings from disk. Handles automatic migration for old file formats.
     ///
     /// Migration history:
-    /// - v0 → v1: Moved default server address from revival server (45.32.179.33) to QuackCraft's server.
+    /// - v0 → v1: Moved default server address from the old community server (45.32.179.33) to mnr.quackcraft.net.
     /// - v1 → v2: Extracted MNR_RESOLUTION, MNR_ANISO, MNR_FXAA from ExtraEnvironment into typed Settings properties.
     /// </summary>
     public static Settings Load()

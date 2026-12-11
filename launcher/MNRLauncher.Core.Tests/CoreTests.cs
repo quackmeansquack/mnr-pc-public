@@ -745,8 +745,6 @@ sealed class CoreTests(string tmp)
         Check(Accounts.FindRpcs3Config() == null || File.Exists(Accounts.FindRpcs3Config()), "linked: rpcs3 config lookup");
         var y = Path.Combine(tmp, "rpcn.yml"); File.WriteAllText(y, "Host: np.example.org:31313\nNPID: \"duck\"\nPassword: abc\nToken: t\n");
         Eq(Accounts.ReadRpcs3Config(y), ("duck", "abc", "t", "np.example.org:31313"), "linked: rpcn.yml parsed");
-        var r = new RevivalApi(new Settings { BrowserUrl = "https://example.org/" });
-        Eq(r.PreviewUrl(5), "https://example.org/player_creations/5/preview_image.png", "linked: revival preview url");
         Eq(RpcnClient.ValidEmail("a@b.co"), true, "linked: rpcn email check");
     }
 

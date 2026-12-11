@@ -144,9 +144,9 @@ public static class CreationInstaller
     }
 
     /// <summary>Downloads the first launchers installed in Data/Local (as if one's own creations, under their
-    /// creators' console ids, which the game then rejected online): their Revival ids and files. CreationSync installs
+    /// creators' console ids, which the game then rejected online): their creation ids and files. CreationSync installs
     /// them again as the game's own downloads (CreationDownload) and then forgets these.</summary>
-    public static List<(int revivalId, string stem)> OldInstalls() =>
+    public static List<(int id, string stem)> OldInstalls() =>
         LoadIndex().Where(kv => int.TryParse(kv.Key, out _) && PathCase.FileExists(kv.Value.Stem + ".CMD"))
                    .Select(kv => (int.Parse(kv.Key), kv.Value.Stem)).ToList();
     /// <summary>Deletes the old install's files and removes its index entry.</summary>

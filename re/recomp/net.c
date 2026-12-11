@@ -7,7 +7,7 @@
  * number on both OSes: Winsock's WSAExxx codes are 10000 + the same numbers, POSIX errnos are translated).
  *
  * Host names go through MNR_HOSTS ("name=address;name2=address2", as RPCS3's IP/hosts switches) before DNS;
- * modnation.ps3.playstationcloud.com defaults to the MNR Revival server (Sony's own name is gone).
+ * modnation.ps3.playstationcloud.com defaults to the old community server (Sony's own name is gone).
  * MNR_NET_LOG=1 logs every call. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,9 +116,9 @@ void net_setup(uint32_t (*alloc)(uint32_t)) {
         printf("[net] online: this PC is %s, host map %s\n", net_local_ip(), hosts_map);
     }}
 
-/* Online on a server of our own: the launcher mapped the game's server name to an address other than MNR Revival's
- * (the default when MNR_HOSTS names none). Read from the environment, so it holds before net_setup runs. */
-#define REVIVAL_IP "45.32.179.33"
+/* Online on a server of our own: the launcher mapped the game's server name to an address other than the old
+ * community server's (the default when MNR_HOSTS names none). Read from the environment, so it holds before net_setup runs. */
+#define COMMUNITY_IP "45.32.179.33"
 int net_own_server(void) {
     const char *on = getenv("MNR_NET"), *h = getenv("MNR_HOSTS");
     if (!on || !atoi(on) || !h) return 0;
@@ -127,7 +127,7 @@ int net_own_server(void) {
     char ip[64]; size_t n = strcspn(eq + 1, ";, ");
     if (n == 0 || n >= sizeof ip) return 0;
     memcpy(ip, eq + 1, n); ip[n] = 0;
-    return strcmp(ip, REVIVAL_IP) != 0;
+    return strcmp(ip, COMMUNITY_IP) != 0;
 }
 
 void net_errno_loc(ctx_t *c) { RET(errno_addr); }

@@ -44,7 +44,7 @@ public static class CreationSync
         if (!s.OnlineEnabled) return notes;
         var server = CreationDownload.ServerBase(s);
         try { using var r = await Quick.GetAsync($"{server}/player_creations/1.xml"); } catch (Exception) { return notes; }   // unreachable: leave everything
-        var key = Key(s.ServerAddress.Length > 0 ? s.ServerAddress : CreationDownload.RevivalAddress);
+        var key = Key(s.ServerAddress.Length > 0 ? s.ServerAddress : CreationDownload.DefaultServer);
 
         // 1. each server's own published creations
         if (s.CreationsServer.Length > 0 && s.CreationsServer != key)
@@ -57,10 +57,10 @@ public static class CreationSync
 
         // 2. downloads the first launchers installed as local creations
         var old = CreationInstaller.OldInstalls();
-        foreach (var (revivalId, stem) in old)
+        foreach (var (oldId, stem) in old)
         {
             status?.Invoke("Reinstalling downloaded creations…");
-            try { await CreationDownload.Install(s, revivalId); CreationInstaller.ForgetOldInstall(revivalId.ToString(), stem); notes.Add($"Reinstalled {Name(stem)} as a download."); }
+            try { await CreationDownload.Install(s, oldId); CreationInstaller.ForgetOldInstall(oldId.ToString(), stem); notes.Add($"Reinstalled {Name(stem)} as a download."); }
             catch (Exception) { /* not available on this server: left as it was */ }
         }
 

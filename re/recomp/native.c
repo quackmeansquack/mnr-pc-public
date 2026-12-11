@@ -245,7 +245,7 @@ void native_sincos(ctx_t *restrict c) {
 /* The studios' "may this creation be remixed" checks (1 = yes): 0x703F88 (Track Studio), 0x7A8218 (Kart Studio),
  * 0x6EF134 (Mod Studio). For a creation by someone else they give the creator's choice, which the game keeps with the
  * creation and the launcher can't change; refused, the studio shows MOD_STUDIO_NO_PERMISSION_TO_REMIX. MNR_ALLOW_REMIX=1
- * (launcher setting): always yes, but only online on a server of our own (net_own_server): on MNR Revival, or offline,
+ * (launcher setting): always yes, but only online on a server of our own (net_own_server): on the old community server, or offline,
  * the creators' choices stand, as in the real game. */
 void f_00703f88_orig(ctx_t *restrict c);
 void f_007a8218_orig(ctx_t *restrict c);
@@ -256,7 +256,7 @@ static int allow_remix(void) {
     if (on < 0) {
         const char *e = getenv("MNR_ALLOW_REMIX");
         on = e && *e == '1' && !getenv("MNR_REMIX_OFF") && net_own_server();   /* (MNR_REMIX_OFF: tests) */
-        if (e && *e == '1') printf("[native] remixing anyone's creations: %s\n", on ? "on (own server)" : "off (MNR Revival or offline: the creators' choices)");
+        if (e && *e == '1') printf("[native] remixing anyone's creations: %s\n", on ? "on (own server)" : "off (community server or offline: the creators' choices)");
     }
     return on;
 }

@@ -93,8 +93,7 @@ creation catalogue and archive import) and how to point players at it.
 
 The Linux port (platform layer, Vulkan renderer, SDL3 front end and the Avalonia launcher) is by
 [PlayingKarrde](https://github.com/PlayingKarrde). The server's creation archive is the community's: creations collected
-and shared in packs, each credited to its creator. Thanks to [MNR Revival](https://mnrrevival.derole.net)
-for keeping the community's creations available all these years. The Linux build kit uses [Zig](https://ziglang.org),
+and shared in packs, each credited to its creator. The Linux build kit uses [Zig](https://ziglang.org),
 SDL3, shaderc and the Vulkan loader (licences in the kit). The launcher's icons are Microsoft's Fluent System Icons (MIT
 licence, see `launcher/MNRLauncher.Avalonia/THIRD_PARTY_NOTICES.txt`).
 

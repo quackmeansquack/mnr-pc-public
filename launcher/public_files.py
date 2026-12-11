@@ -20,9 +20,9 @@ def runtime_files():
             sys.exit(f'Missing: {p}')
     return out
 
-# the launcher's source projects (under launcher/): the WPF launcher until the cut-over, the shared Core, the Avalonia
+# the launcher's source projects (under launcher/): the shared Core, the Avalonia
 # launcher (Windows and Linux), Core's tests, the command-line setup tool, and the Linux package's files (.desktop, icon...)
-LAUNCHER_DIRS = ['MNRLauncher', 'MNRLauncher.Core', 'MNRLauncher.Avalonia', 'MNRLauncher.Core.Tests', 'MNRSetupCli', 'linux']
+LAUNCHER_DIRS = ['MNRLauncher.Core', 'MNRLauncher.Avalonia', 'MNRLauncher.Core.Tests', 'MNRSetupCli', 'linux']
 SKIP_DIRS = ('bin', 'obj', '.vs')   # build output
 SKIP_SUFFIXES = ('.user', '.suo')
 
