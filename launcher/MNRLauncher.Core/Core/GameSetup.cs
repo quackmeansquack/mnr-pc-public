@@ -12,8 +12,10 @@ namespace MNRLauncher.Core;
 /// The PC version is built entirely from the player's own PS3 disc and update package.
 /// The pipeline has 5 stages, each skipped if its output already exists (resumable):
 ///
-/// Stage 1 - Disc: Extracts a decrypted ISO or game folder into extracted\. Only the US disc (BCUS98167) works.
-/// Stage 2 - Update: Installs the 1.11 update .pkg into hdd0\game\BCUS98167\.
+/// Stage 1 - Disc: Extracts a decrypted ISO or game folder into extracted\. The US disc (BCUS98167) or the European disc BCES00764
+///           (Editions).
+/// Stage 2 - Update: Installs the disc's 1.11 update .pkg into hdd0\game\BCUS98167\ (every edition uses that folder;
+///           the runtime maps the game's own title id onto it).
 /// Stage 3 - Executable: Decrypts the update's EBOOT.BIN into re\bin_v111\EBOOT.elf via SelfDecrypter.
 /// Stage 4 - Tools: Windows downloads llvm-mingw (C compiler) and Python (build script runtime) into tools/; Linux
 ///           downloads the build kit (Zig's clang, SDL3, shaderc, Vulkan) into tools/linux-kit and checks python3 and the Vulkan driver
@@ -24,7 +26,24 @@ namespace MNRLauncher.Core;
 /// </summary>
 public static class GameSetup
 {
-    const string EbootElfSha = "1da79f0955289357ec36a5684085009b549f1da8bb390e304d27dd7796d4c3b2";
+    /// <summary>A disc the PC version can be made from. ModNation Racers is one build for every region (the executable
+    /// picks the region's behaviour, videos and text from its title id), and the 1.11 executables of these editions are
+    /// the same program: they differ only in the toolchain's build stamp and one data word, which the runtime loads
+    /// from the player's own EBOOT.elf. So the one recompile serves them all.</summary>
+    public sealed record Edition(string TitleId, string Name, string UpdatePrefix, string EbootElfSha);
+    public static readonly Edition[] Editions =
+    {
+        new("BCUS98167", "US", "UP9000-BCUS98167_00-MODNATIONKART002", "1da79f0955289357ec36a5684085009b549f1da8bb390e304d27dd7796d4c3b2"),
+        new("BCES00764", "European", "EP9000-BCES00764_00-MODNATIONKART002", "7f8465fa887bb131a6ab6833bfbe75bd51c9f7bfc133e4bb4456bab9996d9831"),
+    };
+    /// <summary>The supported discs, for messages: "the US disc (BCUS98167) or the European disc (BCES00764)".</summary>
+    public static string EditionList => string.Join(" or ", Editions.Select(e => $"the {e.Name} disc ({e.TitleId})"));
+    public static Edition? EditionOf(string? titleId) => Array.Find(Editions, e => e.TitleId == titleId);
+    /// <summary>The edition of the copied disc (extracted/PS3_GAME/PARAM.SFO), or null before the disc is copied.</summary>
+    public static Edition? DiscEdition => EditionOf(TitleId(Path.Combine(Paths.GameData, "PARAM.SFO")));
+    /// <summary>Why a disc can't be used, or null when it can.</summary>
+    static string? DiscProblem(string? id) => EditionOf(id) != null ? null
+        : $"This is {id ?? "an unknown disc"}, not a ModNation Racers disc the PC version can be made from: it needs {EditionList}, with that disc's 1.11 update.";
     /// <summary>The folder name of the Windows C compiler inside tools/ (build.py's compiler path; WindowsToolchain.LlvmDirName).</summary>
     public const string LlvmDirName = "llvm-mingw-20261006-ucrt-x86_64";
     public const long NeedBytes = 20L << 30;
@@ -94,7 +113,7 @@ public static class GameSetup
                 var sfo = iso.Entries.Find(e => e.Path.Equals("PS3_GAME/PARAM.SFO", StringComparison.OrdinalIgnoreCase))
                           ?? throw new InvalidDataException("This disc image has no PS3_GAME/PARAM.SFO: is it a PS3 game?");
                 var id = PkgInstaller.SfoString(iso.Read(sfo), "TITLE_ID");
-                if (id != "BCUS98167") throw new InvalidDataException($"This is {id ?? "an unknown disc"}, not the US ModNation Racers disc (BCUS98167): the PC version is made from the US game and its 1.11 update.");
+                if (DiscProblem(id) is { } why) throw new InvalidDataException(why);
                 iso.Extract(dest, (d, t) => report($"Copying the disc ({d / 1e9:0.0} / {t / 1e9:0.0} GB)", (double)d / t), ct);
             }, ct);
         }
@@ -105,7 +124,7 @@ public static class GameSetup
                      : Path.GetFileName(source).Equals("PS3_GAME", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(source)! : source;
             if (!PathCase.DirExists(Path.Combine(root, "PS3_GAME", "USRDIR"))) throw new InvalidDataException("That folder has no PS3_GAME/USRDIR: pick the game folder from your disc dump (the one containing PS3_GAME).");
             var id = TitleId(PathCase.Resolve(Path.Combine(root, "PS3_GAME", "PARAM.SFO")));
-            if (id != "BCUS98167") throw new InvalidDataException($"This is {id ?? "an unknown game"}, not the US ModNation Racers (BCUS98167).");
+            if (DiscProblem(id) is { } why) throw new InvalidDataException(why);
             var eb = PathCase.Resolve(Path.Combine(root, "PS3_GAME", "USRDIR", "EBOOT.BIN"));
             using (var f = File.OpenRead(eb)) { var h = new byte[3]; f.ReadExactly(h); if (h[0] != 'S' || h[1] != 'C' || h[2] != 'E') throw new InvalidDataException("The disc's EBOOT.BIN looks encrypted or damaged: use a decrypted dump."); }
             await Task.Run(() =>
@@ -139,12 +158,15 @@ public static class GameSetup
         if (UpdateDone) { report("1.11 update: already installed.", 1); return; }
         if (!File.Exists(pkg)) throw new FileNotFoundException("Pick your ModNation Racers 1.11 update package (.pkg).", pkg);
         var id = PkgInstaller.ContentId(pkg);
-        if (!id.StartsWith("UP9000-BCUS98167_00-MODNATIONKART002")) throw new InvalidDataException($"That package is {id}, not the ModNation Racers 1.11 update (UP9000-BCUS98167_00-MODNATIONKART002).");
+        var ed = Array.Find(Editions, e => id.StartsWith(e.UpdatePrefix))
+                 ?? throw new InvalidDataException($"That package is {id}, not a ModNation Racers 1.11 update ({string.Join(" or ", Editions.Select(e => e.UpdatePrefix))}).");
+        if (DiscEdition is { } disc && disc != ed)
+            throw new InvalidDataException($"That's the 1.11 update for the {ed.Name} disc ({ed.TitleId}), but your disc is the {disc.Name} one ({disc.TitleId}): use its update, {disc.UpdatePrefix}-A0111-V0200-PE.pkg.");
         report("Installing the 1.11 update…", -1);
         await Task.Run(() => PkgInstaller.Install(pkg, Paths.Hdd0), ct);
         report("Decrypting the game's executable…", -1);
         var elf = await Task.Run(() => SelfDecrypter.Decrypt(File.ReadAllBytes(Path.Combine(Paths.InstalledUsrdir, "EBOOT.BIN"))), ct);
-        if (Convert.ToHexString(SHA256.HashData(elf)).ToLowerInvariant() != EbootElfSha)
+        if (Convert.ToHexString(SHA256.HashData(elf)).ToLowerInvariant() != ed.EbootElfSha)
             throw new InvalidDataException("The update's executable isn't the 1.11 one this PC version is made for.");
         Directory.CreateDirectory(Path.GetDirectoryName(Paths.Eboot)!);
         await File.WriteAllBytesAsync(Paths.Eboot, elf, ct);

@@ -4,10 +4,10 @@ using MNRLauncher.Core;
 
 // MNR PC setup for the command line (Linux port).
 //
-// The same stages as the Windows launcher's GameSetup.cs (disc, 1.11 update, executable, voice firmware), with the same
-// output layout and checks, calling the launcher's own Core classes (IsoReader, PkgInstaller, SelfDecrypter) that are
-// linked in by the project. GameSetup.cs and Paths.cs themselves can't be linked (they depend on Updater.cs, which uses
-// WPF and DPAPI), so the thin orchestration is repeated here; keep it in step with GameSetup.cs.
+// The same stages as the launcher's GameSetup.cs (disc, 1.11 update, executable, voice firmware), with the same
+// output layout and checks, calling the launcher's own Core classes (IsoReader, PkgInstaller, SelfDecrypter and
+// GameSetup.Editions, the supported discs). The thin orchestration is repeated here, with paths under --root instead of
+// the launcher's; keep it in step with GameSetup.cs.
 //
 // Not done here (the Windows launcher's stages 4 and 5): tools download and build. Build with re/recomp/build.py.
 
@@ -15,10 +15,8 @@ return await Cli.Run(args);
 
 static class Cli
 {
-    // GameSetup.EbootElfSha: SHA-256 of the decrypted 1.11 EBOOT.elf
-    const string EbootElfSha = "1da79f0955289357ec36a5684085009b549f1da8bb390e304d27dd7796d4c3b2";
+    // The supported discs and their updates: GameSetup.Editions. Every edition installs into hdd0/game/BCUS98167.
     const string TitleId = "BCUS98167";
-    const string UpdateContentIdPrefix = "UP9000-BCUS98167_00-MODNATIONKART002";
 
     static string root = "", GameData = "", Hdd0 = "", InstalledUsrdir = "", Eboot = "";
 
@@ -28,8 +26,8 @@ static class Cli
         dotnet run --project launcher/MNRSetupCli -- --root <repo root> --disc "<disc folder or .iso>" --update "<1.11 update .pkg>" [--pup "<PS3UPDAT.PUP>"]
 
           --root    the MNR folder (the repo root): extracted/, hdd0/, re/bin_v111/ and firmware/ are made inside it
-          --disc    the US disc (BCUS98167): a decrypted .iso, or the folder that contains PS3_GAME
-          --update  the 1.11 update package (UP9000-BCUS98167_00-MODNATIONKART002-...pkg)
+          --disc    the US disc (BCUS98167) or the European disc (BCES00764): a decrypted .iso, or the folder that contains PS3_GAME
+          --update  that disc's 1.11 update package (UP9000-BCUS98167_00-MODNATIONKART002-...pkg or EP9000-BCES00764_00-MODNATIONKART002-...pkg)
           --pup     optional PS3 system update (PS3UPDAT.PUP) for voice chat, copied to firmware/PS3UPDAT.PUP
                     (not needed when the disc has PS3_UPDATE/PS3UPDAT.PUP)
 
@@ -129,7 +127,7 @@ static class Cli
             var sfo = iso.Entries.Find(e => e.Path.Equals("PS3_GAME/PARAM.SFO", StringComparison.OrdinalIgnoreCase))
                       ?? throw new InvalidDataException("This disc image has no PS3_GAME/PARAM.SFO: is it a PS3 game?");
             var id = PkgInstaller.SfoString(iso.Read(sfo), "TITLE_ID");
-            if (id != TitleId) throw new InvalidDataException($"This is {id ?? "an unknown disc"}, not the US ModNation Racers disc ({TitleId}): the PC version is made from the US game and its 1.11 update.");
+            if (GameSetup.EditionOf(id) == null) throw new InvalidDataException($"This is {id ?? "an unknown disc"}, not a disc the PC version can be made from: it needs {GameSetup.EditionList}.");
             iso.Extract(dest, (d, t) => Progress("Copying the disc", d, t), CancellationToken.None);
         }
         else if (Directory.Exists(source))
@@ -138,7 +136,7 @@ static class Cli
                     : Path.GetFileName(source.TrimEnd('/')).Equals("PS3_GAME", StringComparison.OrdinalIgnoreCase) ? Path.GetDirectoryName(source.TrimEnd('/'))! : source;
             if (!Directory.Exists(Path.Combine(dir, "PS3_GAME", "USRDIR"))) throw new InvalidDataException("That folder has no PS3_GAME/USRDIR: give the game folder from your disc dump (the one containing PS3_GAME).");
             var id = TitleIdOf(Path.Combine(dir, "PS3_GAME", "PARAM.SFO"));
-            if (id != TitleId) throw new InvalidDataException($"This is {id ?? "an unknown game"}, not the US ModNation Racers ({TitleId}).");
+            if (GameSetup.EditionOf(id) == null) throw new InvalidDataException($"This is {id ?? "an unknown game"}, not a disc the PC version can be made from: it needs {GameSetup.EditionList}.");
             var eb = Path.Combine(dir, "PS3_GAME", "USRDIR", "EBOOT.BIN");
             using (var f = File.OpenRead(eb)) { var h = new byte[3]; f.ReadExactly(h); if (h[0] != 'S' || h[1] != 'C' || h[2] != 'E') throw new InvalidDataException("The disc's EBOOT.BIN looks encrypted or damaged: use a decrypted dump."); }
             var files = new List<(string From, string Rel, long Size)>();
@@ -166,14 +164,17 @@ static class Cli
     {
         if (!File.Exists(pkg)) throw new FileNotFoundException("Give your ModNation Racers 1.11 update package (.pkg).", pkg);
         var id = PkgInstaller.ContentId(pkg);
-        if (!id.StartsWith(UpdateContentIdPrefix)) throw new InvalidDataException($"That package is {id}, not the ModNation Racers 1.11 update ({UpdateContentIdPrefix}).");
+        var ed = Array.Find(GameSetup.Editions, e => id.StartsWith(e.UpdatePrefix))
+                 ?? throw new InvalidDataException($"That package is {id}, not a ModNation Racers 1.11 update ({string.Join(" or ", GameSetup.Editions.Select(e => e.UpdatePrefix))}).");
+        var disc = GameSetup.EditionOf(TitleIdOf(Path.Combine(GameData, "PARAM.SFO")));
+        if (disc != null && disc != ed) throw new InvalidDataException($"That's the update for the {ed.Name} disc ({ed.TitleId}), but the disc is the {disc.Name} one ({disc.TitleId}): use {disc.UpdatePrefix}-A0111-V0200-PE.pkg.");
         Log($"Installing the 1.11 update ({id})...");
         var r = PkgInstaller.Install(pkg, Hdd0);
         Log($"  {r.Files} files written under hdd0/game/{r.TitleId}/");
         Log("Decrypting the game's executable...");
         var elf = SelfDecrypter.Decrypt(File.ReadAllBytes(Path.Combine(InstalledUsrdir, "EBOOT.BIN")));
         var sha = Convert.ToHexString(SHA256.HashData(elf)).ToLowerInvariant();
-        if (sha != EbootElfSha) throw new InvalidDataException("The update's executable isn't the 1.11 one this PC version is made for.");
+        if (sha != ed.EbootElfSha) throw new InvalidDataException("The update's executable isn't the 1.11 one this PC version is made for.");
         Log($"  EBOOT.elf SHA-256 matches the 1.11 executable ({elf.Length} bytes).");
         Directory.CreateDirectory(Path.GetDirectoryName(Eboot)!);
         File.WriteAllBytes(Eboot, elf);

@@ -12,9 +12,10 @@ minutes and about 20 GB of free space.
 
 ## What you need
 
-1. Your **ModNation Racers disc** (US, BCUS98167): a decrypted disc image (.iso) or the game folder from your own
-   dump.
-2. Your **1.11 update** package (UP9000-BCUS98167_00-MODNATIONKART002-A0111-V0200-PE.pkg).
+1. Your **ModNation Racers disc**, US (BCUS98167) or European (BCES00764): a decrypted disc image (.iso) or the game
+   folder from your own dump. The other European disc, BCES00701, isn't supported yet.
+2. That disc's **1.11 update** package: UP9000-BCUS98167_00-MODNATIONKART002-A0111-V0200-PE.pkg for the US disc,
+   EP9000-BCES00764_00-MODNATIONKART002-A0111-V0200-PE.pkg for the European one.
 3. Optionally a **PS3 system update file** (PS3UPDAT.PUP) for voice chat, if your disc copy doesn't carry one.
 
 ## Windows

@@ -4,7 +4,7 @@
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Margin="32,28" MaxWidth="780" HorizontalAlignment="Left">
             <TextBlock Text="Set up the game" Classes="h1"/>
-            <TextBlock x:Name="Intro" Classes="sub" Text="The PC version is made from your own copy of ModNation Racers: the US disc (BCUS98167) and its 1.11 update. Point the launcher at your files below, then press Set up. It copies the disc, installs your update package, downloads the free C compiler (about 200 MB) and builds the game on this PC, once: about 10 to 30 minutes. About 20 GB of free space is needed."/>
+            <TextBlock x:Name="Intro" Classes="sub" Text="The PC version is made from your own copy of ModNation Racers: the US disc (BCUS98167) or the European disc (BCES00764), and that disc&apos;s 1.11 update. Point the launcher at your files below, then press Set up. It copies the disc, installs your update package, downloads the free C compiler (about 200 MB) and builds the game on this PC, once: about 10 to 30 minutes. About 20 GB of free space is needed."/>
 
             <TextBlock Text="1. GAME DISC" Classes="h2"/>
             <TextBlock x:Name="DiscState" TextWrapping="Wrap"/>
@@ -17,9 +17,9 @@
 
             <TextBlock Text="2. UPDATE 1.11" Classes="h2"/>
             <TextBlock x:Name="UpdateState" TextWrapping="Wrap"/>
-            <TextBlock Classes="sub" Margin="0,2,0,0" Text="Your copy of the 1.11 update package: UP9000-BCUS98167_00-MODNATIONKART002-A0111-V0200-PE.pkg (about 1.2 GB)."/>
+            <TextBlock Classes="sub" Margin="0,2,0,0" Text="Your copy of your disc&apos;s 1.11 update package (about 1.2 GB): UP9000-BCUS98167_00-MODNATIONKART002-A0111-V0200-PE.pkg for the US disc, EP9000-BCES00764_00-MODNATIONKART002-A0111-V0200-PE.pkg for the European one."/>
             <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
-                <TextBox x:Name="UpdateSource" Width="430" ToolTip.Tip="UP9000-BCUS98167_00-MODNATIONKART002-A0111-V0200-PE.pkg"/>
+                <TextBox x:Name="UpdateSource" Width="430" ToolTip.Tip="UP9000-BCUS98167_00-… (US) or EP9000-BCES00764_00-… (Europe) MODNATIONKART002-A0111-V0200-PE.pkg"/>
                 <Button Content="Package..." Click="PickPkg_Click" Margin="8,0,0,0"/>
             </StackPanel>
 

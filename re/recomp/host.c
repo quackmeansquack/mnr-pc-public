@@ -3967,7 +3967,21 @@ typedef struct { FILE *f; fs_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_
 static fsh_t *fs_handles[256];
 static plat_rwlock_t fs_lock = PLAT_RWLOCK_INIT;
 
+/* Every edition's installed files live under hdd0/game/BCUS98167 (the launcher installs the European update there
+ * too), but the game names its folders after its own title id (BCES00764, BCES00764_UCC, ...): map those onto the US
+ * names, so one folder layout serves every edition. */
+static const char *fs_title_alias(const char *g, char *buf, size_t cap) {
+    static const char *ids[] = {"BCES00764", "BCES00701"};
+    const size_t n = 15;   /* strlen("/dev_hdd0/game/") */
+    if (plat_strnicmp(g, "/dev_hdd0/game/", n)) return g;
+    for (unsigned i = 0; i < sizeof ids / sizeof ids[0]; i++) {
+        char c = g[n + 9];
+        if (!plat_strnicmp(g + n, ids[i], 9) && (c == 0 || c == '/' || c == '_')) { snprintf(buf, cap, "/dev_hdd0/game/BCUS98167%s", g + n + 9); return buf; }
+    }
+    return g;
+}
 static int fs_host_path(const char *g, char *out, size_t cap) {
+    char alias_buf[1024]; g = fs_title_alias(g, alias_buf, sizeof alias_buf);
     static const struct { const char *prefix, *dir; } map[] = {
         {"/dev_bdvd", "extracted"}, {"/app_home", "extracted/PS3_GAME/USRDIR"},
         {"/dev_hdd0", "hdd0"}, {"/dev_hdd1", "hdd1"}, {"/host_root", "extracted"},
@@ -3987,6 +4001,7 @@ static int fs_host_path(const char *g, char *out, size_t cap) {
  * game's USRDIR, e.g. <mod>/files/DATA/WORLD/THEMEDEFS.XML replaces USRDIR/DATA/WORLD/THEMEDEFS.XML whether the game
  * reads it from the disc or the installed copy. Only reads are redirected. */
 static int fs_mod_path(const char *g, char *out, size_t cap) {
+    char alias_buf[1024]; g = fs_title_alias(g, alias_buf, sizeof alias_buf);
     static char *mods[32]; static int nmods = -1;
     if (nmods < 0) {
         nmods = 0;
