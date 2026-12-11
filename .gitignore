@@ -29,3 +29,6 @@ rom/
 /tools
 server/site/site.env
 server/site/site.log
+server/site/admin.json
+server/site/state.json
+server/site/audit.log

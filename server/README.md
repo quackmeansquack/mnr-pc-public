@@ -78,7 +78,9 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    database and its account, random keys in `~/srv/secrets.env`, Bombd's certificate, and both config files. Run it
    again with the new address if your public IP changes.
 7. **Start** (as root): `bash /home/mnr-server/srv/scripts/start.sh`. It starts MariaDB, PLGarage, Bombd (restarted if
-   it stops), the nightly backups and the dashboard. `stop.sh` stops them. On Windows, to start it at sign-in, put a
+   it stops) and the nightly backups. `stop.sh` stops them. On Linux with systemd, install the units in `systemd/`
+   instead (copy them to `/etc/systemd/system`, then `systemctl enable --now mnr-server mnr-dashboard`): the
+   dashboard and the website run as their own services, so they keep running while the game server is stopped. On Windows, to start it at sign-in, put a
    file `mnr-server.vbs` in `shell:startup` with:
    ```vb
    CreateObject("WScript.Shell").Run "wsl.exe -d Ubuntu -u root -- bash /home/mnr-server/srv/scripts/start.sh", 0, False
@@ -97,14 +99,25 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
 - **Logs:** `~/srv/plgarage.log` (emptied each time PLGarage starts) and `~/srv/bombd.log`.
 - **Dashboard** (`dashboard/`): `http://127.0.0.1:10090` on the server shows its health, players, races, creations
   and both logs, live. It only reads (the logs, the backups and the database), and listens on the server itself only.
-  Copy `dashboard/` to `~/srv/dashboard`; `start.sh` starts it. Put `MNR_SERVER_NAME=<your address>` in
+  Copy `dashboard/` to `~/srv/dashboard`; `mnr-dashboard.service` runs it. Put `MNR_SERVER_NAME=<your address>` in
   `~/srv/dashboard/dashboard.env` to see where that address points. It keeps a dated copy of PLGarage's log in
   `dashboard/plgarage-history.log`, since PLGarage empties its own on every start.
+- **Website** (`site/`, optional): a public site with the server's status, leaderboards and every creation to
+  browse and download, behind nginx with HTTPS (`site/nginx.conf`, then `certbot --nginx`). Copy `site/` to
+  `~/srv/site` and enable `mnr-site.service`. `site.env` (from `site.env.example`, mode 600) sets its address and a
+  Discord webhook for server down / back up alerts.
+- **Admin panel** (`/admin` on the website): start, stop and restart the game server, services and ports, players
+  online, the logs, bans, hiding creations, a notice across the top of the site, announcements to Discord, and a log
+  of every admin action. Set its password once, as root:
+  `sudo -u mnr-server python3 ~mnr-server/srv/site/site.py --set-password`, then `systemctl restart mnr-site`.
+  Only a salted scrypt hash is kept (`site/admin.json`). Copy `systemd/mnr-site.rules` to
+  `/etc/polkit-1/rules.d/50-mnr-site.rules`: it lets the website's account start, stop and restart
+  `mnr-server.service` and nothing else. Sessions last 12 hours; 5 wrong passwords lock sign-in for 10 minutes.
 - **Backups:** every night at 4:00 into `~/srv/backups/<date>` (the database and the uploaded creations), newest 7
   kept. Run `scripts/backup.sh` (as root) for one now.
 - **Updating PLGarage:** `git pull` in `~/srv/PLGarage`, run step 5 again, then `stop.sh` and `start.sh`.
 
 ## Never share
 
-`~/srv/secrets.env`, `~/srv/plgarage-app/config.json`, `~/srv/bombd-run/bombd.json` and `bombd.pfx` hold your keys
+`~/srv/secrets.env`, `~/srv/site/site.env`, `~/srv/site/admin.json`, `~/srv/plgarage-app/config.json`, `~/srv/bombd-run/bombd.json` and `bombd.pfx` hold your keys
 and passwords. Don't commit them or post them with logs.

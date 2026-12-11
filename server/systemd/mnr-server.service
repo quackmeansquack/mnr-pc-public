@@ -1,0 +1,16 @@
+# The game server: MariaDB, PLGarage, Bombd and nightly backups (scripts/start.sh, scripts/stop.sh).
+# The website (mnr-site.service) may start, stop and restart this unit, and only this one (mnr-site.rules).
+[Unit]
+Description=MNR private server (MariaDB + PLGarage + Bombd)
+After=network-online.target mariadb.service
+Wants=network-online.target mariadb.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /home/mnr-server/srv/scripts/start.sh
+ExecStop=/bin/bash /home/mnr-server/srv/scripts/stop.sh
+TimeoutStartSec=600
+
+[Install]
+WantedBy=multi-user.target

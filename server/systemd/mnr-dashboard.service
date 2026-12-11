@@ -1,0 +1,14 @@
+# The owner's server panel on http://127.0.0.1:10090 (dashboard/), kept running while the game server is stopped.
+[Unit]
+Description=MNR server panel
+After=network-online.target
+
+[Service]
+User=mnr-server
+Group=mnr-server
+ExecStart=/bin/bash /home/mnr-server/srv/scripts/dashboard.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

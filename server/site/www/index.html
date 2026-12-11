@@ -176,12 +176,14 @@ details p{color:var(--mute);margin:10px 0 0}
 footer{border-top:1px solid var(--line);padding:36px 0;color:var(--mute);font-size:15px}
 footer .wrap{display:flex;gap:20px;flex-wrap:wrap;align-items:center}
 footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
+.notice{background:linear-gradient(90deg,var(--yellow),var(--orange));color:#2a1300;text-align:center;font-weight:600;padding:9px 16px;font-size:15px}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(80px);background:#000;color:#fff;padding:10px 18px;border-radius:10px;transition:transform .25s;z-index:50}
 .toast.show{transform:translateX(-50%)}
 @media(max-width:960px){nav .links{display:none}.hero h1{font-size:62px}h2{font-size:42px}.stats{grid-template-columns:repeat(2,1fr)}.grid2,.grid3,.spot,.modal{grid-template-columns:1fr}.mosaic{grid-template-columns:repeat(5,1fr)}.boards{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
+<div class="notice" id="notice" hidden></div>
 <nav><div class="wrap">
   <a class="brand" href="#top"><img src="logo.png" alt="">MNR PC</a>
   <div class="links"><a href="#server">Server</a><a href="#creations">Creations</a><a href="#leaderboards">Leaderboards</a><a href="#about">About</a><a href="#start">Get started</a><a href="#news">News</a><a href="#faq">FAQ</a></div>
@@ -380,6 +382,7 @@ async function loadServer() {
     p.lastElementChild.textContent = !s || !s.reachable ? 'Status unknown' : s.up ? `Online · ${s.online.length} playing` : 'Server down';
   }
   if (!s) return; stats = s;
+  $('notice').hidden = !s.notice; $('notice').textContent = s.notice || '';
   $('sOnline').textContent = s.online.length; $('sWeek').textContent = s.week.players; $('sRaces').textContent = s.week.races;
   if (s.creations) { $('sUp').textContent = nf.format(s.creations.uploaded);
     $('nUp').textContent = nf.format(s.creations.uploaded); $('nArc').textContent = nf.format(s.creations.archive); }

@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Admin · MNR PC</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="fonts/fonts.css">
+<style>
+:root{--bg:#0c0d12;--bg2:#13151c;--card:#191c25;--line:#2a2e3b;--text:#eef0f6;--mute:#9aa1b4;--orange:#ff8a1f;--yellow:#ffc93c;--green:#3ddc84;--red:#ff5b5b;--head:"Barlow Condensed",Impact,sans-serif;--body:Barlow,system-ui,sans-serif}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 var(--body)}
+h1,h2,h3{font-family:var(--head);margin:0;text-transform:uppercase;font-style:italic;font-weight:800}
+h2{font-size:24px;margin-bottom:12px}
+.wrap{max-width:1200px;margin:0 auto;padding:0 20px}
+nav{border-bottom:1px solid var(--line);background:var(--bg2)}
+nav .wrap{display:flex;align-items:center;gap:16px;height:60px}
+.brand{display:flex;align-items:center;gap:10px;font:800 italic 22px var(--head);text-transform:uppercase;text-decoration:none;color:inherit}
+.brand img{width:32px;height:32px;border-radius:8px}
+.tag{font:700 13px var(--head);letter-spacing:1px;text-transform:uppercase;padding:2px 8px;border-radius:6px;background:#ff8a1f22;color:#ffb066}
+.grow{flex:1}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:10px;border:1px solid var(--line);background:rgba(255,255,255,.06);color:var(--text);font:700 17px var(--head);text-transform:uppercase;letter-spacing:.5px;cursor:pointer}
+.btn:hover{filter:brightness(1.15)}.btn:disabled{opacity:.5;cursor:default}
+.btn.go{background:var(--green);color:#06210f;border:0}.btn.stop{background:var(--red);color:#2a0606;border:0}.btn.warn{background:linear-gradient(135deg,var(--yellow),var(--orange));color:#2a1300;border:0}
+.btn.sm{padding:6px 12px;font-size:15px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(360px,1fr));gap:18px;margin:22px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+.card.wide{grid-column:1/-1}
+.state{display:flex;align-items:center;gap:14px;margin-bottom:16px}
+.big{font:800 italic 40px/1 var(--head);text-transform:uppercase}
+.dot{width:14px;height:14px;border-radius:50%;background:var(--mute)}
+.on .dot{background:var(--green)}.off .dot{background:var(--red)}.mid .dot{background:var(--yellow)}
+.on .big{color:var(--green)}.off .big{color:var(--red)}.mid .big{color:var(--yellow)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+ul.list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+ul.list li{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--bg2);border-radius:9px;min-width:0}
+ul.list li .grow{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ok{color:var(--green)}.bad{color:var(--red)}.mute{color:var(--mute);font-size:14px}
+input,select,textarea{background:var(--bg2);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font:15px var(--body);outline:none}
+input:focus,textarea:focus{border-color:var(--orange)}
+textarea{width:100%;min-height:80px;resize:vertical}
+input.grow{min-width:0}
+.log{background:#07080b;border:1px solid var(--line);border-radius:10px;padding:10px;height:380px;overflow:auto;font:12.5px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.log .error{color:#ff8b8b}.log .warn{color:#ffd27a}
+.msg{min-height:22px;font-size:14px;margin-top:8px}
+.login{max-width:380px;margin:12vh auto;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:28px}
+.login h1{font-size:34px;margin-bottom:6px}
+.login input{width:100%;margin:16px 0 12px}
+.login .btn{width:100%;justify-content:center}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{color:var(--mute);white-space:nowrap}
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <a class="brand" href="/"><img src="logo.png" alt="">MNR PC</a><span class="tag">Admin</span>
+  <span class="grow"></span>
+  <span class="mute" id="updated"></span>
+  <button class="btn sm" id="logout" hidden>Sign out</button>
+</div></nav>
+
+<div class="login" id="loginBox" hidden>
+  <h1>Admin sign in</h1>
+  <div class="mute">For the server's owner only. Attempts are logged.</div>
+  <form id="loginForm"><input id="pw" type="password" autocomplete="current-password" placeholder="Password" aria-label="Password" required>
+  <button class="btn warn" type="submit">Sign in</button></form>
+  <div class="msg bad" id="loginMsg"></div>
+</div>
+
+<main class="wrap" id="panel" hidden>
+  <div class="grid">
+    <section class="card">
+      <h2>Game server</h2>
+      <div class="state" id="state"><span class="dot"></span><span class="big" id="stateText">…</span></div>
+      <div class="row">
+        <button class="btn go" data-act="start">Start</button>
+        <button class="btn stop" data-act="stop">Stop</button>
+        <button class="btn warn" data-act="restart">Restart</button>
+      </div>
+      <div class="msg" id="serverMsg"></div>
+      <div class="mute">Stopping disconnects everyone online. The website and Discord alerts keep running.</div>
+    </section>
+    <section class="card">
+      <h2>Services and ports</h2>
+      <ul class="list" id="services"></ul>
+    </section>
+    <section class="card">
+      <h2>Playing now</h2>
+      <ul class="list" id="online"></ul>
+      <div class="mute" id="totals" style="margin-top:10px"></div>
+    </section>
+    <section class="card">
+      <h2>Machine</h2>
+      <ul class="list" id="machine"></ul>
+    </section>
+    <section class="card">
+      <h2>Ban a player</h2>
+      <div class="row"><input class="grow" id="banName" placeholder="Player name" aria-label="Player name">
+        <button class="btn sm stop" id="banBtn">Ban</button></div>
+      <div class="msg" id="banMsg"></div>
+      <div class="mute">Banned players can't sign in, and their creations are hidden.</div>
+      <ul class="list" id="banned" style="margin-top:10px"></ul>
+    </section>
+    <section class="card">
+      <h2>Hide a creation</h2>
+      <div class="row"><input class="grow" id="hideId" placeholder="Creation id or its link" aria-label="Creation id or link">
+        <button class="btn sm stop" id="hideBtn">Hide</button></div>
+      <div class="msg" id="hideMsg"></div>
+      <div class="mute">Hidden creations disappear from the website and the game's searches.</div>
+      <ul class="list" id="hidden" style="margin-top:10px"></ul>
+    </section>
+    <section class="card">
+      <h2>Notice on the website</h2>
+      <textarea id="notice" maxlength="300" placeholder="Shown at the top of the website, for example: Maintenance tonight 8–9 pm."></textarea>
+      <div class="row" style="margin-top:8px"><button class="btn sm warn" id="noticeBtn">Save</button><button class="btn sm" id="noticeClear">Clear</button></div>
+      <div class="msg" id="noticeMsg"></div>
+    </section>
+    <section class="card">
+      <h2>Announce on Discord</h2>
+      <textarea id="announce" maxlength="1500" placeholder="Posted to the server-status channel."></textarea>
+      <div class="row" style="margin-top:8px"><button class="btn sm warn" id="announceBtn">Post</button></div>
+      <div class="msg" id="announceMsg"></div>
+    </section>
+    <section class="card wide">
+      <h2>Server log</h2>
+      <div class="row" style="margin-bottom:10px">
+        <select id="logSrc" aria-label="Log"><option value="bombd">Bombd (matchmaking)</option><option value="plgarage">PLGarage (web API)</option></select>
+        <select id="logLevel" aria-label="Level"><option value="all">Everything</option><option value="warn">Warnings and errors</option><option value="error">Errors</option></select>
+        <input class="grow" id="logQ" placeholder="Search" aria-label="Search the log">
+        <button class="btn sm" id="logBtn">Refresh</button>
+      </div>
+      <div class="log" id="log"></div>
+    </section>
+    <section class="card">
+      <h2>Recent activity</h2>
+      <ul class="list" id="events"></ul>
+    </section>
+    <section class="card">
+      <h2>Admin log</h2>
+      <table id="audit"></table>
+    </section>
+  </div>
+</main>
+<script src="admin.js"></script>
+</body>
+</html>

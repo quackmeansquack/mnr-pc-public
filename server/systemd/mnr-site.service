@@ -1,0 +1,30 @@
+# The public website on http://127.0.0.1:10092 (site/), behind nginx as https://mnr.quackcraft.net.
+# It keeps running while the game server is stopped, so it can report that and start it again from /admin.
+[Unit]
+Description=MNR public website
+After=network-online.target mnr-dashboard.service
+
+[Service]
+User=mnr-server
+Group=mnr-server
+WorkingDirectory=/home/mnr-server/srv/site
+ExecStart=/usr/bin/python3 /home/mnr-server/srv/site/site.py
+Restart=always
+RestartSec=5
+# hardening: no privilege gain (systemctl goes through polkit, see mnr-site.rules), a read-only system, and
+# write access only to its own folder (admin.json, state.json, audit.log)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/mnr-server/srv/site
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

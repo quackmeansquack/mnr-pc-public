@@ -5,8 +5,14 @@ share links with previews for Discord, and an optional Discord feed.
 Runs beside the server panel on the Linux PC, as the mnr-server user, with the standard library only.
 
     site.py [--port 10092] [--bind 127.0.0.1]
+    site.py --set-password        set the admin password (asks twice; stores only a salted scrypt hash)
 
-Reads (never writes) the PLGarage database through the mariadb client, with the password from secrets.env.
+Admin panel at /admin: start, stop and restart the server (systemctl, allowed to this account for mnr-server.service
+only by a polkit rule), service and port status, logs, players online, bans, hiding creations, a notice on the site,
+announcements to Discord, and an audit log. Login: one password (admin.json, hash only), a random session token in an
+HttpOnly, Secure, SameSite=Strict cookie, POSTs only from this site's own pages, at most 5 failed logins per 10 minutes.
+
+Reads the PLGarage database (the admin panel writes only Users.IsBanned and PlayerCreations.ModerationStatus) through the mariadb client, with the password from secrets.env.
 Server status comes from the panel's /api/summary on 127.0.0.1:10090, cut down to public facts.
 Creation files and pictures come from PLGarage on 127.0.0.1:10050.
 
@@ -15,7 +21,7 @@ site.env (beside this file, optional, keep it private: webhook addresses are sec
     CREATIONS_WEBHOOK=https://discord.com/api/webhooks/...   new creations uploaded on the server
     STATUS_WEBHOOK=https://discord.com/api/webhooks/...      server down / back up
 """
-import argparse, html, io, json, os, re, subprocess, threading, time, urllib.parse, urllib.request, zipfile
+import argparse, base64, getpass, hashlib, hmac, html, io, json, os, re, secrets, subprocess, threading, time, urllib.parse, urllib.request, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -25,6 +31,11 @@ PACKS = os.path.join(SRV, 'plgarage-app', 'mnrpc.packs.json')
 PANEL = 'http://127.0.0.1:10090/api/summary'
 PLG = 'http://127.0.0.1:10050'
 STATIC = os.path.join(HERE, 'www')
+ADMIN_FILE = os.path.join(HERE, 'admin.json')        # password hash (mode 600)
+STATE_FILE = os.path.join(HERE, 'state.json')        # the site notice
+AUDIT_FILE = os.path.join(HERE, 'audit.log')
+PANEL_LOG = 'http://127.0.0.1:10090/api/log'
+UNIT = 'mnr-server.service'
 
 TYPES = {2: 'TRACK', 6: 'CHARACTER', 7: 'KART'}
 HIDDEN_STATUS = (1204, 1205)          # BANNED, ILLEGAL
@@ -192,7 +203,7 @@ def api_stats():
     s = status()
     new = [c for c in db.creations if not c['archive']]
     count = lambda cs, t: sum(1 for c in cs if c['type'] == t)
-    return {**s, 'creations': {
+    return {**s, 'notice': load_state().get('notice', ''), 'creations': {
         'uploaded': len(new), 'archive': len(db.creations) - len(new),
         'types': {t: count(db.creations, t) for t in ('CHARACTER', 'KART', 'TRACK')},
         'uploaded_types': {t: count(new, t) for t in ('CHARACTER', 'KART', 'TRACK')},
@@ -368,6 +379,202 @@ def feed():
         time.sleep(60)
 
 
+
+# ---------------------------------------------------------------- admin
+
+def load_state():
+    try:
+        return json.load(open(STATE_FILE, encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(st):
+    tmp = STATE_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(st, f)
+    os.replace(tmp, STATE_FILE)
+
+
+def audit(who, what):
+    line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{who}\t{what}\n"
+    with open(AUDIT_FILE, 'a', encoding='utf-8') as f:
+        f.write(line)
+
+
+def audit_tail(n=60):
+    try:
+        lines = open(AUDIT_FILE, encoding='utf-8').read().splitlines()[-n:]
+    except OSError:
+        return []
+    return [dict(zip(('time', 'who', 'what'), l.split('\t', 2))) for l in reversed(lines) if l.count('\t') >= 2]
+
+
+SCRYPT = dict(n=2 ** 15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
+
+
+def hash_password(pw, salt):
+    return hashlib.scrypt(pw.encode('utf-8'), salt=salt, **SCRYPT)
+
+
+def check_password(pw):
+    try:
+        a = json.load(open(ADMIN_FILE, encoding='utf-8'))
+        salt, want = base64.b64decode(a['salt']), base64.b64decode(a['hash'])
+    except (OSError, ValueError, KeyError):
+        hash_password(pw, b'x' * 16)        # same time either way
+        return False
+    return hmac.compare_digest(hash_password(pw, salt), want)
+
+
+def set_password():
+    pw = getpass.getpass('New admin password (12+ characters): ')
+    if len(pw) < 12:
+        raise SystemExit('Too short: use at least 12 characters.')
+    if getpass.getpass('Again: ') != pw:
+        raise SystemExit("The two don't match.")
+    salt = secrets.token_bytes(16)
+    old = os.umask(0o077)
+    try:
+        with open(ADMIN_FILE + '.tmp', 'w', encoding='utf-8') as f:
+            json.dump({'salt': base64.b64encode(salt).decode(), 'hash': base64.b64encode(hash_password(pw, salt)).decode(),
+                       'set': time.strftime('%Y-%m-%d %H:%M:%S')}, f)
+        os.replace(ADMIN_FILE + '.tmp', ADMIN_FILE)
+    finally:
+        os.umask(old)
+    audit('console', 'admin password set')
+    print('Saved. Sign in at', SITE_URL + '/admin (existing sessions end when the site restarts).')
+
+
+SESSION_TTL = 12 * 3600
+_sessions = {}                 # token -> expiry
+_fails = []                    # times of failed logins (every visitor arrives from the same proxy address,
+_admin_lock = threading.Lock() #  so the limit is for everyone together)
+
+
+def new_session():
+    tok = secrets.token_urlsafe(32)
+    with _admin_lock:
+        now = time.time()
+        for t in [t for t, e in _sessions.items() if e < now]:
+            del _sessions[t]
+        _sessions[tok] = now + SESSION_TTL
+    return tok
+
+
+def valid_session(tok):
+    if not tok:
+        return False
+    with _admin_lock:
+        e = _sessions.get(tok)
+        if e and e > time.time():
+            return True
+        _sessions.pop(tok, None)
+    return False
+
+
+def login_blocked():
+    with _admin_lock:
+        now = time.time()
+        _fails[:] = [t for t in _fails if now - t < 600]
+        return len(_fails) >= 5
+
+
+def systemctl(*args):
+    r = subprocess.run(['systemctl', *args], capture_output=True, text=True, timeout=30)
+    return r.returncode, (r.stdout + r.stderr).strip()
+
+
+def admin_overview():
+    try:
+        with urllib.request.urlopen(PANEL, timeout=15) as r:
+            s = json.load(r)
+    except (OSError, ValueError):
+        s = {}
+    _, active = systemctl('is-active', UNIT)
+    db = DB.get()
+    hidden = query("select c.PlayerCreationId, c.Name, u.Username from PlayerCreations c join Users u on u.UserId = c.PlayerId "
+                   "where c.ModerationStatus = 1204 order by c.PlayerCreationId desc limit 100")
+    banned = query("select UserId, Username from Users where IsBanned = 1 order by Username limit 200")
+    return {
+        'service': active, 'now': s.get('now'), 'processes': s.get('processes', []), 'ports': s.get('ports', []),
+        'disk': s.get('disk'), 'backups': (s.get('backups') or {}).get('list', [])[:7],
+        'online': [{'name': o['name'], 'mode': mode_of(o.get('room')), 'since': o.get('since')} for o in s.get('online', [])],
+        'events': [e for e in s.get('events', []) if e.get('kind') != 'import'][:40],
+        'totals': {k: v for k, v in (s.get('totals') or {}).items() if k in ('accounts', 'players', 'players_week', 'races', 'races_week', 'hours')},
+        'creations': {'shared': sum(1 for c in db.creations if not c['archive']), 'archive': sum(1 for c in db.creations if c['archive'])},
+        'hidden': [{'id': int(r[0]), 'name': fix_text(r[1]), 'creator': r[2]} for r in hidden],
+        'banned': [{'id': int(r[0]), 'name': r[1]} for r in banned],
+        'notice': load_state().get('notice', ''), 'audit': audit_tail(),
+        'webhook': bool(CONF.get('STATUS_WEBHOOK')),
+    }
+
+
+def admin_log(q):
+    src = 'plgarage' if q.get('src') == 'plgarage' else 'bombd'
+    level = q.get('level') if q.get('level') in ('all', 'warn', 'error') else 'all'
+    text = (q.get('q') or '')[:100]
+    u = PANEL_LOG + '?' + urllib.parse.urlencode({'src': src, 'limit': 300, 'level': level, 'q': text})
+    with urllib.request.urlopen(u, timeout=20) as r:
+        return json.load(r)
+
+
+def admin_action(body, who):
+    act = body.get('action')
+    if act in ('start', 'stop', 'restart'):
+        code, out = systemctl('--no-block', act, UNIT)
+        audit(who, f'server {act}' + ('' if code == 0 else f' FAILED: {out[:200]}'))
+        if code != 0:
+            return 500, {'error': f"systemctl {act} failed: {out[:300]}"}
+        _status['at'] = 0
+        return 200, {'ok': True, 'message': {'start': 'Starting the server…', 'stop': 'Stopping the server…', 'restart': 'Restarting the server…'}[act]}
+    if act == 'ban':
+        name, on = str(body.get('name', '')).strip(), bool(body.get('on'))
+        p = DB.get().players.get(name.lower())
+        if not p:
+            rows = query("select UserId, Username from Users")
+            hit = [r for r in rows if r[1].lower() == name.lower()]
+            if not hit:
+                return 404, {'error': f'No player called {name}.'}
+            pid, name = int(hit[0][0]), hit[0][1]
+        else:
+            pid, name = p['id'], p['name']
+        query(f"update Users set IsBanned = {1 if on else 0} where UserId = {int(pid)}")
+        DB.at = 0
+        audit(who, f"{'banned' if on else 'unbanned'} player {name} ({pid})")
+        return 200, {'ok': True, 'message': f"{name} {'banned' if on else 'unbanned'}."}
+    if act == 'hide':
+        try:
+            cid = int(body.get('id'))
+        except (TypeError, ValueError):
+            return 400, {'error': 'Give a creation id (the number in its link).'}
+        on = bool(body.get('on'))
+        rows = query(f"select Name from PlayerCreations where PlayerCreationId = {cid}")
+        if not rows:
+            return 404, {'error': f'No creation {cid}.'}
+        query(f"update PlayerCreations set ModerationStatus = {1204 if on else 1201} where PlayerCreationId = {cid}")
+        DB.at = 0
+        audit(who, f"{'hid' if on else 'unhid'} creation {cid} ({fix_text(rows[0][0])})")
+        return 200, {'ok': True, 'message': f"Creation {cid} {'hidden' if on else 'visible again'}."}
+    if act == 'notice':
+        text = str(body.get('text', '')).strip()[:300]
+        st = load_state(); st['notice'] = text; save_state(st)
+        audit(who, f"site notice: {text or '(cleared)'}")
+        return 200, {'ok': True, 'message': 'Notice updated.' if text else 'Notice cleared.'}
+    if act == 'announce':
+        text = str(body.get('text', '')).strip()[:1500]
+        hook = CONF.get('STATUS_WEBHOOK')
+        if not text:
+            return 400, {'error': 'Write something first.'}
+        if not hook:
+            return 400, {'error': 'No Discord webhook is set up.'}
+        post(hook, {'embeds': [{'title': 'Server announcement', 'description': text, 'color': 0xff8a1f, 'url': SITE_URL}],
+                    'allowed_mentions': {'parse': []}})
+        audit(who, f'Discord announcement: {text[:200]}')
+        return 200, {'ok': True, 'message': 'Posted to Discord.'}
+    return 400, {'error': 'Unknown action.'}
+
+
 # ---------------------------------------------------------------- http
 
 CTYPES = {'.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.png': 'image/png',
@@ -418,6 +625,12 @@ class H(BaseHTTPRequestHandler):
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', cache)
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'same-origin')
+        if self.path.startswith('/admin') or self.path.startswith('/api/admin'):
+            self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                             "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+            self.send_header('X-Robots-Tag', 'noindex, nofollow')
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -442,10 +655,78 @@ class H(BaseHTTPRequestHandler):
     def do_HEAD(self):
         self.do_GET()
 
+    def cookie(self):
+        for part in (self.headers.get('Cookie') or '').split(';'):
+            k, _, v = part.strip().partition('=')
+            if k == 'mnr_admin':
+                return v
+        return None
+
+    def who(self):
+        return self.headers.get('X-Forwarded-For') or self.client_address[0]
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if not path.startswith('/api/admin/'):
+            return self.send(405, '{"error":"not allowed"}')
+        # from this site's own pages only (and SameSite=Strict on the cookie)
+        if self.headers.get('Origin') != SITE_URL or not (self.headers.get('Content-Type') or '').startswith('application/json'):
+            return self.send(403, '{"error":"forbidden"}')
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            n = -1
+        if not 0 <= n <= 8192:
+            return self.send(413, '{"error":"too large"}')
+        try:
+            body = json.loads(self.rfile.read(n) or b'{}')
+            if not isinstance(body, dict):
+                raise ValueError
+        except ValueError:
+            return self.send(400, '{"error":"bad request"}')
+        try:
+            if path == '/api/admin/login':
+                if login_blocked():
+                    audit(self.who(), 'login refused (too many failed attempts)')
+                    return self.send(429, '{"error":"Too many failed attempts. Try again in 10 minutes."}')
+                if check_password(str(body.get('password', ''))[:256]):
+                    tok = new_session()
+                    audit(self.who(), 'signed in')
+                    return self.send(200, '{"ok":true}', extra={'Set-Cookie': f'mnr_admin={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; Secure; SameSite=Strict'})
+                with _admin_lock:
+                    _fails.append(time.time())
+                audit(self.who(), 'failed sign-in')
+                time.sleep(1)
+                return self.send(401, '{"error":"Wrong password."}')
+            if not valid_session(self.cookie()):
+                return self.send(401, '{"error":"Sign in again."}')
+            if path == '/api/admin/logout':
+                with _admin_lock:
+                    _sessions.pop(self.cookie(), None)
+                audit(self.who(), 'signed out')
+                return self.send(200, '{"ok":true}', extra={'Set-Cookie': 'mnr_admin=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict'})
+            if path == '/api/admin/action':
+                code, out = admin_action(body, self.who())
+                return self.send(code, json.dumps(out))
+            return self.send(404, '{"error":"not found"}')
+        except Exception as e:
+            print('admin error', path, e, flush=True)
+            return self.send(500, json.dumps({'error': f'{type(e).__name__}: {e}'[:300]}))
+
     def do_GET(self):
         u = urllib.parse.urlsplit(self.path)
         path, q = u.path, {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
         try:
+            if path == '/admin':
+                return self.static('/admin.html')
+            if path.startswith('/api/admin/'):
+                if not valid_session(self.cookie()):
+                    return self.send(401, '{"error":"Sign in again."}')
+                if path == '/api/admin/overview':
+                    return self.json(admin_overview())
+                if path == '/api/admin/log':
+                    return self.json(admin_log(q))
+                return self.send(404, '{"error":"not found"}')
             if path == '/api/stats':
                 return self.json(api_stats())
             if path == '/api/creations':
@@ -500,7 +781,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=10092)
     ap.add_argument('--bind', default='127.0.0.1')
+    ap.add_argument('--set-password', action='store_true')
     a = ap.parse_args()
+    if a.set_password:
+        return set_password()
     threading.Thread(target=feed, daemon=True).start()
     DB.get()
     print(f'mnr-site on http://{a.bind}:{a.port}/ ({len(DB.creations)} creations)', flush=True)

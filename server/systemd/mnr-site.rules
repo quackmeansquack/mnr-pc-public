@@ -1,0 +1,10 @@
+// /etc/polkit-1/rules.d/50-mnr-site.rules: the website's account (mnr-server) may start, stop and restart
+// mnr-server.service, and nothing else, without a password. Its admin page (/admin) uses this.
+polkit.addRule(function (action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" &&
+        subject.user == "mnr-server" &&
+        action.lookup("unit") == "mnr-server.service" &&
+        ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0) {
+        return polkit.Result.YES;
+    }
+});
