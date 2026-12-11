@@ -4,8 +4,8 @@ using System.Text;
 
 namespace MNRLauncher.Core.Platform.Linux;
 
-/// <summary>The launcher on Linux: the game is re/recomp/out_v111_linux/mnr, built with the system's clang and python3
-/// (build.py --target linux); input and microphones through SDL3 like the game; secrets in a 0600 key file; the
+/// <summary>The launcher on Linux: the game is re/recomp/out_v111_linux/mnr, built with the downloaded build kit and
+/// python3 (build.py --target linux); input and microphones through SDL3 like the game; secrets in a 0600 key file; the
 /// desktop through xdg-open and the freedesktop FileManager1 D-Bus interface.</summary>
 [UnsupportedOSPlatform("windows")]
 public sealed class LinuxPlatform : IPlatform
@@ -30,7 +30,7 @@ public sealed class LinuxPlatform : IPlatform
     /// <summary>A process killed by a signal ends with 128 + the signal's number (.NET's Process.ExitCode on Unix).</summary>
     public string? ExplainExitCode(int code) => code switch
     {
-        127 => "A library the game needs couldn't be loaded (SDL3, shaderc or Vulkan). Open Setup: it checks what's missing and shows the command to install it.",
+        127 => "A library the game needs couldn't be loaded (SDL3, shaderc or Vulkan). Open Setup: it checks what's missing (Rebuild the game puts SDL3 and shaderc back next to it).",
         128 + 4 => "The processor doesn't support an instruction the game uses (illegal instruction).",
         128 + 6 => "The game stopped itself (aborted).",
         128 + 7 => "The game crashed (bus error).",

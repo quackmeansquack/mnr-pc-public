@@ -69,7 +69,7 @@ public static class Paths
     public static string ReDir => Path.Combine(Root, "re");
 
     /// <summary>The compiled game produced by the recompilation pipeline: re/recomp/out_v111/mnr.exe on Windows (llvm-mingw
-    /// + Python), re/recomp/out_v111_linux/mnr on Linux (the system's clang + python3, build.py --target linux).</summary>
+    /// + Python), re/recomp/out_v111_linux/mnr on Linux (the downloaded build kit + the system's python3, build.py --target linux).</summary>
     public static string GameExe => Path.Combine(ReDir, "recomp", Plat.Current.GameExeRelative);
 
     /// <summary>CPU instruction set baseline the native build was compiled for. Read from march.txt beside the game.

@@ -214,7 +214,6 @@ public class OnlineSettings : SettingsSection
         _ = Check(status);
         var port = Text((S.RacePort > 0 ? S.RacePort : 3658).ToString(), v => { if (int.TryParse(v, out var p) && p >= 1024 && p <= 65535) S.RacePort = p; }, 90);
         Card("Race port (UDP)", "3658, as on a PS3. Two PCs on the same network playing at once each need their own (3658 and 3659).", port);
-        Card("Creation browser site", "The site the Creations page browses.", Text(S.BrowserUrl, v => { if (Uri.TryCreate(v, UriKind.Absolute, out _)) S.BrowserUrl = v; }, 300));
     }
 
     /// <summary>Whether the server's web side answers, and whether it takes worn creations (auto-share).</summary>

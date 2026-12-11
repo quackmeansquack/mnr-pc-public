@@ -30,22 +30,18 @@ own (no root needed) and run the launcher in it:
 `~/MNRLauncher/install-desktop.sh` adds it to your applications menu. The launcher updates itself in place, so
 don't put the folder in /usr/bin or /opt.
 
-To build and play the game you need clang (with lld), python3, the SDL3, shaderc and Vulkan development packages,
-and a Vulkan driver for your graphics card. The launcher's Setup page checks them and shows the install command
-for your distribution, for example:
+Nothing else to install on any distribution, Steam Deck (SteamOS) included: Set up downloads the C compiler
+([Zig](https://ziglang.org)'s clang, from ziglang.org) and the libraries the game uses (SDL3, shaderc and the Vulkan
+headers, this project's `linux-kit` release download), about 65 MB in all, into the launcher's install folder, each
+checked against a pinned checksum. No sudo password or developer mode is needed. The game is built for glibc 2.35,
+so it runs on any distribution from 2022 on, and SDL3 and shaderc go next to it. What your system needs is Python 3
+(every desktop distribution has it) and a Vulkan driver for your graphics card (Mesa for AMD and Intel, or the NVIDIA
+driver); Setup checks both and shows the install command if one is missing. On the Steam Deck, run the launcher in
+Desktop Mode for setup.
 
-- Fedora: `sudo dnf install clang lld python3 SDL3-devel libshaderc-devel vulkan-loader-devel vulkan-headers mesa-vulkan-drivers`
-- Debian/Ubuntu: `sudo apt install clang lld python3 libsdl3-dev libshaderc-dev libvulkan-dev mesa-vulkan-drivers`
-- Arch: `sudo pacman -S --needed clang lld python sdl3 shaderc vulkan-icd-loader vulkan-headers vulkan-radeon`
-- openSUSE: `sudo zypper install clang lld python3 SDL3-devel shaderc-devel vulkan-devel libvulkan_radeon`
-
-NVIDIA and Intel graphics: use the NVIDIA driver or `vulkan-intel` instead of the AMD driver package. Ubuntu 24.04
-has no SDL3 package; use a newer release or build SDL3 yourself.
-
-**Steam Deck (SteamOS)**: nothing to install. SteamOS has no compiler or header files and its system is read-only, so
-Set up downloads the compiler and the libraries' headers for your SteamOS version (about 200 MB, from SteamOS's own
-package server) into the launcher's install folder. No developer mode or sudo password is needed. Run the launcher
-in Desktop Mode for setup.
+Developers who want their own compiler and libraries: set `$CC` before starting the launcher, and Setup checks the
+system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead. The kit is built by
+`launcher/linux/build_kit.sh`.
 
 ## Playing
 

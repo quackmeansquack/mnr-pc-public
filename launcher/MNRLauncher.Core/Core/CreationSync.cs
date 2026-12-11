@@ -65,7 +65,6 @@ public static class CreationSync
         }
 
         // 3. downloads and 4. one's own shared creations, checked against this server
-        bool canImport = !CreationDownload.OnRevival(s) && await CreationDownload.CanImport(server);
         foreach (var area in Published)
             foreach (var cmdFile in PathCase.Files(Path.Combine(DataDir, area), "*.CMD", true))   // PORT: also "x.cmd"
             {
@@ -82,8 +81,8 @@ public static class CreationSync
                 }
                 bool hasData = PathCase.FileExists(stem + ".SAV") || PathCase.FileExists(stem + ".TRK");   // PORT
                 if (area == "DOWNLOAD")
-                {
-                    if (canImport && await CreationDownload.Import(server, id) && await Known(server, id)) { notes.Add($"Added {Name(stem)} to your server."); continue; }
+                {   // the game would delete it: keep it as one of the player's own creations instead (they can share it in the game)
+                    if (hasData) try { ToLocal(stem, cmd); notes.Add($"{Name(stem)} isn't on this server: it's in your creations now, to share in the game if you like."); continue; } catch (Exception) { }
                     MoveStem(stem, Path.Combine(StashDir, "_unavailable", Path.GetRelativePath(DataDir, Path.GetDirectoryName(stem)!)));
                     notes.Add($"{Name(stem)} isn't on this server: set aside (launcher/data/server_creations/_unavailable).");
                 }
@@ -110,7 +109,7 @@ public static class CreationSync
 
     /// <summary>Converts a published creation back to local: assigns a free local id (5000-9999), sets published state
     /// to 0, re-signs the .CMD, and moves all files to the LOCAL folder. Throws if no free local id is available.</summary>
-    static void ToLocal(string stem, byte[] cmd)
+    public static void ToLocal(string stem, byte[] cmd)
     {
         var used = new HashSet<uint>();
         foreach (var f in PathCase.Files(Path.Combine(DataDir, "LOCAL"), "*.CMD", true))   // PORT

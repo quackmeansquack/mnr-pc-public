@@ -107,12 +107,6 @@ public static class CreationDownload
     /// <summary>True when the settings point at the MNR Revival server.</summary>
     public static bool OnRevival(Settings s) => s.ServerAddress.Trim() == RevivalAddress;
 
-    /// <summary>Checks if the server supports the mnrpc import feature by querying /mnrpc/caps.
-    /// Returns true if the response starts with "mnrpc import".</summary>
-    public static async Task<bool> CanImport(string server)
-    {
-        try { return (await Http.GetStringAsync($"{server}/mnrpc/caps")).StartsWith("mnrpc import"); } catch (Exception) { return false; }
-    }
     /// <summary>The server's record of a creation (the attributes of its player_creations/&lt;id&gt;.xml), or null
     /// if the server doesn't have it or the status isn't "0" (success).</summary>
     public static async Task<Dictionary<string, string>?> Record(string server, int id)
@@ -122,13 +116,6 @@ public static class CreationDownload
         var pc = x.Root!.Element("response")?.Element("player_creation");
         return pc?.Attributes().ToDictionary(a => a.Name.LocalName, a => a.Value);
     }
-    /// <summary>Asks a server with the import to copy a Revival creation. Returns true when the import succeeds.</summary>
-    public static async Task<bool> Import(string server, int id)
-    {
-        using var r = await Http.PostAsync($"{server}/mnrpc/import?id={id}", null);
-        return r.IsSuccessStatusCode;
-    }
-
     // ---------------------------------------------------------------- the files
     static readonly (string type, string folder, string ext)[] Kinds = { ("KART", "Vehicle", ".SAV"), ("CHARACTER", "Character", ".SAV"), ("TRACK", "Track", ".TRK") };
     static string FolderOf(string type) => Kinds.First(k => k.type == type).folder;
@@ -149,6 +136,21 @@ public static class CreationDownload
         }
         return null;
     }
+    /// <summary>About as many of one type as the game handles well (more and its menus slow down or run out of room).</summary>
+    public const int ComfortableLimit = 600;
+    /// <summary>How many creations of each type ("CHARACTER", "KART", "TRACK") the game has: downloads, the player's own and shared ones.</summary>
+    public static Dictionary<string, int> CountByType()
+    {
+        var n = Kinds.ToDictionary(k => k.type, _ => 0);
+        foreach (var area in new[] { "DOWNLOAD", "LOCAL", "UPLOAD" })
+            foreach (var k in Kinds)
+            {
+                var dir = PathCase.Resolve(Path.Combine(DataDir, area, k.folder));   // PORT
+                if (Directory.Exists(dir)) n[k.type] += PathCase.Files(dir, "*.CMD").Count();
+            }
+        return n;
+    }
+
     /// <summary>Deletes an installed creation's files (all of them) by id.</summary>
     public static void Remove(int id)
     {
@@ -156,16 +158,13 @@ public static class CreationDownload
             foreach (var f in Directory.GetFiles(Path.GetDirectoryName(stem)!, Path.GetFileName(stem) + "*", PathCase.Any())) File.Delete(f);   // PORT
     }
 
-    /// <summary>Downloads creation id as the game would from the server the game plays on (asking it to import from
-    /// Revival first when it can). Downloads data.bin, rewrites the .CMD with server record data, validates checksums,
-    /// and writes the creation files to Data\Download\. Returns the installed files' stem.</summary>
+    /// <summary>Downloads creation id as the game would from the server the game plays on: data.bin, the .CMD rewritten
+    /// with the server's record, checksums validated, written to Data\Download\. Returns the installed files' stem.</summary>
     public static async Task<string> Install(Settings s, int id, Action<string>? status = null)
     {
         var server = ServerBase(s);
-        if (!OnRevival(s) && await CanImport(server)) { status?.Invoke("Adding it to your server…"); await Import(server, id); }
         status?.Invoke("Downloading…");
-        var rec = await Record(server, id) ?? throw new IOException(OnRevival(s) || await CanImport(server)
-            ? "The server doesn't have this creation." : "The server you play on doesn't have this creation and can't fetch it from MNR Revival.");
+        var rec = await Record(server, id) ?? throw new IOException("The server you play on doesn't have this creation.");
         var type = rec.GetValueOrDefault("player_creation_type") ?? "";
         if (!Kinds.Any(k => k.type == type)) throw new IOException($"Not a character, kart or track ({type}).");
         var data = await Http.GetByteArrayAsync($"{server}/player_creations/{id}/data.bin");

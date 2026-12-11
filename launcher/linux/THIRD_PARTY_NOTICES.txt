@@ -27,3 +27,8 @@ SOFTWARE.
 
 Avalonia (the user interface library), https://github.com/AvaloniaUI/Avalonia: MIT License,
 Copyright (c) AvaloniaUI OÜ. The license text is in the package's own files.
+
+The Linux build kit that Setup downloads into tools/linux-kit (not part of this launcher download):
+Zig (https://ziglang.org, MIT License; its LICENSE file is in tools/linux-kit/zig), and SDL3 (zlib License),
+shaderc, glslang, SPIRV-Tools, SPIRV-Headers, Vulkan-Headers and Vulkan-Loader (Apache License 2.0 and others);
+their license texts are in tools/linux-kit/licenses. SDL3 and shaderc are copied next to the game when it is built.

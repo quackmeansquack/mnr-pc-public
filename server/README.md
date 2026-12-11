@@ -22,30 +22,26 @@ Bombd is used unchanged. PLGarage gets one added file, and none of its own code 
 
 `patch_plgarage.py` copies it into PLGarage, with two lists taken from your game. It adds:
 
-- **Creations from MNR Revival.** A creation downloaded from the [MNR Revival](https://mnrrevival.derole.net) site
-  keeps its Revival id. A stock PLGarage doesn't know that id and tells the game the creation is banned, so the game
-  won't use it. With the patch, the server copies the creation from Revival under the same id:
-  - when the launcher's creation browser installs one (`POST /mnrpc/import?id=<id>`; the launcher checks
-    `GET /mnrpc/caps` to see whether a server can do this);
-  - on the fly, when a game asks the server for a Revival creation it doesn't have yet (someone wears a Revival
-    character in a lobby, a room picks a Revival track).
-
-  The server fetches the creation itself; players only name an id, so nothing a player uploads is stored this way.
-  A remixed creation's original comes along, up to 3 generations. Each creator gets an account named after their
-  Revival username, without a sign-in attached, which becomes theirs if they ever sign in with that name. Ids
-  10000 to 999999 are Revival's, so the server's own new creations must start at 1000000 (step 8 below). Each
-  address can import up to 200 creations an hour.
+- **A creation catalogue** for the launcher's Creations > Browse page: `GET /mnrpc/catalog` (search by name,
+  creator or description, `type`, `sort` = newest, oldest, name or downloads, `pack`, `page`, `per_page`) and
+  `GET /mnrpc/packs`; `GET /mnrpc/caps` answers `mnrpc catalog 1`. Players download from it the way the game does
+  (the server's own `data.bin`), so the launcher shows exactly what the game can get. Creations players publish in
+  the game are in it too; banned ones are not.
+- **Archive import** (`POST /mnrpc/archive/import?dir=<folder>&pack=<name>[&owner=<account>]`, from the server
+  itself only): adds a folder of creations as the game saves them (`<id>_<NAME>.CMD` with its `.SAV`/`.TRK` and
+  `.PNG`, in any sub-folders, such as a PS3 `DOWNLOAD` folder or the community archive's packs) under their own ids,
+  credited to their creators. Each file's checksums are checked as the game checks them; ids under 10000 (a
+  player's unpublished creations) and ids already on the server are skipped. Each creator gets an account named
+  after them, without a sign-in attached, which becomes theirs if they ever sign in with that name; `owner` credits
+  everything to one account instead. Import into a fresh database (the import numbers accounts as PLGarage does),
+  then give the server's own new creations ids above the archive's (step 8 below).
 - **Creation tags and the chat filter.** The game downloads its keyword tags and chat filter from the server; stock
   PLGarage doesn't answer those (`tags.xml`, `profanity_filters.xml`), so the tag lists stay empty and the game logs
   "failed to download profanity filter". The patch answers with the game's own lists (`CREATIONKEYWORDTAGS.XML` and
   `PROFANITYFILTER.XML` from the game's DATA folder).
 - **A status page** at `http://<server>:10050/mnrpc/status`, answered only on the server itself and your home
-  network: who is online, creation counts, recent imports, accounts.
-- **Repair** (`POST /mnrpc/repair`, from the server itself only): fills in the originals of creations imported
-  before originals came along.
+  network: who is online, creation counts by type, the archive's packs, accounts.
 - **Logging** of friends' creation and leaderboard requests, to look into an empty Download list.
-
-The Revival address can be changed with the environment variable `MNRPC_REVIVAL_URL`.
 
 ## Setting it up
 
@@ -87,8 +83,10 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    ```vb
    CreateObject("WScript.Shell").Run "wsl.exe -d Ubuntu -u root -- bash /home/mnr-server/srv/scripts/start.sh", 0, False
    ```
-8. **Once, after the first start** (PLGarage has made its tables), give the server's own creations ids above
-   Revival's: `mariadb PLGarage -e "ALTER TABLE PlayerCreations AUTO_INCREMENT = 1000000"`.
+8. **Once, after the first start** (PLGarage has made its tables): import any archive you have, as root, for example
+   `curl -X POST "http://127.0.0.1:10050/mnrpc/archive/import?dir=/home/mnr-server/srv/community/packs/Kart%20pack%201&pack=Kart%20pack%201"`
+   (the folder must be readable by `mnr-server`; it reports what it added and skipped), then give the server's own
+   new creations ids above the archive's: `mariadb PLGarage -e "ALTER TABLE PlayerCreations AUTO_INCREMENT = 10000000"`.
 9. **Open the ports.** Forward the ports in the table above from your router to this PC (and allow them in Windows
    Firewall), or open them in your cloud firewall. A DNS name pointing at your public IP is easier to hand out than
    the IP itself.

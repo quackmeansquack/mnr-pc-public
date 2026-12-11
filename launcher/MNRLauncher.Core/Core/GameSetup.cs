@@ -16,7 +16,7 @@ namespace MNRLauncher.Core;
 /// Stage 2 - Update: Installs the 1.11 update .pkg into hdd0\game\BCUS98167\.
 /// Stage 3 - Executable: Decrypts the update's EBOOT.BIN into re\bin_v111\EBOOT.elf via SelfDecrypter.
 /// Stage 4 - Tools: Windows downloads llvm-mingw (C compiler) and Python (build script runtime) into tools/; Linux
-///           checks the system's clang, python3, SDL3, shaderc and Vulkan packages and says how to install what's missing
+///           downloads the build kit (Zig's clang, SDL3, shaderc, Vulkan) into tools/linux-kit and checks python3 and the Vulkan driver
 ///           (IToolchain, Platform.Current.Toolchain).
 /// Stage 5 - Build: Runs re/recomp/build.py to translate EBOOT.elf to C and compile the game (~10 min).
 ///

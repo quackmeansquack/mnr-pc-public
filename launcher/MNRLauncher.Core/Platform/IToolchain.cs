@@ -40,13 +40,12 @@ public sealed class ToolchainMissingException(ToolchainReport report)
 ///
 /// Windows: llvm-mingw and the embeddable Python are downloaded into &lt;root&gt;/tools (checksummed), as the WPF
 /// launcher does; build.py finds the compiler there.
-/// Linux: nothing is downloaded. The system's clang, ld.lld, python3 and the SDL3 / shaderc / Vulkan development
-/// packages are checked (a tiny test compile per library: exactly what the build will need), and what's missing is
-/// reported with the distribution's install command (dnf / apt / pacman / zypper). SteamOS, which has no headers and a
-/// read-only system, is the exception: Provision downloads a sysroot matching the installed SteamOS (SteamOsSysroot).</summary>
+/// Linux: the C compiler (Zig's clang) and the SDL3 / shaderc / Vulkan headers and libraries are downloaded into
+/// &lt;root&gt;/tools/linux-kit (checksummed; LinuxBuildKit), the same on every distribution; Python 3 and, for playing,
+/// a Vulkan driver come from the system and are checked, with the distribution's install command when missing.</summary>
 public interface IToolchain
 {
-    /// <summary>Whether <see cref="Provision"/> can fetch what's missing by itself (Windows) or only report it (Linux).</summary>
+    /// <summary>True when everything comes from <see cref="Provision"/> (Windows); false shows Setup's checklist (Linux: Python and the Vulkan driver are the system's).</summary>
     bool CanProvision { get; }
 
     /// <summary>What's present and what's missing. Quick (well under a second on Linux; file checks on Windows), but

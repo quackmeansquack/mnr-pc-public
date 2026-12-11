@@ -5,8 +5,8 @@ Step 5.1 of the Linux port: the design, the contracts, and the split of the rema
 **Decided with the user:** one launcher for both systems, written with **Avalonia (Fluent theme)**, replacing the
 WPF launcher (`launcher/MNRLauncher`, `net8.0-windows`, WPF-UI 4.2.1). On Windows it builds and runs
 `re/recomp/out_v111/mnr.exe` with the downloaded llvm-mingw and Python, as today. On Linux it builds
-`re/recomp/out_v111_linux/mnr` with `python3 -I build.py --target linux` using the system's clang and python3 and the
-SDL3, shaderc and Vulkan development packages, and runs that.
+`re/recomp/out_v111_linux/mnr` with `python3 -I build.py --target linux` using Zig's clang and the SDL3 / shaderc / Vulkan
+build kit that Set up downloads (tools/linux-kit) and the system's python3, and runs that.
 
 **What exists after 5.1** (all compile with the .NET 10 SDK on Linux, `dotnet build`):
 
@@ -220,19 +220,15 @@ numbers); a `controls.cfg` made on Windows needs its wheel axes rebound on Linux
 ### 3.4 Toolchain (`IToolchain`, done)
 
 * Windows: `WindowsToolchain` = the WPF `GameSetup.EnsureTools` code (same URLs and checksums), `CanProvision` true.
-* Linux: `LinuxToolchain`, `CanProvision` false. `Check(toolsDir)` (≈100 ms here) reports:
-  clang (or `$CC`, as build.py), ld.lld (optional: build.py drops `--lto` without it, slower game), python3, and
-  for **SDL3, shaderc, Vulkan** a real test compile+link of a three-line program each (in parallel) — exactly what the
-  build needs regardless of distro layout; for playing: `libSDL3.so.0`, `libshaderc_shared.so.1`, `libvulkan.so.1`
-  loadable and a Vulkan ICD manifest (ignoring llvmpipe). Missing items come with one install command for the distro
-  family from `/etc/os-release` (`ID`, `ID_LIKE`):
-  * Fedora/RHEL/Nobara: `sudo dnf install clang lld python3 SDL3-devel libshaderc-devel vulkan-loader-devel vulkan-headers mesa-vulkan-drivers`
-    (names verified on Fedora 45); image-based Fedora (`/run/ostree-booted`): `sudo rpm-ostree install ...`
-  * Debian/Ubuntu/Mint/Pop: `sudo apt install clang lld python3 libsdl3-dev libshaderc-dev libvulkan-dev mesa-vulkan-drivers`
-  * Arch/Manjaro/EndeavourOS/CachyOS: `sudo pacman -S --needed clang lld python sdl3 shaderc vulkan-icd-loader vulkan-headers` (+ the GPU's vulkan driver)
-  * openSUSE: `sudo zypper install clang lld python3 SDL3-devel shaderc-devel vulkan-devel`
-  * otherwise a plain-language hint. `Provision` throws `ToolchainMissingException(report)`; the Setup page shows the
-    list and a copyable command (the launcher never runs sudo).
+* Linux: `LinuxToolchain`, `CanProvision` false (Setup shows the checklist). Without `$CC`, `Provision` downloads the
+  build kit into `tools/linux-kit` (`LinuxBuildKit`): Zig (ziglang.org, pinned version and SHA-256) and
+  `mnr-linux-kit-N.tar.xz` (this repository's `linux-kit-N` release; SDL3, shaderc and Vulkan loader built on Ubuntu
+  22.04 by `launcher/linux/build_kit.sh`; pinned SHA-256). `mnr-cc` runs `zig cc -target x86_64-linux-gnu.2.35` with
+  the kit's headers and libraries and `-Wl,-rpath,$ORIGIN`; `bin/ld.lld` is Zig's lld; build.py copies the kit's SDL3
+  and shaderc next to the game (`MNR_RUNTIME_LIBS`). The same on every distribution, SteamOS included (this replaced
+  the SteamOS-only sysroot download, which failed on some Steam Decks). `Check` reports the kit, python3 and, for
+  playing, `libvulkan.so.1` and a Vulkan ICD manifest (ignoring llvmpipe), with the distribution's install command
+  for those. With `$CC` set, the system's tools are checked instead: clang, ld.lld and a test compile+link per library.
 * `BuildProcess(toolsDir, recompDir, args)`: Windows `tools/python/python.exe -I build.py ...`; Linux
   `python3 -I build.py --target linux ...`. GameSetup keeps choosing `--game v111 --regen --lto --pgo-use ../mnr_race.profdata`.
 

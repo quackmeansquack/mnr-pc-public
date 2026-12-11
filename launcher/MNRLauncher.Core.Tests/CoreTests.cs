@@ -670,15 +670,22 @@ sealed class CoreTests(string tmp)
         var notes = CreationSync.Prepare(s).GetAwaiter().GetResult();
         http.Stop();
         Eq(notes.Count, 2, "sync: two things done: " + string.Join(" | ", notes));
-        Check(notes.Any(n => n.Contains("Kart") && n.Contains("isn't on this server: set aside")), "sync: the unknown download is set aside");
+        Check(notes.Any(n => n.Contains("Kart") && n.Contains("isn't on this server: it's in your creations now")), "sync: the unknown download becomes the player's own (to share in the game)");
         Check(notes.Any(n => n.Contains("Mine") && n.Contains("in your creations again")), "sync: one's own creation is local again");
         Eq(Names(dl).Length, 0, "sync: the download's files are gone from DOWNLOAD");
-        var stash = Path.Combine(Paths.LauncherData, "server_creations", "_unavailable");
-        Eq(Directory.GetFiles(stash, "*", SearchOption.AllDirectories).Length, 3, "sync: its three files (cmd, sav, PNG) are in the stash");
+        Check(!Directory.Exists(Path.Combine(Paths.LauncherData, "server_creations", "_unavailable")), "sync: nothing set aside");
         Eq(s.CreationsServer, "127.0.0.1", "sync: server remembered");
         var local = Path.Combine(data, "LOCAL");
-        Eq(Names(local), new[] { "CHARACTER" }, "sync: the existing LOCAL/CHARACTER folder is reused, no 'Character' beside it");
-        Eq(Names(Path.Combine(local, "CHARACTER")), new[] { "00001388_Mine.CMD", "00001388_Mine.png", "00001388_Mine.sav" }, "sync: local copy (id 5000), the .CMD rewritten, the other files kept as they were named");
+        Check(Names(local).Contains("CHARACTER") && !Names(local).Contains("Character"), "sync: the existing LOCAL/CHARACTER folder is reused, no 'Character' beside it: " + string.Join(",", Names(local)));
+        var mine = Names(Path.Combine(local, "CHARACTER"));
+        Eq(mine.Length, 3, "sync: the character's three files are local: " + string.Join(",", mine));
+        Check(mine.Any(n => n.EndsWith("_Mine.CMD")) && mine.Any(n => n.EndsWith("_Mine.png")) && mine.Any(n => n.EndsWith("_Mine.sav")), "sync: the .CMD rewritten, the other files kept as they were named");
+        var kart = PathCase.Files(local, "*_Kart.CMD", true);
+        Eq(kart.Length, 1, "sync: the kart is local");
+        var kc = File.ReadAllBytes(kart[0]);
+        uint kid = (uint)(kc[0x60] << 24 | kc[0x61] << 16 | kc[0x62] << 8 | kc[0x63]);
+        Check(kid >= 5000 && kid <= 9999 && kc[0x8B] == 0, "sync: with a local id and state");
+        Check(CreationDownload.CmdCheck(kc) == ((ulong)(kc[0x58] << 24 | kc[0x59] << 16 | kc[0x5A] << 8 | kc[0x5B]) << 32 | (uint)(kc[0x5C] << 24 | kc[0x5D] << 16 | kc[0x5E] << 8 | kc[0x5F])), "sync: and re-signed");
         Eq(Names(up).Length, 0, "sync: nothing left in UPLOAD");
     }
 

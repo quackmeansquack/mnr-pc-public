@@ -209,6 +209,16 @@ def main():
     if args.lto and args.target == 'linux': lto_link.insert(0, '-fuse-ld=lld')   # (the system default, GNU ld, has no ThinLTO options)
     exe = args.exe or tg['exe']
     subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), '-g', *tg['ldflags'], *objs, *tg['libs'], '-o', os.path.join(OUT, exe)], check=True)
+    # the Linux build kit's SDL3 and shaderc go next to the game, which finds them there ($ORIGIN): nothing to install
+    kit_libs = os.environ.get('MNR_RUNTIME_LIBS') if args.target == 'linux' else None
+    if kit_libs:
+        for f in os.listdir(kit_libs):
+            if '.so' in f and not f.startswith('libvulkan'):   # (Vulkan: the system's loader, which finds the GPU driver)
+                dst = os.path.join(OUT, f)
+                if os.path.lexists(dst): os.remove(dst)
+                src = os.path.join(kit_libs, f)
+                if os.path.islink(src): os.symlink(os.readlink(src), dst)
+                else: shutil.copy2(src, dst)
     print(f'built {os.path.relpath(os.path.join(OUT, exe), HERE)} ({args.game}) from {len(sources)} sources in {time.time() - t0:.0f}s')
 
 

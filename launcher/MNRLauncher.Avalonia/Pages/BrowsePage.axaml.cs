@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using MNRLauncher.Core;
+using MNRLauncher.Core.Platform;
 
 namespace MNRLauncher.Pages;
 
@@ -42,8 +43,9 @@ public class BrowseRow : INotifyPropertyChanged
     }
 }
 
-/// <summary>Creations &gt; Browse online tab: browses the server's creations and downloads them. The listing and the pictures
-/// come from the internet: the pictures are downloaded in the background (a few at a time) and appear as they arrive.</summary>
+/// <summary>Creations &gt; Browse tab: the catalogue of the server the game plays on (the community archive and what
+/// players share in the game), searchable, by pack; downloads one creation or a whole pack the way the game does. The
+/// listing and the pictures come from the server: the pictures arrive in the background and appear as they do.</summary>
 public partial class BrowsePage : UserControl, IRefresh, IShotPage
 {
     /// <summary>The page's cached set of creation IDs that are currently installed in the game.</summary>
@@ -53,26 +55,31 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
     static HttpClient MakeHttp()
     {
         var h = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-        h.DefaultRequestHeaders.UserAgent.ParseAdd("MNRLauncher/1.0");
+        h.DefaultRequestHeaders.UserAgent.ParseAdd("MNR-PC/1.0 (+https://github.com/quackmeansquack/mnr-pc-public)");
         return h;
     }
 
-    RevivalApi api = new(MainWindow.Settings);
+    CatalogApi api = new(MainWindow.Settings);
+    string apiServer = "";
     int page = 1, total;
     const int PerPage = 24;
-    bool loaded;
+    bool loaded, packsLoaded, busy;
     Task loading = Task.CompletedTask;   // the listing being loaded (and its pictures)
     Task detailPicture = Task.CompletedTask;
     CancellationTokenSource? cancelPictures;
+    List<CatalogApi.Pack> packs = new();
 
     /// <summary>Creates the browse page.</summary>
     public BrowsePage() { InitializeComponent(); }
 
-    /// <summary>Refreshes the browse page: creates a new API client, updates the source description, and loads the listings asynchronously if not already loaded.</summary>
+    /// <summary>Refreshes the page: a new server (settings changed) starts over; otherwise the listing loads once.</summary>
     public void Refresh()
     {
-        api = new RevivalApi(MainWindow.Settings);
-        Source.Text = $"Creations shared on {new Uri(MainWindow.Settings.BrowserUrl).Host} (MNR Revival). “Download to game” downloads one the way the game does, from the server you play on (which copies it from MNR Revival first), credited to its creator.";
+        var server = CreationDownload.ServerBase(MainWindow.Settings);
+        if (server != apiServer) { apiServer = server; api = new CatalogApi(MainWindow.Settings); loaded = packsLoaded = false; }
+        Source.Text = $"Creations on {api.ServerName}, the server you play on: the community archive and what players share in the game. "
+                      + "“Download to game” puts one with your downloads, credited to its creator.";
+        ShowCounts();
         if (!loaded) { loaded = true; loading = Load(); }
     }
 
@@ -87,9 +94,38 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
     }
 
     string Type => TypeBox.SelectedIndex switch { 1 => "CHARACTER", 2 => "KART", 3 => "TRACK", _ => "ANY" };
+    string Sort => SortBox.SelectedIndex switch { 1 => "oldest", 2 => "name", 3 => "downloads", _ => "newest" };
+    string? Pack => PackBox.SelectedIndex > 0 && PackBox.SelectedIndex <= packs.Count ? packs[PackBox.SelectedIndex - 1].Name : null;
 
-    /// <summary>Loads the creations listing: searches or fetches downloads based on the user's filters, checks installation status, populates the UI
-    /// and starts the picture downloads. The returned task completes when the last picture has arrived.</summary>
+    /// <summary>How many of each type the game has, and a word when one is past what the game handles well.</summary>
+    void ShowCounts()
+    {
+        try
+        {
+            var n = CreationDownload.CountByType();
+            var over = n.Where(kv => kv.Value > CreationDownload.ComfortableLimit).Select(kv => Plural(kv.Key)).ToList();
+            Counts.Text = $"In your game: {n["CHARACTER"]:N0} characters, {n["KART"]:N0} karts, {n["TRACK"]:N0} tracks."
+                          + (over.Count > 0 ? $"  More than about {CreationDownload.ComfortableLimit} {string.Join(" or ", over)} can slow the game's menus: remove some you don't use (Installed and mine)." : "");
+        }
+        catch (Exception) { Counts.Text = ""; }
+    }
+    static string Plural(string type) => type switch { "CHARACTER" => "characters", "KART" => "karts", _ => "tracks" };
+
+    /// <summary>The archive's packs, for the pack picker (once per server).</summary>
+    async Task LoadPacks()
+    {
+        if (packsLoaded) return;
+        packsLoaded = true;
+        try { packs = (await api.Packs()).OrderBy(p => p.Name, new NaturalOrder()).ToList(); } catch (Exception) { packs = new(); }
+        var items = new List<string> { "All creations" };
+        items.AddRange(packs.Select(p => $"{p.Name}  ({p.Count:N0})"));
+        PackBox.ItemsSource = items;
+        PackBox.SelectedIndex = 0;
+        PackBox.IsEnabled = packs.Count > 0;
+    }
+
+    /// <summary>Loads a page of the catalogue with the current filters, checks which are installed, fills the gallery and
+    /// starts the picture downloads. The returned task completes when the last picture has arrived.</summary>
     async Task Load()
     {
         cancelPictures?.Cancel();
@@ -98,14 +134,15 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
         List<BrowseRow> rows;
         try
         {
-            var q = (Query.Text ?? "").Trim();
-            SearchResult r;
-            if (SortBox.SelectedIndex == 2)
-            {   // the downloads leaderboard has no text search: filter this page by name
-                r = await api.MostDownloaded(Type, page, PerPage);
-                if (q.Length > 0) r.Creations = r.Creations.Where(c => c.Name.Contains(q, StringComparison.OrdinalIgnoreCase) || c.Creator.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (!await api.Available())
+            {
+                Message.Text = $"{api.ServerName} has no creation catalogue: browse creations in the game instead.\n(Servers set up with this project's server patches have one.)";
+                PackBox.IsEnabled = PackButton.IsEnabled = false;
+                return;
             }
-            else r = await api.Search(q, Type, SortBox.SelectedIndex != 1, page, PerPage);
+            await LoadPacks();
+            if (cts.IsCancellationRequested) return;
+            var r = await api.Search((Query.Text ?? "").Trim(), Type, Sort, Pack, page, PerPage, cts.Token);
             if (cts.IsCancellationRequested) return;   // a newer search took over
             total = r.Total;
             InstalledCache = r.Creations.Where(c => { try { return CreationDownload.Installed(c.Id) != null; } catch (Exception) { return false; } }).Select(c => c.Id).ToHashSet();
@@ -113,9 +150,10 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
             List.ItemsSource = rows;
             ApplyColumns();
             int pages = Math.Max(1, (total + PerPage - 1) / PerPage);
-            PageInfo.Text = total == 0 ? "" : $"{total:N0} creations  ·  page {page} of {pages:N0}";
+            PageInfo.Text = total == 0 ? "" : $"{total:N0} creations  ·  page {page:N0} of {pages:N0}";
             Message.Text = r.Creations.Count == 0 ? "Nothing found." : "";
             Prev.IsEnabled = page > 1; Next.IsEnabled = page < pages;
+            PackButton.IsEnabled = Pack != null && !busy;
         }
         catch (Exception ex) { if (!cts.IsCancellationRequested) Message.Text = "Couldn't reach the server:\n" + ex.Message; return; }
         await LoadPictures(rows, cts.Token);
@@ -157,6 +195,58 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
     void List_SizeChanged(object? sender, SizeChangedEventArgs e) { Columns = Math.Max(1, (int)((e.NewSize.Width - 20) / 200)); ApplyColumns(); }
     void ApplyColumns() { if (List.ItemsPanelRoot is UniformGrid g) g.Columns = Columns; }
 
+    /// <summary>A random page of what the filters match.</summary>
+    void Random_Click(object? sender, RoutedEventArgs e)
+    {
+        int pages = Math.Max(1, (total + PerPage - 1) / PerPage);
+        page = Random.Shared.Next(1, pages + 1); loading = Load();
+    }
+
+    /// <summary>Downloads every creation of the chosen pack that isn't in the game yet, after saying how many of each
+    /// type that adds (and when that goes past what the game handles well).</summary>
+    async void DownloadPack_Click(object? sender, RoutedEventArgs e)
+    {
+        var pack = Pack;
+        if (pack == null || busy) return;
+        if (GameRunner.IsRunning) { await Dialogs.Message("Close the game first: it reads its creations when it starts.", "Download pack"); return; }
+        busy = true; PackButton.IsEnabled = false;
+        try
+        {
+            Counts.Text = "Getting the pack's list…";
+            var all = await api.PackContents(pack);
+            var todo = all.Where(c => { try { return CreationDownload.Installed(c.Id) == null; } catch (Exception) { return true; } }).ToList();
+            ShowCounts();
+            if (todo.Count == 0) { await Dialogs.Message($"Everything in {pack} is in your game already.", "Download pack"); return; }
+            var have = CreationDownload.CountByType();
+            var adds = todo.GroupBy(c => c.Type).ToDictionary(g => g.Key, g => g.Count());
+            var lines = adds.Select(kv => $"{kv.Value:N0} {Plural(kv.Key)} (you'd have {have.GetValueOrDefault(kv.Key) + kv.Value:N0})");
+            var over = adds.Where(kv => have.GetValueOrDefault(kv.Key) + kv.Value > CreationDownload.ComfortableLimit).Select(kv => Plural(kv.Key)).ToList();
+            var text = $"Download {todo.Count:N0} creations from {pack}?\n\n{string.Join("\n", lines)}"
+                       + (over.Count > 0 ? $"\n\nThat's more than about {CreationDownload.ComfortableLimit} {string.Join(" and ", over)}: the game's menus may get slow. You can remove creations later (Installed and mine)." : "");
+            if (!await Dialogs.Confirm(text, "Download pack", over.Count > 0 ? DialogIcon.Warning : DialogIcon.Question)) { ShowCounts(); return; }
+            int done = 0, failed = 0;
+            using var gate = new SemaphoreSlim(4);
+            await Task.WhenAll(todo.Select(async c =>
+            {
+                await gate.WaitAsync();
+                try { await CreationDownload.Install(MainWindow.Settings, c.Id); }
+                catch (Exception) { Interlocked.Increment(ref failed); }
+                finally
+                {
+                    gate.Release();
+                    int d = Interlocked.Increment(ref done);
+                    Dispatcher.UIThread.Post(() => Counts.Text = $"Downloading {pack}: {d:N0} of {todo.Count:N0}…");
+                }
+            }));
+            ShowCounts();
+            await Dialogs.Message($"Downloaded {todo.Count - failed:N0} creations from {pack}." + (failed > 0 ? $" {failed:N0} couldn't be downloaded." : "")
+                                  + " They're with your downloads the next time the game starts.", "Download pack");
+            loading = Load();
+        }
+        catch (Exception ex) { ShowCounts(); await Dialogs.Message("Couldn't download the pack: " + ex.Message, "Download pack", DialogIcon.Error); }
+        finally { busy = false; PackButton.IsEnabled = Pack != null; }
+    }
+
     /// <summary>Triggers a search with the current query and filters, resetting to page 1.</summary>
     void Search_Click(object? sender, RoutedEventArgs e) { page = 1; loading = Load(); }
     /// <summary>Handles Enter key press in the query box to trigger a search.</summary>
@@ -179,7 +269,7 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
         DetailName.Text = c.Name;
         DetailSummary.Text = c.Summary;
         DetailDesc.Text = c.Description ?? "";
-        DetailTags.Text = string.IsNullOrEmpty(c.Tags) ? "" : "Tags: " + c.Tags.Replace(",", ", ");
+        DetailTags.Text = c.Tags ?? "";
         ShowInstalled(c);
     }
 
@@ -202,8 +292,7 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
         if (List.ItemsSource is IEnumerable<BrowseRow> rows) foreach (var row in rows.Where(x => x.C.Id == c.Id)) row.Installed = stem != null;
     }
 
-    /// <summary>Downloads it as the game would from the server it plays on (CreationDownload): that server copies it from
-    /// MNR Revival first if it can, and the creation keeps its Revival id and creator.</summary>
+    /// <summary>Downloads it as the game would from the server it plays on (CreationDownload), credited to its creator.</summary>
     async void Download_Click(object? sender, RoutedEventArgs e)
     {
         if (List.SelectedItem is not BrowseRow r) return;
@@ -213,6 +302,7 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
             await CreationDownload.Install(MainWindow.Settings, r.C.Id, t => Dispatcher.UIThread.Post(() => DetailStatus.Text = t));
             InstalledCache.Add(r.C.Id);
             ShowInstalled(r.C);
+            ShowCounts();
             DetailStatus.Text = $"Downloaded. It's with your downloaded {r.C.TypeName.ToLowerInvariant()}s the next time the game starts, credited to {r.C.Creator}.";
         }
         catch (Exception ex) { DetailStatus.Text = "Download failed: " + ex.Message; DownloadButton.IsEnabled = true; }
@@ -222,7 +312,14 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
     void Remove_Click(object? sender, RoutedEventArgs e)
     {
         if (List.SelectedItem is not BrowseRow r) return;
-        try { CreationDownload.Remove(r.C.Id); InstalledCache.Remove(r.C.Id); ShowInstalled(r.C); DetailStatus.Text = "Removed from the game."; }
+        try { CreationDownload.Remove(r.C.Id); InstalledCache.Remove(r.C.Id); ShowInstalled(r.C); ShowCounts(); DetailStatus.Text = "Removed from the game."; }
         catch (Exception ex) { DetailStatus.Text = "Couldn't remove it: " + ex.Message; }
     }
+}
+
+/// <summary>Orders "Costume pack 2" before "Costume pack 10".</summary>
+sealed class NaturalOrder : IComparer<string>
+{
+    static string Key(string s) => System.Text.RegularExpressions.Regex.Replace(s, @"\d+", m => m.Value.PadLeft(8, '0'));
+    public int Compare(string? a, string? b) => string.Compare(Key(a ?? ""), Key(b ?? ""), StringComparison.OrdinalIgnoreCase);
 }

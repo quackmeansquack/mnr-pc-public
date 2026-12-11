@@ -1,221 +1,276 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
-using System.Threading.Tasks;
+using System.Text.Json;
 using System.Xml.Linq;
 using GameServer.Models;
 using GameServer.Models.PlayerData;
 using GameServer.Models.PlayerData.PlayerCreations;
 using GameServer.Utils;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.DependencyInjection;
-
-[assembly: HostingStartup(typeof(GameServer.Controllers.MnrPc.MnrPcStartup))]
 
 namespace GameServer.Controllers.MnrPc
 {
-    /// <summary>Creations from the MNR Revival server, mirrored here under the same id so a creation downloaded from
-    /// Revival is valid on this server too (the game checks every published creation it holds against the server it plays
-    /// on, and a stock PLGarage answers "ban" for ids it doesn't know). The server fetches the creation and its record from
-    /// Revival itself; clients only name an id, so nothing uploaded by a client is stored. Each creator gets an account here
-    /// named after their Revival username (no sign-in attached), which becomes theirs if they ever sign in with that name.
-    /// A creation's parent (the one it remixes) comes along, as on Revival. Ids for this server's own new creations start
-    /// far above Revival's (ALTER TABLE PlayerCreations AUTO_INCREMENT = 1000000): ids 10000-999999 are Revival's.</summary>
-    public static class MnrPcImport
+    /// <summary>The community archive: creations as the PS3 game saved them after downloading them from the original
+    /// servers (Data\Download\&lt;Type&gt;\&lt;id&gt;_&lt;NAME&gt;.CMD with its .SAV or .TRK and .PNG), put on this server
+    /// under their original ids so players can find and download them in the game and in the launcher.
+    ///
+    /// Each creation is checked first: the .CMD's magic, its id and type, and both of the game's CRC-64 checks (0x50 over
+    /// the .SAV/.TRK, 0x58 over the metadata), so nothing the game would reject goes on the server. Its creator gets an
+    /// account named after them (no sign-in attached; it becomes theirs if they ever sign in with that name). Ids below
+    /// 10000 are local creations and are skipped, as are ids already here.
+    ///
+    /// Nothing here talks to another server and nothing a client sends is stored: the import reads a folder on this
+    /// machine and is answered only on the server itself. The catalogue is public and read-only.</summary>
+    public static class MnrPcArchive
     {
-        public const int First = 10000, OwnFrom = 1000000;
-        static readonly string Revival = (Environment.GetEnvironmentVariable("MNRPC_REVIVAL_URL") ?? "https://mnrrevival.derole.net").TrimEnd('/');
-        static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
-        static readonly ConcurrentDictionary<string, (int n, DateTime since)> Recent = new();   // imports per client address per hour
-        static readonly ConcurrentDictionary<int, DateTime> Missing = new();   // ids Revival didn't have: not asked again for 10 minutes
-        static readonly object Lock = new();   // one import at a time (the game asks for a creation's record, data and picture at once)
-        public static readonly ConcurrentQueue<string> Log = new();   // recent imports, for the status page
+        public const int FirstServerId = 10000;
+        static readonly object Lock = new();
 
-        public static bool Mirrorable(int id) => id >= First && id < OwnFrom;
-
-        /// <summary>Counts an import against the client's hourly allowance; false when it is used up.</summary>
-        public static bool Allowed(string ip)
+        // ---- the .CMD (CreationMetaDataV7, big-endian; offsets are from the start of the file) ----
+        static uint U32(byte[] c, int o) => (uint)(c[o] << 24 | c[o + 1] << 16 | c[o + 2] << 8 | c[o + 3]);
+        static int? Rel(byte[] c, int o) { var v = U32(c, o); return v == 0 ? null : o + (int)v; }
+        static byte[] CString(byte[] c, int? at)
         {
-            var r = Recent.AddOrUpdate(ip, (1, DateTime.UtcNow), (_, v) => DateTime.UtcNow - v.since > TimeSpan.FromHours(1) ? (1, DateTime.UtcNow) : (v.n + 1, v.since));
-            return r.n <= 200;
+            if (at == null || at.Value >= c.Length) return Array.Empty<byte>();
+            int e = Array.IndexOf(c, (byte)0, at.Value);
+            return c.AsSpan(at.Value, (e < 0 ? c.Length : e) - at.Value).ToArray();
+        }
+        static string Str(byte[] c, int i) => Encoding.Latin1.GetString(CString(c, Rel(c, 0x98 + 4 * i)));
+
+        static readonly ulong[] Table = MakeTable();
+        static ulong[] MakeTable()
+        {
+            var t = new ulong[256];
+            for (ulong i = 0; i < 256; i++) { ulong c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? (c >> 1) ^ 0x95AC9329AC4BC9B5UL : c >> 1; t[i] = c; }
+            return t;
+        }
+        static ulong Crc64(ReadOnlySpan<byte> d, ulong crc = ulong.MaxValue)
+        {
+            foreach (var b in d) crc = Table[(crc ^ b) & 0xFF] ^ (crc >> 8);
+            return crc;
+        }
+        /// <summary>The game's metadata check at 0x58: CRC-64 chained over 0x50..0x8F (0x58..0x5F zeroed), the two
+        /// lists and the seven strings.</summary>
+        static ulong CmdCheck(byte[] c)
+        {
+            var blk = c.AsSpan(0x50, 0x40).ToArray(); Array.Clear(blk, 8, 8);
+            var crc = Crc64(blk);
+            foreach (var (ptr, cnt) in new[] { (0x90, 0x7C), (0x94, 0x80) })
+            {
+                var p = Rel(c, ptr); int n = (int)U32(c, cnt);
+                if (p != null && n > 0) crc = Crc64(c.AsSpan(p.Value, 4 * n), crc);
+            }
+            for (int ptr = 0x98; ptr < 0xB4; ptr += 4) crc = Crc64(CString(c, Rel(c, ptr)), crc);
+            return crc;
+        }
+        static bool Valid(byte[] cmd, byte[] data) =>
+            cmd.Length >= 0xB8 && U32(cmd, 0) == 0xBFDB1ACDu
+            && Crc64(data) == ((ulong)U32(cmd, 0x50) << 32 | U32(cmd, 0x54))
+            && CmdCheck(cmd) == ((ulong)U32(cmd, 0x58) << 32 | U32(cmd, 0x5C));
+
+        static readonly Dictionary<uint, (PlayerCreationType type, string ext)> Kinds = new()
+        {
+            [0] = (PlayerCreationType.KART, ".SAV"), [1] = (PlayerCreationType.TRACK, ".TRK"), [2] = (PlayerCreationType.CHARACTER, ".SAV"),
+        };
+
+        /// <summary>The server's data.bin: "CTH" 1, the body's and the .CMD's lengths (big-endian), the body, the .CMD.</summary>
+        static byte[] DataBin(byte[] body, byte[] cmd)
+        {
+            var o = new byte[12 + body.Length + cmd.Length];
+            o[0] = (byte)'C'; o[1] = (byte)'T'; o[2] = (byte)'H'; o[3] = 1;
+            void Put(int at, int v) { o[at] = (byte)(v >> 24); o[at + 1] = (byte)(v >> 16); o[at + 2] = (byte)(v >> 8); o[at + 3] = (byte)v; }
+            Put(4, body.Length); Put(8, cmd.Length);
+            body.CopyTo(o, 12); cmd.CopyTo(o, 12 + body.Length);
+            return o;
         }
 
-        /// <summary>Imports a creation (and its parent) from Revival. Returns an HTTP status and a short message.</summary>
-        public static (int code, string msg) Import(Database database, IUGCStorage storage, int id, int depth = 0)
+        public sealed class Report
         {
-            if (!Mirrorable(id)) return (400, "id");
+            public int Imported { get; set; }
+            public int Existing { get; set; }
+            public int Local { get; set; }
+            public int Invalid { get; set; }
+            public int Missing { get; set; }
+            public List<string> Problems { get; } = new();
+        }
+
+        /// <summary>Imports every creation under dir (any depth). pack names the collection they came from (kept in
+        /// mnrpc.packs.json beside the app for the launcher's catalogue); owner, when given, is the account the creations
+        /// are credited to instead of the creator named in each .CMD.</summary>
+        public static Report Import(Database database, IUGCStorage storage, string dir, string pack, string owner)
+        {
+            var report = new Report();
+            var ids = new List<int>();
             lock (Lock)
             {
-                if (Missing.TryGetValue(id, out var when) && DateTime.UtcNow - when < TimeSpan.FromMinutes(10)) return (404, "not on Revival");
-                XElement rec;
-                byte[] data, preview = null;
-                try
+                // (MariaDB compares names without regard to case: so does this, or "UFG" would become a second "ufg")
+                var accounts = new Dictionary<string, User>(StringComparer.OrdinalIgnoreCase);
+                foreach (var u0 in database.Users) accounts.TryAdd(u0.Username, u0);
+                var existing = database.PlayerCreations.Select(c => c.PlayerCreationId).ToHashSet();
+                // PLGarage numbers a new account "accounts other than ufg + 11" (Session.cs): keep to it, so the ids stay
+                // contiguous and a player signing in later gets the next free one
+                int nextUser = database.Users.Count(u => u.Username != "ufg") + 11;
+                if (database.Users.Any(u => u.UserId >= nextUser)) throw new InvalidOperationException("account ids aren't contiguous; import into a fresh database");
+                User Account(string name)
                 {
-                    rec = Record(id);
-                    if (rec == null) { Missing[id] = DateTime.UtcNow; return (404, "not on Revival"); }
-                    data = Http.GetByteArrayAsync($"{Revival}/player_creations/{id}/data.bin").Result;
-                    try { preview = Http.GetByteArrayAsync($"{Revival}/player_creations/{id}/preview_image.png").Result; } catch (Exception) { }
+                    name = (name ?? "").Trim();
+                    if (name.Length == 0) name = "Community";
+                    if (accounts.TryGetValue(name, out var u)) return u;   // "UFG" (the studio's own creations): the server's ufg account
+                    u = new User { UserId = nextUser++, Username = name, Quota = 30, CreatedAt = TimeUtils.Now, UpdatedAt = TimeUtils.Now, PolicyAccepted = false };
+                    database.Users.Add(u);
+                    accounts[name] = u;
+                    return u;
                 }
-                catch (Exception) { return (502, "Revival unreachable"); }
 
-                string A(string k) => (string)rec.Attribute(k) ?? "";
-                int I(string k) => int.TryParse(A(k), out var v) ? v : 0;
-                float F(string k) => float.TryParse(A(k), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : 0;
-                bool B(string k) => A(k) == "true";
-                DateTime D(string k) => DateTime.TryParse(A(k), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal, out var v) ? v : TimeUtils.Now;
-                T E<T>(string k) where T : struct => Enum.TryParse<T>(A(k), true, out var v) ? v : default;
-
-                if (A("platform") != "PS3" || !Enum.TryParse<PlayerCreationType>(A("player_creation_type"), out var type)
-                    || (type != PlayerCreationType.KART && type != PlayerCreationType.CHARACTER && type != PlayerCreationType.TRACK))
-                { Missing[id] = DateTime.UtcNow; return (400, "not an MNR PS3 character, kart or track"); }
-                if (data.Length < 12 || data[0] != 'C' || data[1] != 'T' || data[2] != 'H') return (400, "data");
-
-                var existing = database.PlayerCreations.FirstOrDefault(c => c.PlayerCreationId == id);
-                if (existing != null) return Same(storage, id, data) ? (200, "exists") : (409, "another creation has this id here");
-
-                var creator = Account(database, A("username"));
-                if (creator == null) return (400, "no creator");
-                var original = Account(database, A("original_player_username")) ?? creator;
-                var parentPlayer = Account(database, A("parent_player_username")) ?? creator;
-                int parent = Parent(database, storage, I("parent_creation_id"), depth);
-
-                var creation = new PlayerCreationData
+                int pending = 0;
+                foreach (var cmdPath in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)
+                             .Where(p => p.EndsWith(".CMD", StringComparison.OrdinalIgnoreCase)).OrderBy(p => p, StringComparer.Ordinal))
                 {
-                    PlayerCreationId = id, Name = A("name"), Description = A("description"), Type = type, Platform = Platform.PS3, IsMNR = true,
-                    Tags = A("tags"), AutoTags = "", UserTags = "", DLCKeys = A("dlc_keys"), RequiresDLC = A("dlc_keys").Length > 0,
-                    IsRemixable = B("is_remixable"), LongestHangTime = F("longest_hang_time"), LongestDrift = F("longest_drift"),
-                    TrackTheme = I("track_theme"), AutoReset = B("auto_reset"), AI = B("ai"), NumLaps = I("num_laps"),
-                    Speed = E<PlayerCreationSpeed>("speed"), RaceType = E<RaceType>("race_type"), WeaponSet = A("weapon_set"),
-                    Difficulty = E<PlayerCreationDifficulty>("difficulty"), BattleKillCount = I("battle_kill_count"), BattleTimeLimit = I("battle_time_limit"),
-                    BattleFriendlyFire = B("battle_friendly_fire"), NumRacers = I("num_racers"), MaxHumans = I("max_humans"),
-                    AssociatedItemIds = "", AssociatedUsernames = "", AssociatedCoordinates = "", IsTeamPick = false,
-                    LevelMode = I("level_mode"), ScoreboardMode = I("scoreboard_mode"), BestLapTime = F("best_lap_time"),
-                    CreatedAt = D("created_at"), FirstPublished = D("first_published"), LastPublished = D("last_published"), UpdatedAt = D("updated_at"),
-                    Version = Math.Max(1, I("version")), TrackId = id, PlayerId = creator.UserId, OriginalPlayerId = original.UserId,
-                    ParentPlayerId = parentPlayer.UserId, ParentCreationId = parent, HasPreview = preview != null
-                };
-                database.PlayerCreations.Add(creation);
+                    try
+                    {
+                        var cmd = File.ReadAllBytes(cmdPath);
+                        if (cmd.Length < 0xB8 || U32(cmd, 0) != 0xBFDB1ACDu || !Kinds.TryGetValue(U32(cmd, 0x84), out var kind))
+                        { report.Invalid++; Note(report, cmdPath, "not a creation's .CMD"); continue; }
+                        int id = (int)U32(cmd, 0x60);
+                        if (id < FirstServerId) { report.Local++; continue; }
+                        if (existing.Contains(id)) { report.Existing++; ids.Add(id); continue; }
+                        var stem = cmdPath[..^4];
+                        var body = FindFile(stem, kind.ext);
+                        if (body == null) { report.Missing++; Note(report, cmdPath, "no " + kind.ext); continue; }
+                        var data = File.ReadAllBytes(body);
+                        if (!Valid(cmd, data)) { report.Invalid++; Note(report, cmdPath, "checksums don't match"); continue; }
+                        // the preview: the big picture, or the small one when the big one is empty (some are 0 bytes)
+                        var picture = new[] { FindFile(stem, ".PNG"), FindFile(stem, "_SMALL.PNG") }.FirstOrDefault(p => p != null && new FileInfo(p).Length > 0);
+
+                        // the files first: a creation is listed only once its data is stored
+                        using (var bin = new MemoryStream(DataBin(data, cmd)))
+                        {
+                            if (picture != null) { using var png = File.OpenRead(picture); storage.SavePlayerCreation(id, bin, png); }
+                            else storage.SavePlayerCreation(id, bin);
+                        }
+
+                        var creator = Account(string.IsNullOrEmpty(owner) ? Str(cmd, 2) : owner);
+                        var original = string.IsNullOrEmpty(owner) ? Account(Str(cmd, 5).Length > 0 ? Str(cmd, 5) : Str(cmd, 2)) : creator;
+                        int parent = (int)U32(cmd, 0x68);
+                        var now = TimeUtils.Now;
+                        database.PlayerCreations.Add(new PlayerCreationData
+                        {
+                            PlayerCreationId = id, Name = Str(cmd, 0), Description = Str(cmd, 1), Type = kind.type, Platform = Platform.PS3, IsMNR = true,
+                            Tags = "", AutoTags = "", UserTags = "", DLCKeys = "", RequiresDLC = U32(cmd, 0x7C) > 0, IsRemixable = true,
+                            NumLaps = kind.type == PlayerCreationType.TRACK ? 3 : 0, NumRacers = kind.type == PlayerCreationType.TRACK ? 12 : 0,
+                            MaxHumans = kind.type == PlayerCreationType.TRACK ? 12 : 0, WeaponSet = "", AssociatedItemIds = "", AssociatedUsernames = "",
+                            AssociatedCoordinates = "", CreatedAt = now, FirstPublished = now, LastPublished = now, UpdatedAt = now,
+                            Version = Math.Max(1, (int)U32(cmd, 0x78)), TrackId = id, PlayerId = creator.UserId, OriginalPlayerId = original.UserId,
+                            ParentCreationId = parent >= FirstServerId ? parent : 0, ParentPlayerId = creator.UserId, HasPreview = picture != null,
+                        });
+                        existing.Add(id); ids.Add(id); report.Imported++;
+                        if (++pending >= 200) { database.SaveChanges(); pending = 0; }
+                    }
+                    catch (Exception e) { report.Invalid++; Note(report, cmdPath, e.Message); }
+                }
                 database.SaveChanges();
-                if (preview != null) storage.SavePlayerCreation(id, new MemoryStream(data), new MemoryStream(preview));
-                else storage.SavePlayerCreation(id, new MemoryStream(data));
-                var line = $"imported {type} {id} \"{creation.Name}\" by {creator.Username} from Revival" + (parent != 0 ? $" (remix of {parent})" : "");
-                Serilog.Log.Information($"[mnrpc] {line}");
-                Note(line);
-                return (200, "ok");
-            }
-        }
-
-        /// <summary>Fills in the parents of earlier imports that came without them. Returns how many were filled.</summary>
-        public static int Repair(Database database, IUGCStorage storage)
-        {
-            int n = 0;
-            foreach (var c in database.PlayerCreations.Where(c => c.PlayerCreationId >= First && c.PlayerCreationId < OwnFrom && c.ParentCreationId == 0).ToList())
-            {
-                XElement rec;
-                try { rec = Record(c.PlayerCreationId); } catch (Exception) { continue; }
-                if (rec == null || !int.TryParse((string)rec.Attribute("parent_creation_id"), out var p) || p == 0) continue;
-                int parent; lock (Lock) parent = Parent(database, storage, p, 0);
-                if (parent == 0) continue;
-                c.ParentCreationId = parent;
+                // a parent that isn't here is no parent (the menus would point at nothing)
+                var all = database.PlayerCreations.Select(c => c.PlayerCreationId).ToHashSet();
+                foreach (var c in database.PlayerCreations.Where(c => c.ParentCreationId != 0).ToList())
+                    if (!all.Contains(c.ParentCreationId)) c.ParentCreationId = 0;
                 database.SaveChanges();
-                var line = $"{c.PlayerCreationId} \"{c.Name}\": parent {parent} filled in";
-                Serilog.Log.Information($"[mnrpc] {line}");
-                Note(line); n++;
+                if (!string.IsNullOrWhiteSpace(pack)) SavePack(pack.Trim(), ids);
             }
-            return n;
+            Serilog.Log.Information($"[mnrpc] archive {dir}: {report.Imported} imported, {report.Existing} already here, {report.Local} local, {report.Invalid} invalid, {report.Missing} incomplete");
+            return report;
         }
 
-        /// <summary>The parent's id once it is on this server (imported if need be, at most 3 generations up), else 0.</summary>
-        static int Parent(Database database, IUGCStorage storage, int parent, int depth)
+        static string FindFile(string stem, string ext)
         {
-            if (parent == 0) return 0;
-            if (database.PlayerCreations.Any(c => c.PlayerCreationId == parent)) return parent;
-            if (depth >= 3 || !Mirrorable(parent)) return 0;
-            Import(database, storage, parent, depth + 1);   // (the lock is re-entrant)
-            return database.PlayerCreations.Any(c => c.PlayerCreationId == parent) ? parent : 0;
+            var dir = Path.GetDirectoryName(stem)!; var name = Path.GetFileName(stem) + ext;
+            return Directory.EnumerateFiles(dir).FirstOrDefault(f => string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase));
         }
+        static void Note(Report r, string path, string what) { if (r.Problems.Count < 50) r.Problems.Add($"{Path.GetFileName(path)}: {what}"); }
 
-        static XElement Record(int id)
+        // ---- packs: which collection each creation came from (the launcher offers them as a whole) ----
+        static string PacksFile => Path.Combine(AppContext.BaseDirectory, "mnrpc.packs.json");
+        public static Dictionary<string, List<int>> Packs()
         {
-            using var r = Http.GetAsync($"{Revival}/player_creations/{id}.xml").Result;
-            if (!r.IsSuccessStatusCode) return null;
-            var xml = XDocument.Parse(r.Content.ReadAsStringAsync().Result);
-            if ((string)xml.Root?.Element("status")?.Element("id") != "0") return null;
-            return xml.Root.Element("response")?.Element("player_creation");
+            try { return File.Exists(PacksFile) ? JsonSerializer.Deserialize<Dictionary<string, List<int>>>(File.ReadAllText(PacksFile)) ?? new() : new(); }
+            catch (Exception) { return new(); }
         }
-
-        static void Note(string line)
+        static void SavePack(string pack, List<int> ids)
         {
-            Log.Enqueue($"{DateTime.Now:yyyy-MM-dd HH:mm} {line}");
-            while (Log.Count > 50) Log.TryDequeue(out _);
-        }
-
-        /// <summary>The account named after a creator, made the way a first sign-in makes one (without a PSN/RPCN id, so
-        /// it becomes the player's when they sign in with that name).</summary>
-        static User Account(Database database, string name)
-        {
-            name = (name ?? "").Trim();
-            if (name.Length == 0 || name == "ufg") return null;
-            var u = database.Users.FirstOrDefault(x => x.Username == name);
-            if (u != null) return u;
-            u = new User
-            {
-                UserId = database.Users.Count(x => x.Username != "ufg") + 11, Username = name, Quota = 30,
-                CreatedAt = TimeUtils.Now, UpdatedAt = TimeUtils.Now, PolicyAccepted = false
-            };
-            database.Users.Add(u);
-            database.SaveChanges();
-            return u;
-        }
-
-        static bool Same(IUGCStorage storage, int id, byte[] d)
-        {
-            try
-            {
-                using var s = storage.LoadPlayerCreation(id, "data.bin");
-                if (s == null) return false;
-                using var ms = new MemoryStream(); s.CopyTo(ms);
-                return SHA256.HashData(ms.ToArray()).AsSpan().SequenceEqual(SHA256.HashData(d));
-            }
-            catch (Exception) { return false; }
+            var all = Packs();
+            all[pack] = ids.Distinct().OrderBy(i => i).ToList();
+            File.WriteAllText(PacksFile, JsonSerializer.Serialize(all));
         }
     }
 
     public class MnrPcController(Database database, IUGCStorage storage) : Controller
     {
+        /// <summary>What this server adds to stock PLGarage (the launcher reads it).</summary>
         [HttpGet]
         [Route("mnrpc/caps")]
-        public IActionResult Caps() => Content("mnrpc import 1", "text/plain");
+        public IActionResult Caps() => Content("mnrpc catalog 1", "text/plain");
 
+        static bool FromHere(HttpContext ctx) => IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress ?? IPAddress.None);
+
+        /// <summary>Imports the community archive (or any folder of downloaded creations) from a folder on this
+        /// machine: POST /mnrpc/archive/import?dir=/path&amp;pack=Name[&amp;owner=Username]. Answered on the server itself only.</summary>
         [HttpPost]
-        [Route("mnrpc/import")]
-        public IActionResult Import(int id)
+        [Route("mnrpc/archive/import")]
+        public IActionResult ArchiveImport(string dir, string pack, string owner)
         {
-            if (!MnrPcImport.Mirrorable(id)) return BadRequest("id");
-            if (!MnrPcImport.Allowed(HttpContext.Connection.RemoteIpAddress?.ToString() ?? "?")) return StatusCode(429, "too many imports this hour");
-            var (code, msg) = MnrPcImport.Import(database, storage, id);
-            return StatusCode(code, msg);
+            if (!FromHere(HttpContext)) return NotFound();
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return BadRequest("no such folder");
+            return Json(MnrPcArchive.Import(database, storage, dir, pack, owner));
         }
 
-        /// <summary>Parents for imports made before they came along (from this PC only).</summary>
-        [HttpPost]
-        [Route("mnrpc/repair")]
-        public IActionResult Repair()
+        /// <summary>The catalogue for the launcher: GET /mnrpc/catalog?query=&amp;type=KART|TRACK|CHARACTER&amp;sort=newest|
+        /// oldest|name|downloads&amp;pack=&amp;page=1&amp;per_page=24. Public and read-only: names, creators, descriptions and
+        /// counts of the creations this server shares (pictures at /player_creations/&lt;id&gt;/preview_image.png).</summary>
+        [HttpGet]
+        [Route("mnrpc/catalog")]
+        public IActionResult Catalog(string query, string type, string sort, string pack, int page = 1, int per_page = 24)
         {
-            if (!IPAddress.IsLoopback(HttpContext.Connection.RemoteIpAddress ?? IPAddress.None)) return NotFound();
-            return Content($"{MnrPcImport.Repair(database, storage)} filled in", "text/plain");
+            page = Math.Max(1, page); per_page = Math.Clamp(per_page, 1, 100);
+            var q = database.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3
+                && (c.Type == PlayerCreationType.KART || c.Type == PlayerCreationType.TRACK || c.Type == PlayerCreationType.CHARACTER)
+                && c.ModerationStatus != ModerationStatus.BANNED && c.ModerationStatus != ModerationStatus.ILLEGAL);
+            if (Enum.TryParse<PlayerCreationType>(type ?? "", true, out var t) && t is PlayerCreationType.KART or PlayerCreationType.TRACK or PlayerCreationType.CHARACTER)
+                q = q.Where(c => c.Type == t);
+            if (!string.IsNullOrWhiteSpace(pack))
+            {
+                var ids = MnrPcArchive.Packs().GetValueOrDefault(pack.Trim()) ?? new List<int>();
+                q = q.Where(c => ids.Contains(c.PlayerCreationId));
+            }
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                var s = query.Trim();
+                q = q.Where(c => c.Name.Contains(s) || c.Description.Contains(s) || c.Author.Username.Contains(s));
+            }
+            q = (sort ?? "").ToLowerInvariant() switch
+            {
+                "oldest" => q.OrderBy(c => c.PlayerCreationId),
+                "name" => q.OrderBy(c => c.Name),
+                "downloads" => q.OrderByDescending(c => c.Downloads.Count).ThenByDescending(c => c.PlayerCreationId),
+                _ => q.OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.PlayerCreationId),
+            };
+            int total = q.Count();
+            var rows = q.Skip((page - 1) * per_page).Take(per_page).Select(c => new
+            {
+                id = c.PlayerCreationId, name = c.Name, description = c.Description, type = c.Type.ToString(), creator = c.Author.Username,
+                downloads = c.Downloads.Count, created = c.CreatedAt, has_preview = c.HasPreview, requires_dlc = c.RequiresDLC,
+            }).ToList();
+            return Json(new { total, page, per_page, creations = rows });
         }
+
+        /// <summary>The collections the archive came in, with how many creations each has: GET /mnrpc/packs.</summary>
+        [HttpGet]
+        [Route("mnrpc/packs")]
+        public IActionResult Packs() => Json(MnrPcArchive.Packs().Select(p => new { name = p.Key, count = p.Value.Count }).OrderBy(p => p.name));
 
         /// <summary>The creation keyword tags and the chat filter, which stock PLGarage doesn't answer (the game then logs
         /// "failed to download profanity filter" and its tag lists stay empty). Taken from the game's own copies on the
@@ -252,7 +307,7 @@ namespace GameServer.Controllers.MnrPc
             return Content("<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + x.ToString(SaveOptions.DisableFormatting), "application/xml;charset=utf-8");
         }
 
-        /// <summary>A page for the server's owner (this PC and the home network only): players, creations, recent imports.</summary>
+        /// <summary>A page for the server's owner (this PC and the home network only): players online, creations, accounts.</summary>
         [HttpGet]
         [Route("mnrpc/status")]
         public IActionResult Status()
@@ -266,60 +321,16 @@ namespace GameServer.Controllers.MnrPc
             string H(object o) => WebUtility.HtmlEncode(o?.ToString() ?? "");
             var cutoff = TimeUtils.Now.AddMinutes(-5);
             var online = database.Sessions.Where(s => s.LastPing > cutoff).Select(s => s.User.Username).Distinct().ToList();
-            var players = database.Users.Where(u => u.Username != "ufg").ToList();
-            var creations = database.PlayerCreations.Where(c => c.PlayerCreationId >= MnrPcImport.First).Select(c => new { c.PlayerCreationId, c.Type }).ToList();
-            int mirrored = creations.Count(c => c.PlayerCreationId < MnrPcImport.OwnFrom), own = creations.Count - mirrored;
+            var counts = database.PlayerCreations.GroupBy(c => c.Type).Select(g => new { g.Key, n = g.Count() }).ToList();
             var s = new StringBuilder();
             s.Append("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>MNR server</title>");
             s.Append("<style>body{font:15px system-ui,sans-serif;margin:16px;max-width:760px;background:#fff;color:#111}@media(prefers-color-scheme:dark){body{background:#151515;color:#eee}}h2{margin-top:24px}li{margin:2px 0}</style>");
-            s.Append($"<h1>MNR server</h1><p>{H(DateTime.Now.ToString("yyyy-MM-dd HH:mm"))}</p>");
+            s.Append($"<h1>MNR server</h1><p>{H(DateTime.Now.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture))}</p>");
             s.Append($"<h2>Online now ({online.Count})</h2><ul>{string.Concat(online.Select(n => $"<li>{H(n)}</li>"))}</ul>");
-            s.Append($"<h2>Creations</h2><p>{own} shared here, {mirrored} from MNR Revival: {creations.Count(c => c.Type == PlayerCreationType.TRACK)} tracks, " +
-                     $"{creations.Count(c => c.Type == PlayerCreationType.KART)} karts, {creations.Count(c => c.Type == PlayerCreationType.CHARACTER)} characters.</p>");
-            s.Append($"<h2>Recent imports</h2><ul>{string.Concat(MnrPcImport.Log.Reverse().Select(l => $"<li>{H(l)}</li>"))}</ul>");
-            s.Append($"<h2>Accounts ({players.Count})</h2><ul>{string.Concat(players.OrderBy(u => u.UserId).Select(u => $"<li>{u.UserId} {H(u.Username)}</li>"))}</ul>");
+            s.Append($"<h2>Creations</h2><ul>{string.Concat(counts.Select(c => $"<li>{H(c.Key)}: {c.n}</li>"))}</ul>");
+            s.Append($"<h2>Packs</h2><ul>{string.Concat(MnrPcArchive.Packs().Select(p => $"<li>{H(p.Key)}: {p.Value.Count}</li>"))}</ul>");
+            s.Append($"<h2>Accounts</h2><p>{database.Users.Count()}</p>");
             return Content(s.ToString(), "text/html; charset=utf-8");
-        }
-    }
-
-    /// <summary>Imports a Revival creation the moment a player's game asks this server for it (a creation someone wears
-    /// in a lobby, a track a room picks), so nobody has to install it through the launcher first. Runs before PLGarage's
-    /// own handling of player_creations/&lt;id&gt;..., which then finds it.</summary>
-    public class MnrPcStartup : IHostingStartup
-    {
-        public void Configure(IWebHostBuilder builder) => builder.ConfigureServices(s => s.AddTransient<IStartupFilter, Filter>());
-
-        class Filter : IStartupFilter
-        {
-            public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app => { app.Use(OnTheFly); next(app); };
-        }
-
-        static readonly Regex CreationPath = new(@"^/player_creations/(\d+)(\.xml|/)", RegexOptions.Compiled);
-
-        static async Task OnTheFly(HttpContext ctx, Func<Task> next)
-        {
-            var m = HttpMethods.IsGet(ctx.Request.Method) ? CreationPath.Match(ctx.Request.Path.Value ?? "") : Match.Empty;
-            if (m.Success && int.TryParse(m.Groups[1].Value, out var id) && MnrPcImport.Mirrorable(id))
-            {
-                var db = ctx.RequestServices.GetService<Database>();
-                var storage = ctx.RequestServices.GetService<IUGCStorage>();
-                if (db != null && storage != null && !db.PlayerCreations.Any(c => c.PlayerCreationId == id)
-                    && MnrPcImport.Allowed(ctx.Connection.RemoteIpAddress?.ToString() ?? "?"))
-                    await Task.Run(() => MnrPcImport.Import(db, storage, id));
-            }
-            if ((ctx.Request.Path.Value ?? "").Contains("friends", StringComparison.OrdinalIgnoreCase))
-            {   // the friends' creations and leaderboards: request and answer logged (a friend's Download list came out empty, 2026-11-01)
-                var body = ctx.Response.Body; var copy = new MemoryStream(); ctx.Response.Body = copy;
-                try { await next(); }
-                finally
-                {
-                    copy.Position = 0; await copy.CopyToAsync(body); ctx.Response.Body = body;
-                    var text = Encoding.UTF8.GetString(copy.ToArray());
-                    Serilog.Log.Information($"[mnrpc] {ctx.Request.Method} {ctx.Request.Path}{ctx.Request.QueryString} -> {ctx.Response.StatusCode}, {copy.Length} bytes: {(text.Length > 400 ? text[..400] + "..." : text)}");
-                }
-                return;
-            }
-            await next();
         }
     }
 }

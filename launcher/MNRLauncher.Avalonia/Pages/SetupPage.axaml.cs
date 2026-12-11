@@ -31,7 +31,7 @@ public partial class SetupPage : UserControl, IRefresh, IShotPage
         if (checkTools)
         {
             ToolsPanel.IsVisible = true;
-            Intro.Text = "The PC version is made from your own copy of ModNation Racers: the US disc (BCUS98167) and its 1.11 update. Point the launcher at your files below, then press Set up. It copies the disc, installs your update package, checks that the C compiler and the libraries the build needs are installed (below) and builds the game on this PC, once: about 10 to 30 minutes. About 20 GB of free space is needed.";
+            Intro.Text = "The PC version is made from your own copy of ModNation Racers: the US disc (BCUS98167) and its 1.11 update. Point the launcher at your files below, then press Set up. It copies the disc, installs your update package, downloads the C compiler and the libraries the build needs (below) and builds the game on this PC, once: about 10 to 30 minutes. About 20 GB of free space is needed.";
         }
     }
 

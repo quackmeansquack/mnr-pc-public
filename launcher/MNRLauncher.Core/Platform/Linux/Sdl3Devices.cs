@@ -47,9 +47,10 @@ public sealed unsafe class Sdl3Devices : IJoysticks, IMicrophones
 
     public Sdl3Devices()
     {
-        foreach (var name in new[] { "libSDL3.so.0", "libSDL3.so", "SDL3" })
+        var kit = Path.Combine(GameSetup.ToolsDir, "linux-kit", "lib", "libSDL3.so.0");   // (the build kit's, which the game uses too)
+        foreach (var name in new[] { kit, "libSDL3.so.0", "libSDL3.so", "SDL3" })
             if (NativeLibrary.TryLoad(name, out lib)) break;
-        if (lib == 0) { Problem = "SDL3 isn't installed (libSDL3.so.0): the game needs it too. Open Setup to see how to install it."; return; }
+        if (lib == 0) { Problem = "SDL3 isn't there yet: Setup downloads it with the build tools."; return; }
         try
         {
             nint F(string n) => NativeLibrary.GetExport(lib, n);
