@@ -110,8 +110,25 @@ public partial class MainWindow : Window
         if (Paths.Installed) NavPlay.IsChecked = true; else NavUpdate.IsChecked = true;   // nothing installed yet: start at the installer
 #endif
         Closing += (_, _) => { try { Settings.Save(); } catch (Exception) { } };
-        if (!shotMode) Opened += async (_, _) => await CheckForUpdatesQuietly();
+        if (!shotMode) Opened += async (_, _) =>
+        {
+#if PUBLIC_EDITION
+            await RebuildIfOutdated();
+#endif
+            await CheckForUpdatesQuietly();
+        };
     }
+
+#if PUBLIC_EDITION
+    /// <summary>At start: an update brought new game source but the game wasn't rebuilt from it; offer the rebuild (Setup page).</summary>
+    async Task RebuildIfOutdated()
+    {
+        if (!await Task.Run(GameSetup.BuildOutdated)) return;
+        if (!await Dialogs.Confirm("An update brought new game code, but the game wasn't rebuilt from it, so it's still the old version.\n\nRebuild it now? It takes a few minutes.", "Rebuild the game")) return;
+        NavSetup.IsChecked = true;
+        if (made.GetValueOrDefault(NavSetup) is SetupPage sp) sp.StartRebuild();
+    }
+#endif
 
     /// <summary>The page factories of the sidebar entries (see the comment at the top of this file). The '// ----' rows keep each
     /// task's lines apart, so merging the three page ports doesn't conflict.</summary>

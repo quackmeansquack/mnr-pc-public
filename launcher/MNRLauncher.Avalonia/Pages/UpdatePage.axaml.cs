@@ -132,16 +132,11 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
                 Bar.Value = total > 0 ? 1000.0 * done / total : 0; Status.Text = text;
             }), cts!.Token));
             plan = null;
-            if (p.LauncherUpdate)
-            {
-                await Dialogs.Message("The launcher was updated and restarts now.", "Updated", DialogIcon.Information);
-                RestartLauncher();
-                return;
-            }
             Status.Text = "Installed and up to date.";
 #if PUBLIC_EDITION
             if (p.Packs.Count > 0 && GameSetup.DiscDone && GameSetup.UpdateDone)
-            {   // new runtime source: the game is built again (only what changed is recompiled)
+            {   // new runtime source: the game is built again (only what changed is recompiled), before a launcher update
+                // restarts the launcher (launchers up to v2026.12.11.2241 restarted first and never rebuilt)
                 try
                 {
                     await GameSetup.EnsureTools((t, f) => Dispatcher.UIThread.Post(() => Status.Text = t), cts!.Token);
@@ -155,6 +150,12 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
                 MainWindow.SetupChanged();
             }
 #endif
+            if (p.LauncherUpdate)
+            {
+                await Dialogs.Message("The launcher was updated and restarts now.", "Updated", DialogIcon.Information);
+                RestartLauncher();
+                return;
+            }
             FolderState.Text = Paths.Installed ? "The game is installed here." : "Nothing installed here yet.";
         }
         catch (OperationCanceledException) { Status.Text = "Cancelled (finished parts are kept; Check for updates continues)."; }

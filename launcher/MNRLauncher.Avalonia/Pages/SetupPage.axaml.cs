@@ -189,6 +189,9 @@ public partial class SetupPage : UserControl, IRefresh, IShotPage
         finally { Finish(); }
     }
 
+    /// <summary>Starts a rebuild as the Rebuild button does (MainWindow: the game is older than its source).</summary>
+    public void StartRebuild() { if (RebuildButton.IsEnabled) Rebuild_Click(null, new RoutedEventArgs()); }
+
     /// <summary>Recompiles the game from the already-installed files.</summary>
     async void Rebuild_Click(object? sender, RoutedEventArgs e)
     {

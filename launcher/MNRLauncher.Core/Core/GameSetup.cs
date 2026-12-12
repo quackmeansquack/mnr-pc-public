@@ -56,6 +56,50 @@ public static class GameSetup
     public static bool DiscDone => PathCase.FileExists(Path.Combine(Paths.GameData, "USRDIR", "EBOOT.BIN")) && PathCase.FileExists(Path.Combine(Paths.GameData, "PARAM.SFO"));
     public static bool UpdateDone => File.Exists(Paths.Eboot) && PathCase.FileExists(Path.Combine(Paths.InstalledUsrdir, "EBOOT.BIN"));
     public static bool BuildDone => File.Exists(Paths.GameExe);
+    /// <summary>Where a build records the fingerprint of the source it was made from (next to the game's exe).</summary>
+    static string BuiltFromFile => Path.Combine(Path.GetDirectoryName(Paths.GameExe)!, "built_from.sha256");
+
+    /// <summary>The files a build compiles from: the runtime source (re/recomp, not its build output), the function list and
+    /// the play profile.</summary>
+    static List<string> SourceFiles()
+    {
+        var files = Directory.EnumerateFiles(RecompDir).ToList();
+        foreach (var f in new[] { "functions_v111.tsv", "mnr_race.profdata" })
+            if (File.Exists(Path.Combine(Paths.ReDir, f))) files.Add(Path.Combine(Paths.ReDir, f));
+        files.Sort((a, b) => string.CompareOrdinal(Path.GetFileName(a), Path.GetFileName(b)));
+        return files;
+    }
+
+    /// <summary>SHA-256 over the names and contents of SourceFiles().</summary>
+    public static string SourceFingerprint()
+    {
+        using var h = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var f in SourceFiles())
+        {
+            h.AppendData(System.Text.Encoding.UTF8.GetBytes(Path.GetFileName(f) + "\0"));
+            h.AppendData(File.ReadAllBytes(f));
+        }
+        return Convert.ToHexString(h.GetHashAndReset());
+    }
+
+    /// <summary>The game is built, but from older source than is installed now (an update brought new source and the game
+    /// wasn't rebuilt: launchers up to v2026.12.11.2241 restarted for their own update before rebuilding). Builds record what
+    /// they were made from; a build from before that record is outdated when a source file is newer than the exe (and else
+    /// gets the record now).</summary>
+    public static bool BuildOutdated()
+    {
+        if (!RuntimePresent || !BuildDone) return false;
+        try
+        {
+            if (File.Exists(BuiltFromFile)) return File.ReadAllText(BuiltFromFile).Trim() != SourceFingerprint();
+            var exe = File.GetLastWriteTimeUtc(Paths.GameExe);
+            if (SourceFiles().Any(f => File.GetLastWriteTimeUtc(f) > exe)) return true;
+            File.WriteAllText(BuiltFromFile, SourceFingerprint());
+            return false;
+        }
+        catch (Exception) { return false; }
+    }
+
     public static bool RuntimePresent => File.Exists(Path.Combine(RecompDir, "build.py")) && File.Exists(Path.Combine(RecompDir, "ppu2c.py"));
 
     /// <summary>Voice chat's codec: already taken out of a system update (firmware/libcelpdec.prx), or a system update file
@@ -194,7 +238,11 @@ public static class GameSetup
         for (; ; )
         {
             var (code, tail) = await RunBuild(pgo, profile, report, log, ct);
-            if (code == 0 && BuildDone) break;
+            if (code == 0 && BuildDone)
+            {
+                try { File.WriteAllText(BuiltFromFile, SourceFingerprint()); } catch (Exception) { }
+                break;
+            }
             if (pgo && tail.Contains("profile", StringComparison.OrdinalIgnoreCase))
             {   // e.g. "Unsupported instrumentation profile format version": an older clang than the one that made mnr_race.profdata
                 log("[launcher] the compiler can't use the PGO profile; building without it");

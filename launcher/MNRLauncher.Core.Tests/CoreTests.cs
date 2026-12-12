@@ -72,6 +72,7 @@ sealed class CoreTests(string tmp)
             ControlMapTests(); Reset();
             GameRunnerTests(); Reset();
             GameSetupTests(); Reset();
+            BuildOutdatedTests(); Reset();
             ThumbnailAndInstallerTests(); Reset();
             CreationStoreTests(); Reset();
             ModTests(); Reset();
@@ -413,6 +414,29 @@ sealed class CoreTests(string tmp)
         b.AddRange(BitConverter.GetBytes(val.Length)); b.AddRange(BitConverter.GetBytes(val.Length)); b.AddRange(BitConverter.GetBytes(0));
         b.AddRange(key); b.AddRange(val);
         return b.ToArray();
+    }
+
+    /// <summary>GameSetup.BuildOutdated: the game is older than the source installed now (an update that wasn't rebuilt).</summary>
+    void BuildOutdatedTests()
+    {
+        var rec = Path.Combine(root, "re", "recomp");
+        Write(Path.Combine(rec, "build.py")); Write(Path.Combine(rec, "ppu2c.py")); var host = Write(Path.Combine(rec, "host.c"), "old");
+        Check(!GameSetup.BuildOutdated(), "outdated: not built yet");
+        var exe = Write(Paths.GameExe);
+        var stamp = Path.Combine(Path.GetDirectoryName(Paths.GameExe)!, "built_from.sha256");
+        var t0 = DateTime.UtcNow.AddHours(-1);
+        foreach (var f in Directory.GetFiles(rec)) File.SetLastWriteTimeUtc(f, t0);
+        File.SetLastWriteTimeUtc(exe, t0.AddMinutes(5));
+        Check(!GameSetup.BuildOutdated(), "outdated: built after its source (no record)");
+        Check(File.Exists(stamp), "outdated: the record is made for a build from before records");
+        File.WriteAllText(host, "new");
+        Check(GameSetup.BuildOutdated(), "outdated: source changed since the recorded build");
+        File.WriteAllText(stamp, GameSetup.SourceFingerprint());
+        Check(!GameSetup.BuildOutdated(), "outdated: record matches");
+        File.Delete(stamp);
+        File.SetLastWriteTimeUtc(host, t0.AddMinutes(10));
+        Check(GameSetup.BuildOutdated(), "outdated: no record, source newer than the exe");
+        Check(!File.Exists(stamp), "outdated: no record written for an outdated build");
     }
 
     void GameSetupTests()
