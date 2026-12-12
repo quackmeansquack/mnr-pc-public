@@ -3414,6 +3414,380 @@ void career_unlock_tracks(uint32_t mgr) {
     printf("[career] unlock table 0x%08x: %d career tracks, %d newly unlocked (MNR_UNLOCK_TRACKS)\n", mgr, tracks, n);
 }
 
+#ifdef G_RACE_TYPE_LABELS
+/* ------------------------------------------------------------------ extra race types */
+/* The game has seven race types (0 Pure, 1 Action, 2 Last Kart Standing, 3 Time Trial, 4 Hot Seat, 5 Thug Race,
+ * 6 Score Attack: the order of the gameplay Lua's mode table and of the online event settings), but its race setup
+ * offers only Pure and Action. MNR_EXTRA_MODES=1 (launcher: "Experimental: extra race modes") offers all seven:
+ * UIScreenRaceSetup::populateList builds the race type list widget (label table +192 = G_RACE_TYPE_LABELS, highest
+ * index +200 = 1, value pointer +188 = screen+392) and clamps the saved choice to it; afterwards its label table and
+ * highest index are replaced and a saved extra choice is put back. The widgets hang in a ring at screen+752 (each one's
+ * link at widget+4: +0 previous, +4 next). Thug Race and Score Attack have no localized names, so they read in
+ * English. */
+static int extra_modes_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("MNR_EXTRA_MODES");
+        on = e && *e == '1';
+        if (on) printf("[modes] extra race types offered in race setup (MNR_EXTRA_MODES)\n");
+    }
+    return on;
+}
+void f_00714448_orig(ctx_t *restrict c);
+void hook_race_setup_list(ctx_t *c) {
+    uint32_t self = (uint32_t)c->r[3];
+    if (!extra_modes_on() || !self) { f_00714448_orig(c); return; }
+    static uint32_t labels;   /* guest const char *[7]; the UI thread only */
+    if (!labels) {
+        static const char *extra[] = {"$RACE_SETUP_TYPE_LAST_KART", "$RACE_SETUP_TIME_TRIAL", "$KARTPARK_HOT_SEAT",
+                                      "Thug Race", "Score Attack"};
+        uint32_t t = gmalloc(7 * 4);
+        st_u32(t, ld_u32(G_RACE_TYPE_LABELS));       /* the game's own Pure and Action labels */
+        st_u32(t + 4, ld_u32(G_RACE_TYPE_LABELS + 4));
+        for (unsigned i = 0; i < 5; i++) st_u32(t + 8 + 4 * i, gstrdup(extra[i], strlen(extra[i])));
+        labels = t;
+    }
+    uint32_t saved = ld_u32(self + 392);
+    f_00714448_orig(c);
+    uint32_t ring = self + 752, guard = 0;
+    for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
+        uint32_t w = n - 4;
+        if (ld_u32(w + 192) != G_RACE_TYPE_LABELS || ld_u32(w + 200) != 1) continue;
+        st_u32(w + 192, labels);
+        st_u32(w + 200, 6);
+        if (saved >= 2 && saved <= 6 && ld_u32(w + 188) == self + 392) st_u32(self + 392, saved);
+        static int nlog; if (nlog++ < 4) printf("[modes] race setup 0x%08x: race types 0-6 (current %u)\n", self, ld_u32(self + 392));
+        break;
+    }
+}
+
+/* Last Kart Standing: the game's lastKartStandingLogic is an empty placeholder (its body was removed; the mode table
+ * points the race type at the plain race logic), so the PC build supplies one, in Lua, run in the gameplay script's
+ * own state when a race mode's setup calls GameplayInitDriver (every mode does, once per kart). Each time the leader
+ * completes a lap (counted from its race progress), the last karts still racing are out (finished where they are):
+ * ceil((karts - 1) / laps) of them, at least one, so the field is down to one kart by the last lap (8 karts, 9 laps: one
+ * a lap, won after lap 7; 12 karts, 3 laps: four a lap). A kart reaching the finish finishes normally; so does the one
+ * kart left once all the others are out (the winner). GameplayUpdateLoop looked up its mode's logic before the setup ran, but it reads the
+ * global gameMode again every frame: during a Last Kart Standing setup that global is pointed at the new logic too.
+ * Installed whatever MNR_EXTRA_MODES says, so a player who joins such a race runs the same rules. */
+static const char lks_lua[] =
+    "if mnrLastKartLogic == nil then\n"
+    "  local function fresh() return {seen = {}, out = {}, pos = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"
+    "  mnrLastKart = fresh()\n"
+    "  local function logic(kart, id, modeData)\n"
+    "    local s = mnrLastKart\n"
+    "    local pct = GameplayUpdateAndGetPctComplete(kart, id, true)\n"
+    "    GameplayUpdateLapTimes(kart, id)\n"
+    "    local started = GameplayIsRaceStarted(kart)\n"
+    "    if started then s.started = true elseif s.started then s = fresh() mnrLastKart = s end\n"
+    "    s.frames = s.frames + 1\n"
+    "    if not s.seen[kart] then s.seen[kart] = true s.n = s.n + 1 end\n"
+    "    if s.out[kart] then return true end\n"
+    "    local pos = GameplayGetRacePosition(kart)\n"
+    "    s.pos[kart] = pos\n"
+    "    local lap = GameplayGetJustFinishedLap(kart, id)\n"
+    "    s.lastPos = pos s.lastLap = lap s.lastPct = pct\n"
+    "    if s.L == nil then s.L = GameplayGetNumLapsInRace() end\n"
+    "    if s.L ~= nil and s.L > 0 and pct > 0 then\n"
+    "      local done = pct * s.L\n"
+    "      done = done - done % 1\n"
+    "      if done > s.laps then s.laps = done end\n"
+    "    end\n"
+    "    if pct >= 1 or (started and s.n >= 2 and s.n - s.nout <= 1 and s.nout == s.done) then\n"
+    "      s.out[kart] = true s.nout = s.nout + 1\n"
+    "      GameplaySetRaceFinished(kart, id, true)\n"
+    "      return true\n"
+    "    end\n"
+    "    local target = 0\n"
+    "    if s.L ~= nil and s.L > 0 and s.laps < s.L then\n"
+    "      local per = ((s.n - 1) - (s.n - 1) % s.L) / s.L\n"
+    "      if (s.n - 1) % s.L > 0 then per = per + 1 end\n"
+    "      if per < 1 then per = 1 end\n"
+    "      target = per * s.laps\n"
+    "      if target > s.n - 1 then target = s.n - 1 end\n"
+    "    end\n"
+    "    if started and target > s.done then\n"
+    "      local worst = 0\n"
+    "      for k, p in pairs(s.pos) do\n"
+    "        if not s.out[k] and p > worst then worst = p end\n"
+    "      end\n"
+    "      if pos == worst then\n"
+    "        s.done = s.done + 1\n"
+    "        s.out[kart] = true s.nout = s.nout + 1\n"
+    "        s.lastOut = pos\n"
+    "        GameplaySetRaceFinished(kart, id, true, s.laps)\n"
+    "        return true\n"
+    "      end\n"
+    "    end\n"
+    "    return false\n"
+    "  end\n"
+    "  function mnrLastKartLogic(kart, id, modeData)\n"
+    "    local ok, r = pcall(logic, kart, id, modeData)\n"
+    "    if ok then return r end\n"
+    "    mnrLastKartErr = tostring(r)\n"
+    "    return false\n"
+    "  end\n"
+    "end\n"
+    "if GameModeList ~= nil and GameModeStartupList ~= nil then\n"
+    "  GameModeList.LastKartStanding = mnrLastKartLogic\n"
+    "  if modeStartup ~= nil and modeStartup == GameModeStartupList.LastKartStanding then gameMode = mnrLastKartLogic end\n"
+    "end\n";
+/* Last Kart Standing eliminations (see hook_kart_set_finished) */
+static int lks_elim_pending;
+static uint32_t lks_elim_comp[64]; static uint8_t lks_elim_done[64]; static int lks_elim_n;
+static void lks_fix_times(void);
+static uint64_t lks_last_init;
+static int lks_race, lks_karts, lks_finished, lks_hold, thug_race;   /* this race is Last Kart Standing; karts; karts finished or out; spectating */
+static uint8_t lks_elim_lap[64]; static int lks_pending_lap;   /* the leader's lap when each was knocked out */
+/* Runs a Lua chunk (source text) in L: returns 0, or the Lua error status (message logged). With want_str, the chunk's
+ * first result is copied to out (as text). The guest stack is left as it was. */
+static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint32_t name, char *out, size_t outn) {
+    c->r[3] = L; c->r[4] = src; c->r[5] = len; c->r[6] = name;
+    call_guest(c, G_LUAL_LOADBUFFER);
+    int st = (int)(int32_t)c->r[3];
+    if (st == 0) {
+        c->r[3] = L; c->r[4] = 0; c->r[5] = out ? 1 : 0; c->r[6] = 0;
+        call_guest(c, G_LUA_PCALL);
+        st = (int)(int32_t)c->r[3];
+    }
+    if (st == 0 && !out) return 0;
+    c->r[3] = L; c->r[4] = (uint64_t)(int64_t)-1; c->r[5] = 0;   /* the result, or the error message */
+    call_guest(c, G_LUA_TOLSTRING);
+    uint32_t m = (uint32_t)c->r[3];
+    const char *t = m ? (const char *)gp(m) : "?";
+    if (st != 0) { static int nerr; if (nerr++ < 5) printf("[modes] Lua error %d: %s\n", st, t); }
+    else if (out && outn) { strncpy(out, t, outn - 1); out[outn - 1] = 0; }
+    c->r[3] = L; c->r[4] = (uint64_t)(int64_t)-2;
+    call_guest(c, G_LUA_SETTOP);
+    return st;
+}
+/* (log) which mode's setup is running: GameplayUpdateLoop has just set the globals gameMode and modeStartup */
+static const char mode_name_lua[] =
+    "local n = '?' if GameModeStartupList ~= nil then for k, v in pairs(GameModeStartupList) do if v == modeStartup then n = k end end end "
+    "local g = '?' if GameModeList ~= nil then for k, v in pairs(GameModeList) do if v == gameMode then g = k end end end "
+    "return n .. ' (logic ' .. g .. (gameMode == mnrLastKartLogic and ', PC Last Kart Standing' or '') .. ')'";
+void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lua binding's C function */
+    static volatile uint32_t src, name, msrc;
+    uint32_t L = (uint32_t)c->r[3];
+    if (!L || getenv("MNR_LKS_OFF")) return;   /* (MNR_LKS_OFF: the game's own placeholder, for comparison) */
+    if (!src) {
+        name = gstrdup("=mnr_last_kart", 14);
+        msrc = gstrdup(mode_name_lua, sizeof mode_name_lua - 1);
+        PLAT_FENCE();
+        src = gstrdup(lks_lua, sizeof lks_lua - 1);
+        printf("[modes] Last Kart Standing logic installed in the gameplay Lua\n");
+    }
+    if (plat_tick_ms64() - lks_last_init > 5000) lks_elim_n = 0;   /* a new race */
+    lks_last_init = plat_tick_ms64();
+    ctx_t saved = *c;   /* the binding runs after this with its own arguments and stack */
+    lua_run_chunk(c, L, src, sizeof lks_lua - 1, name, NULL, 0);
+    static int nlog;
+    char m[96] = "";
+    if (lua_run_chunk(c, L, msrc, sizeof mode_name_lua - 1, name, m, sizeof m) == 0) {
+        if (nlog < 40) { nlog++; printf("[modes] race mode setup: %s\n", m); }
+        static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
+        uint64_t now = plat_tick_ms64();
+        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; }
+        last = now;
+        if (!strncmp(m, "LastKartStanding", 16)) { lks_race = 1; lks_karts++; }
+        thug_race = !strncmp(m, "ThugRace", 8);
+    }
+    *c = saved;
+}
+/* (log, MNR_LKS_LOG=1) the Last Kart Standing state every few seconds of a race: GameplayUpdateLapTimes(L), which the
+ * logic calls every frame for each kart */
+static const char lks_status_lua[] =
+    "local s = mnrLastKart if s == nil or gameMode ~= mnrLastKartLogic then return '' end "
+    "return string.format('karts %d out %d leader laps %d eliminated %d started %s frames %d | last kart: pos %s lap %s pct %s | err %s', "
+    "s.n, s.nout, s.laps, s.done, tostring(s.started), s.frames, tostring(s.lastPos), tostring(s.lastLap), tostring(s.lastPct), tostring(mnrLastKartErr))";
+void prehook_gameplay_lap_times(ctx_t *c) {
+    lks_fix_times();
+    static int on = -1;
+    if (on < 0) on = getenv("MNR_LKS_LOG") != NULL;
+    uint32_t L = (uint32_t)c->r[3];
+    if (!on || !L) return;
+    static uint64_t next; uint64_t now = plat_tick_ms64();
+    if (now < next) return;
+    next = now + 3000;
+    static volatile uint32_t src, name;
+    if (!src) { name = gstrdup("=mnr_lks_status", 15); PLAT_FENCE(); src = gstrdup(lks_status_lua, sizeof lks_status_lua - 1); }
+    ctx_t saved = *c;
+    char m[200] = "";
+    if (lua_run_chunk(c, L, src, sizeof lks_status_lua - 1, name, m, sizeof m) == 0 && *m) printf("[modes] Last Kart Standing: %s\n", m);
+    *c = saved;
+}
+/* Results order: the results list sorts karts by race time (race component +648, a float in seconds, written as the
+ * kart finishes), so karts knocked out early would top it. The logic finishes an eliminated kart with a fourth
+ * argument (GameplaySetRaceFinished(kart, id, true, n): the binding reads three); the race component that 0x59da80 then
+ * marks finished is remembered, and once its time is written (checked after the binding and on every
+ * GameplayUpdateLapTimes) it becomes 99:59 (5999 s) less a second per earlier elimination: eliminated karts rank after
+ * every kart still racing, the last one out first (the results show 99:59, 99:58, ... for them). */
+static void lks_fix_times(void) {
+    for (int i = 0; i < lks_elim_n; i++) {
+        if (lks_elim_done[i]) continue;
+        uint32_t u = ld_u32(lks_elim_comp[i] + 648); float t; memcpy(&t, &u, 4);
+        if (!(t > 0.f && t < 3000.f)) continue;
+        t = 5999.f - (float)i; memcpy(&u, &t, 4); st_u32(lks_elim_comp[i] + 648, u);
+        lks_elim_done[i] = 1;
+        static int nlog; if (nlog++ < 64) printf("[modes] Last Kart Standing: kart 0x%08x out %d%s, results time %.3f\n", lks_elim_comp[i], i + 1, i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", t);
+    }
+}
+void f_00575b08_orig(ctx_t *restrict c);
+void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L): the binding, then the time fix */
+    uint32_t L = (uint32_t)c->r[3];
+    if (L) {
+        ctx_t saved = *c;
+        c->r[3] = L; call_guest(c, G_LUA_GETTOP);
+        int top = (int)(int32_t)c->r[3];
+        *c = saved;
+        if (top == 4) {
+            lks_elim_pending = 1;
+            c->r[3] = L; c->r[4] = 4; call_guest(c, G_LUA_TOINTEGER);
+            lks_pending_lap = (int)(int32_t)c->r[3];
+            *c = saved;
+        }
+    }
+    if (lks_race) lks_finished++;
+    f_00575b08_orig(c);
+    lks_elim_pending = 0;
+    lks_fix_times();
+}
+void f_0059da80_orig(ctx_t *restrict c);
+void hook_kart_set_finished(ctx_t *c) {   /* (race component, finished) */
+    uint32_t comp = (uint32_t)c->r[3];
+    int fin = (int)(int32_t)c->r[4], elim = lks_elim_pending;
+    lks_elim_pending = 0;
+    f_0059da80_orig(c);
+    if (!elim || fin != 1 || !comp || lks_elim_n >= 64) return;
+    lks_elim_comp[lks_elim_n] = comp; lks_elim_done[lks_elim_n] = 0; lks_elim_lap[lks_elim_n] = (uint8_t)lks_pending_lap; lks_elim_n++;
+    lks_fix_times();
+}
+/* Spectating after a knockout: when the local player is out while karts are still racing, the post-race celebration
+ * (GameStateKart_PostRace_Celebration) takes its online path: OnEnter (0x4be274) sees race info +484 == 2 and opens the
+ * waiting screen (screen 14, UIScreenPostRaceWaiting), whose L1/R1 cycle the kart the camera follows. Its update
+ * (0x4be480), which offline counts down 3 s to the results once the local players are done, is held until every kart
+ * has finished or is out; then it starts that countdown. Race info: as the celebration reads it (0xF03E70: the state
+ * stack, entry +12, then +4). */
+static uint32_t lks_race_info(void) {
+    uint32_t g = ld_u32(0x00F03E70u); if (g < 0x10000) return 0;   /* the game state stack: its top state */
+    uint32_t a = ld_u32(g + 4 + 4 * ld_u32(g + 12)); if (a < 0x10000) return 0;
+    a = ld_u32(a + 4); return a < 0x10000 ? 0 : a;
+}
+void f_004be274_orig(ctx_t *restrict c);
+void hook_celebration_enter(ctx_t *c) {
+    uint32_t self = (uint32_t)c->r[3];
+    uint32_t info = lks_race_info();
+    if (lks_race) printf("[modes] Last Kart Standing: race over for this player (%d of %d karts in; race info 0x%08x, online %u, split %u)\n",
+                         lks_finished, lks_karts, info, info ? ld_u32(info + 484) : 0, info ? ld_u8(info + 751) : 0);
+    if (!lks_race || lks_finished >= lks_karts || !info || ld_u32(info + 484) == 2 || ld_u8(info + 751)) { lks_hold = 0; f_004be274_orig(c); return; }
+    uint32_t was = ld_u32(info + 484);
+    st_u32(info + 484, 2);
+    f_004be274_orig(c);
+    st_u32(info + 484, was);
+    lks_hold = 1;
+    printf("[modes] Last Kart Standing: out with %d of %d karts still racing: spectating (L1/R1 switch karts)%s\n",
+           lks_karts - lks_finished, lks_karts, ld_u32(self + 36) == info ? "" : " (race info differs!)");
+}
+void f_004be480_orig(ctx_t *restrict c);
+void hook_celebration_update(ctx_t *c) {
+    uint32_t self = (uint32_t)c->r[3];
+    if (lks_hold) {
+        if (lks_race && lks_finished < lks_karts) return;   /* still racing: keep watching */
+        lks_hold = 0;
+        st_u32(self + 28, 0);   /* the local-players-finished count: makes the update start its 3 s countdown */
+        printf("[modes] Last Kart Standing: every kart is in: results\n");
+    }
+    f_004be480_orig(c);
+}
+
+/* Online, the waiting state (GameStateKart_PostRace_Waiting) waits for every kart to finish (stage +28 = 0), sends
+ * the preliminary results (stage 1) and waits for the server's final results (stage 2: the results screen). Offline,
+ * spectating a Last Kart Standing race, there is no server: stage 1 goes straight on to 2. The karts still racing
+ * need their race scripts to keep running after the local race state has ended: GameplayFinishScriptCheck (0x57508c),
+ * which tells a kart's script to stop once its race component is cleared, answers false while spectating. */
+void f_004beadc_orig(ctx_t *restrict c);
+void hook_waiting_update(ctx_t *c) {
+    uint32_t self = (uint32_t)c->r[3];
+    f_004beadc_orig(c);
+    if (lks_hold && self && ld_u32(self + 28) == 1) {
+        st_u32(self + 28, 2);
+        lks_hold = 0;
+        printf("[modes] Last Kart Standing: every kart is in: results\n");
+    }
+}
+void f_0057508c_orig(ctx_t *restrict c);
+void hook_finish_script_check(ctx_t *c) {   /* GameplayFinishScriptCheck(L): (kart, id) -> stop? */
+    if (!lks_hold) { f_0057508c_orig(c); return; }
+    uint32_t L = (uint32_t)c->r[3];
+    c->r[4] = 0; call_guest(c, G_LUA_PUSHBOOLEAN);
+    (void)L;
+    c->r[3] = 1;
+}
+
+/* The waiting screen's "You finished Nth" (0x77ccc4) reads the local kart's race position (its race component +804, the
+ * component found as the game does: 0x47a69c(0), then 0x1b24a4 with the type at 0x14F3D10). A knocked-out player sees
+ * their Last Kart Standing place instead: karts less the number knocked out before them (the first out is last). */
+void f_0077ccc4_orig(ctx_t *restrict c);
+void hook_finish_place(ctx_t *c) {
+    if (!lks_hold || !lks_elim_n) { f_0077ccc4_orig(c); return; }
+    ctx_t saved = *c;
+    c->r[3] = 0; call_guest(c, 0x0047A69Cu);
+    uint32_t comp = 0;
+    if ((uint32_t)c->r[3]) {
+        c->r[3] = 0; call_guest(c, 0x0047A69Cu);
+        c->r[4] = ld_u32(0x014F3D10u); c->r[5] = 0; c->r[6] = 0; call_guest(c, 0x001B24A4u);
+        comp = (uint32_t)c->r[3];
+    }
+    *c = saved;
+    int i;
+    for (i = 0; i < lks_elim_n; i++) if (lks_elim_comp[i] == comp) break;
+    if (!comp || i == lks_elim_n) { f_0077ccc4_orig(c); return; }
+    uint32_t was = ld_u32(comp + 804);
+    st_u32(comp + 804, (uint32_t)(lks_karts - i));
+    printf("[modes] Last Kart Standing: knocked out %d of %d: shown as place %d\n", i + 1, lks_karts, lks_karts - i);
+    f_0077ccc4_orig(c);
+    st_u32(comp + 804, was);
+}
+
+/* Thug Race: each thug goes after its own player. An AI picks what to shoot or ram by scoring the karts around it, each
+ * score scaled by (1 - friend), where friend = 0x2a1240(me, other): its tuning's HumanFriendCoeff when either is a
+ * human, AIFriendCoeff otherwise (the racer's +80 is its player type: 1 local, 2 remote, 3 AI, 4 ghost). An AI runs
+ * on one PC only: offline that is the player's, online the room owner's PC that the server gave it to (Bombd hands out
+ * the AI in turn, so the players get the same number each). So in a Thug Race an AI is friendly (1) to every kart but
+ * the local player(s) on the PC that runs it, and not at all (0) to those: each player's thugs hunt that player. */
+void f_002a1240_orig(ctx_t *restrict c);
+void hook_ai_friend(ctx_t *c) {
+    uint32_t me = (uint32_t)c->r[3], other = (uint32_t)c->r[4];
+    static int off = -1; if (off < 0) off = getenv("MNR_THUG_FOCUS_OFF") != NULL;   /* to compare with the original game */
+    if (off || !thug_race || !me || !other || ld_u32(me + 80) != 3) { f_002a1240_orig(c); return; }
+    uint32_t t = ld_u32(other + 80);
+    c->f[1].d = t == 1 ? 0.0 : 1.0;
+    static unsigned seen[6], calls;
+    seen[t < 5 ? t : 5]++;
+    if (++calls % 200 == 1) printf("[modes] Thug Race: thugs scored karts: local players %u, remote %u, AI %u, other %u\n", seen[1], seen[2], seen[3], seen[0] + seen[4] + seen[5]);
+}
+
+/* The results row (0x77a338: r4 place, r5 entry, r6 name, r7 XP, r8 time, r9 gap, r10 best lap, all text): a knocked-out
+ * kart's 99:5x time reads "OUT" and its gap "lap N", the leader's lap when it went out. */
+void f_0077a338_orig(ctx_t *restrict c);
+void hook_results_row(ctx_t *c) {
+    uint32_t t = (uint32_t)c->r[8];
+    if (lks_elim_n && t >= 0x10000) {
+        const char *ts = (const char *)gp(t);
+        if (!strncmp(ts, "99:5", 4) && ts[4] >= '0' && ts[4] <= '9') {
+            int i = 5999 - (int)(atoi(ts) * 60 + atoi(ts + 3));   /* 99:59 - i */
+            static uint32_t out, lapstr[32];
+            if (!out) out = gstrdup("OUT", 3);
+            int lap = (i >= 0 && i < lks_elim_n) ? lks_elim_lap[i] : 0;
+            if (lap < 0 || lap > 31) lap = 0;
+            if (!lapstr[lap]) { char b[24]; int n = lap ? snprintf(b, sizeof b, "lap %d", lap) : snprintf(b, sizeof b, " "); lapstr[lap] = gstrdup(b, (size_t)n); }
+            c->r[8] = out; c->r[9] = lapstr[lap];
+        }
+    }
+    f_0077a338_orig(c);
+}
+#endif
+
 void prehook_lua_panic(ctx_t *c) {
     fprintf(stderr, "\n[lua] panic; recent C-API table lookups on this thread (oldest first):\n");
     for (unsigned n = 0; n < 16; n++) {

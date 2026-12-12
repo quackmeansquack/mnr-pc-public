@@ -16,7 +16,14 @@ Two open-source programs, plus the patch below:
 | PLGarage | The web side: sign-in, profiles, creations, leaderboards (TCP 10050) | [jackcaver/PLGarage](https://github.com/jackcaver/PLGarage) | `68a228b` |
 | Bombd | Matchmaking and the race rooms (TCP 10412, 10501, 10505, 10510, 10513, 10514, 13452; UDP 50002) | [ennuo/Bombd](https://github.com/ennuo/Bombd) | `d7ab87c` |
 
-Bombd is used unchanged. PLGarage gets one added file, and none of its own code is changed.
+PLGarage gets one added file, and none of its own code is changed. Bombd gets one small patch,
+`bombd/extra-race-modes.patch`, for the race types the launcher's "Experimental: extra race modes" option turns on:
+
+- **Results:** ModNation sends its race type as its own number (0 Pure, 1 Action, 2 Last Kart Standing, 3 Time Trial,
+  4 Hot Lap, 5 Thug Race, 6 Score Attack). Bombd read it as its karting race types, so Last Kart Standing results
+  were filed as battles. With the patch each type is filed under ModNation's own game type.
+- **Thug Race rooms:** the AI drivers Bombd adds to a room with AI on are all thugs (from its career list). Bombd already
+  shares the AI out between the players in turn, so each player gets the same number of thugs.
 
 ## The patch: `plgarage/MnrPcController.cs`
 
@@ -71,7 +78,8 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    ```bash
    python3 ~/srv/mnr/patch_plgarage.py /mnt/c/Users/<you>/Games/MNR/extracted/PS3_GAME/USRDIR/DATA
    cd ~/srv/PLGarage/GameServer && dotnet publish -c Release -o ~/srv/plgarage-app
-   cd ~/srv/Bombd && dotnet publish Bombd -c Release -o ~/srv/bombd-app
+   cd ~/srv/Bombd && git apply ~/srv/mnr/bombd/extra-race-modes.patch
+   dotnet publish Bombd -c Release -o ~/srv/bombd-app
    ```
    The DATA folder is in your own game copy, where the launcher set the game up.
 6. **Configure** (as root): `bash /home/mnr-server/srv/scripts/configure.sh <your public IP>`. It makes the

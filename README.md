@@ -64,6 +64,28 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
   `MNR_LOW_DETAIL=2` uses its three-player detail, lower still. The game needs a reasonably fast processor either
   way: the work of the PS3's own processors is now done by yours.
 
+## Extra race modes (experimental)
+
+Turn on **Settings > Game > Experimental: extra race modes** and race setup (single player, split screen and online
+rooms) offers five more race types:
+
+- **Time Trial, Hot Lap, Thug Race and Score Attack** are the game's own modes. Their code is still in the game, only
+  hidden from race setup; the option shows them again.
+  - **Time Trial:** endless timed laps against the ghost board.
+  - **Hot Lap:** one timed lap.
+  - **Thug Race:** an action race against thugs, the aggressive AI drivers of the career's thug races. Online, with
+    AI on, the server fills the room with thugs and shares them out evenly (8 racer slots with two players: three
+    each), and each player's thugs go after that player.
+  - **Score Attack:** no weapons; points for drifts, jumps and stunts, plus a bonus each lap.
+- **Last Kart Standing** was made from scratch for the PC version. Only its name was left in the game files (its rules
+  were an empty placeholder). Each time the leader completes a lap, the last karts still racing are knocked out, as
+  many as it takes to be down to one kart by the final lap: with 8 karts and 9 laps one a lap, with 12 karts and 3 laps
+  four a lap. A knocked-out player watches the rest of the race (L1/R1 switch karts), and the results, at the end,
+  show knocked-out karts as **OUT** with the lap they went out on.
+
+Players who join an online room with one of these modes need this version, but not the option. These modes were
+never finished or tested in the original game, so expect rough edges (split screen is untested so far).
+
 ## The MNR PC server
 
 The launcher plays on **mnr.quackcraft.net** by default: a private ModNation server (PLGarage for the web side,

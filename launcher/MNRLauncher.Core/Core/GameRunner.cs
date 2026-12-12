@@ -119,7 +119,7 @@ public static class GameRunner
     /// - MNR_RESOLUTION / MNR_ANISO / MNR_FXAA: Graphics settings
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
-    /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
+    /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX / MNR_EXTRA_MODES: Game feature flags
     /// - MNR_HOSTS: DNS host override (hostname=IP)
     /// - MNR_NET / MNR_P2P_PORT / MNR_NET_LOG / MNR_P2P_LOG: Online networking
     /// - MNR_NP_ID / MNR_NP_HELPER: RPCN authentication credentials
@@ -144,6 +144,7 @@ public static class GameRunner
         var (mods, patches) = ModManager.Environment(enabledMods);
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
+        if (s.ExtraRaceModes) env["MNR_EXTRA_MODES"] = "1";   // race setup offers all seven race types (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)
         try { CreationInstaller.UndoRemixPatches(); } catch (Exception) { }   // .CMD bytes an earlier launcher changed
         if (patches.Length > 0) env["MNR_MOD_PATCHES"] = patches;

@@ -36,6 +36,10 @@ public class Settings
     /// <summary>Unlock every career track. Used for online races where tracks must be unlocked.</summary>
     public bool UnlockAllTracks { get; set; }
 
+    /// <summary>Experimental: race setup offers all seven race types (Last Kart Standing, Time Trial, Hot Seat, Thug Race,
+    /// Score Attack besides Pure and Action) instead of two (MNR_EXTRA_MODES).</summary>
+    public bool ExtraRaceModes { get; set; }
+
     /// <summary>Open any downloaded creation in the studios regardless of creator restrictions.</summary>
     public bool AllowRemix { get; set; } = true;
 

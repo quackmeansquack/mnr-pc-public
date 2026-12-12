@@ -1,0 +1,91 @@
+diff --git a/Bombd/Core/SimServer.cs b/Bombd/Core/SimServer.cs
+index 2a4d87b..40252e4 100644
+--- a/Bombd/Core/SimServer.cs
++++ b/Bombd/Core/SimServer.cs
+@@ -516,8 +516,10 @@ public class SimServer
+         // AI are owned by players, if one player disconnects, their AI is destroyed,
+         // so distribute them between all players
+         List<string> playerNames = _players.Select(player => player.Username).ToList();
++        // MNR Thug Race (race type index 5): thugs only
++        string? aiProfile = IsModNation && (int)_raceSettings.Value.RaceType == 5 ? "THUG" : null;
+         _aiInfo.Value = _raceSettings.Value.AiEnabled ? 
+-            new AiInfo(Platform, playerNames, numAi) : new AiInfo(Platform);
++            new AiInfo(Platform, playerNames, numAi, aiProfile) : new AiInfo(Platform);
+ 
+         for (int i = 0; i < _aiInfo.Value.Count; ++i)
+         {
+@@ -1631,7 +1633,21 @@ public class SimServer
+ 
+         string gameType = "";
+ 
+-        switch (mode)
++        if (IsModNation)
++        {
++            // MNR's race type index (race setup order), not Bombd's karting enum
++            gameType = (int)mode switch
++            {
++                1 => "ONLINE_ACTION_RACE",
++                2 => "ONLINE_LKS_RACE",
++                3 => "ONLINE_TIME_TRIAL_RACE",
++                4 => "ONLINE_HOT_SEAT_RACE",
++                5 => "ONLINE_ACTION_RACE",   // Thug Race: no type of its own
++                6 => "SCORE_ATTACK",
++                _ => "ONLINE_PURE_RACE",
++            };
++        }
++        else switch (mode)
+         {
+             case RaceType.Pure:
+                 gameType = IsModNation ? "ONLINE_PURE_RACE" : "RACE";
+diff --git a/Bombd/Types/Network/Objects/AiInfo.cs b/Bombd/Types/Network/Objects/AiInfo.cs
+index aa1658d..2f0e37d 100644
+--- a/Bombd/Types/Network/Objects/AiInfo.cs
++++ b/Bombd/Types/Network/Objects/AiInfo.cs
+@@ -1,4 +1,4 @@
+-﻿using Bombd.Globals;
++using Bombd.Globals;
+ using Bombd.Helpers;
+ using Bombd.Serialization;
+ using Bombd.Types.Story;
+@@ -22,13 +22,13 @@ public class AiInfo : INetworkWritable
+             DataSet[i] = new NetAiData();
+     }
+     
+-    public AiInfo(Platform platform, IReadOnlyList<string> players, int count = MaxDataSize)
++    public AiInfo(Platform platform, IReadOnlyList<string> players, int count = MaxDataSize, string? profile = null)
+     {
+         Platform = platform;
+         Count = count;
+         
+         CareerData career = platform == Platform.ModNation ? Career.ModNation : Career.Karting;
+-        List<AiDefinition> definitions = career.GetRandomAi(count);
++        List<AiDefinition> definitions = career.GetRandomAi(count, profile);
+         for (int i = 0, player = 0; i < DataSet.Length; ++i, player++)
+         {
+             var ai = new NetAiData();
+diff --git a/Bombd/Types/Story/CareerData.cs b/Bombd/Types/Story/CareerData.cs
+index 2cd944f..68b5301 100644
+--- a/Bombd/Types/Story/CareerData.cs
++++ b/Bombd/Types/Story/CareerData.cs
+@@ -85,6 +85,21 @@ public class CareerData
+         return tracks;
+     }
+ 
++    public List<AiDefinition> GetRandomAi(int count, string? profile)
++    {
++        // only AI of this profile (MNR Thug Race: THUG), if there are enough of them
++        if (profile != null)
++        {
++            var pool = AiDefinitions.Where(ai => ai.Profile == profile).ToList();
++            if (pool.Count >= count)
++            {
++                var rng = new Random();
++                return pool.OrderBy(_ => rng.Next()).Take(count).ToList();
++            }
++        }
++        return GetRandomAi(count);
++    }
++
+     public List<AiDefinition> GetRandomAi(int count)
+     {
+         List<AiDefinition> definitions = new();

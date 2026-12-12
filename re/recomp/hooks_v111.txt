@@ -82,3 +82,27 @@ a59e0c prehook_game_printf pre
 8eba74 prehook_vm_1113 pre
 8e991c prehook_vm_1114 pre
 8e947c prehook_vm_1115 pre
+
+# Extra race types (MNR_EXTRA_MODES=1, launcher "Experimental: extra race modes"): UIScreenRaceSetup::populateList offers
+# all seven race types instead of Pure/Action (hook_race_setup_list in host.c)
+714448 hook_race_setup_list native
+
+# GameplayInitDriver (the Lua binding every race mode's setup calls, L in r3): installs the PC build's Last Kart Standing
+# logic in that Lua state (the game's own is an empty placeholder)
+5759e4 prehook_gameplay_init_driver pre
+# GameplayUpdateLapTimes (L in r3): MNR_LKS_LOG=1 logs the Last Kart Standing state every 3 s
+575448 prehook_gameplay_lap_times pre
+# GameplaySetRaceFinished (L in r3) and the race component's set-finished (0x59da80): Last Kart Standing eliminations
+# rank after the karts still racing
+575b08 hook_gameplay_set_race_finished native
+59da80 hook_kart_set_finished native
+# Spectating after a Last Kart Standing knockout: the post-race celebration takes its online path (waiting screen,
+# L1/R1 switch karts) and waits for the last kart; knocked-out karts read "OUT" in the results
+4be274 hook_celebration_enter native
+4be480 hook_celebration_update native
+77a338 hook_results_row native
+4beadc hook_waiting_update native
+57508c hook_finish_script_check native
+77ccc4 hook_finish_place native
+# Thug Race: thugs go after the player whose PC runs them
+2a1240 hook_ai_friend native

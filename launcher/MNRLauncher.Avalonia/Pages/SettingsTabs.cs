@@ -98,7 +98,7 @@ public abstract class SettingsSection : UserControl, IRefresh
     }
 }
 
-/// <summary>Game tab: frame rate, FPS display, controller, track unlock and remix permission.</summary>
+/// <summary>Game tab: frame rate, FPS display, controller, track unlock, remix permission and extra race modes.</summary>
 public class GameSettings : SettingsSection
 {
     /// <summary>Adds the game cards.</summary>
@@ -114,6 +114,8 @@ public class GameSettings : SettingsSection
              Toggle(S.UnlockAllTracks, v => S.UnlockAllTracks = v));
         Card("Allow remixing downloaded creations", "Open them in the studios and publish them to the server, for online races.",
              Toggle(S.AllowRemix, v => S.AllowRemix = v));
+        Card("Experimental: extra race modes", "Race setup also offers Time Trial, Hot Lap, Thug Race and Score Attack (the game's own modes, hidden in race setup) and Last Kart Standing (rebuilt for the PC version). Never finished in the original game; expect rough edges.",
+             Toggle(S.ExtraRaceModes, v => S.ExtraRaceModes = v));
     }
 }
 
