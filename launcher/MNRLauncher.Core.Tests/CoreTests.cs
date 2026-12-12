@@ -331,13 +331,13 @@ sealed class CoreTests(string tmp)
         Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT" }, "runner: default environment");
         Eq(env["MNR_HLE_LENIENT"], "1", "runner: lenient");
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
-                           UnlockAllTracks = true, AllowRemix = false, ExtraRaceModes = true, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
+                           UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
         env = GameRunner.Environment(s, []);
         Eq(env["MNR_FPS_CAP"], "60", "runner: fps cap"); Eq(env["MNR_NO_FPS"], "1", "runner: no fps"); Eq(env["MNR_MUTE"], "1", "runner: mute");
         Eq(env["MNR_GAME_LOG"], "1", "runner: game log"); Eq(env["MNR_SAVEDATA_LOG"], "1", "runner: savedata log");
         Eq(env["MNR_NO_XINPUT"], "1", "runner: controller off");
         Eq(env["MNR_RESOLUTION"], "1080", "runner: resolution"); Eq(env["MNR_ANISO"], "16", "runner: aniso"); Eq(env["MNR_FXAA"], "1", "runner: fxaa");
-        Eq(env["MNR_UNLOCK_TRACKS"], "1", "runner: unlock"); Eq(env["MNR_EXTRA_MODES"], "1", "runner: extra race modes"); Check(!env.ContainsKey("MNR_ALLOW_REMIX"), "runner: remix off");
+        Eq(env["MNR_UNLOCK_TRACKS"], "1", "runner: unlock"); Check(!env.ContainsKey("MNR_ALLOW_REMIX"), "runner: remix off");
         Eq(env["MNR_LOW_DETAIL"], "1", "runner: extra environment"); Eq(env["FOO"], "bar baz", "runner: extra environment trimmed");
         Check(!env.ContainsKey("noequals") && !env.ContainsKey("# comment"), "runner: bad extra lines skipped");
         Check(!env.ContainsKey("MNR_INPUT_CONFIG"), "runner: no input config before the Controls page saved one");

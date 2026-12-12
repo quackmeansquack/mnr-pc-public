@@ -3418,7 +3418,7 @@ void career_unlock_tracks(uint32_t mgr) {
 /* ------------------------------------------------------------------ extra race types */
 /* The game has seven race types (0 Pure, 1 Action, 2 Last Kart Standing, 3 Time Trial, 4 Hot Seat, 5 Thug Race,
  * 6 Score Attack: the order of the gameplay Lua's mode table and of the online event settings), but its race setup
- * offers only Pure and Action. MNR_EXTRA_MODES=1 (launcher: "Experimental: extra race modes") offers all seven:
+ * offers only Pure and Action. The PC version offers all seven (MNR_EXTRA_MODES=0 goes back to the game's two):
  * UIScreenRaceSetup::populateList builds the race type list widget (label table +192 = G_RACE_TYPE_LABELS, highest
  * index +200 = 1, value pointer +188 = screen+392) and clamps the saved choice to it; afterwards its label table and
  * highest index are replaced and a saved extra choice is put back. The widgets hang in a ring at screen+752 (each one's
@@ -3428,8 +3428,8 @@ static int extra_modes_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("MNR_EXTRA_MODES");
-        on = e && *e == '1';
-        if (on) printf("[modes] extra race types offered in race setup (MNR_EXTRA_MODES)\n");
+        on = !(e && *e == '0');
+        if (!on) printf("[modes] extra race types off (MNR_EXTRA_MODES=0): race setup offers Pure and Action only\n");
     }
     return on;
 }
@@ -3469,7 +3469,7 @@ void hook_race_setup_list(ctx_t *c) {
  * a lap, won after lap 7; 12 karts, 3 laps: four a lap). A kart reaching the finish finishes normally; so does the one
  * kart left once all the others are out (the winner). GameplayUpdateLoop looked up its mode's logic before the setup ran, but it reads the
  * global gameMode again every frame: during a Last Kart Standing setup that global is pointed at the new logic too.
- * Installed whatever MNR_EXTRA_MODES says, so a player who joins such a race runs the same rules. */
+ * Installed even with MNR_EXTRA_MODES=0, so a player who joins such a race runs the same rules. */
 static const char lks_lua[] =
     "if mnrLastKartLogic == nil then\n"
     "  local function fresh() return {seen = {}, out = {}, pos = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"

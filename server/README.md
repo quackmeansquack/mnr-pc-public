@@ -17,7 +17,7 @@ Two open-source programs, plus the patch below:
 | Bombd | Matchmaking and the race rooms (TCP 10412, 10501, 10505, 10510, 10513, 10514, 13452; UDP 50002) | [ennuo/Bombd](https://github.com/ennuo/Bombd) | `d7ab87c` |
 
 PLGarage gets one added file, and none of its own code is changed. Bombd gets one small patch,
-`bombd/extra-race-modes.patch`, for the race types the launcher's "Experimental: extra race modes" option turns on:
+`bombd/extra-race-modes.patch`, for the extra race types the PC version offers:
 
 - **Results:** ModNation sends its race type as its own number (0 Pure, 1 Action, 2 Last Kart Standing, 3 Time Trial,
   4 Hot Lap, 5 Thug Race, 6 Score Attack). Bombd read it as its karting race types, so Last Kart Standing results

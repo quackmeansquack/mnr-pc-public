@@ -66,11 +66,10 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
 
 ## Extra race modes (experimental)
 
-Turn on **Settings > Game > Experimental: extra race modes** and race setup (single player, split screen and online
-rooms) offers five more race types:
+Race setup (single player, split screen and online rooms) offers five more race types than the original game:
 
 - **Time Trial, Hot Lap, Thug Race and Score Attack** are the game's own modes. Their code is still in the game, only
-  hidden from race setup; the option shows them again.
+  hidden from race setup; the PC version shows them again.
   - **Time Trial:** endless timed laps against the ghost board.
   - **Hot Lap:** one timed lap.
   - **Thug Race:** an action race against thugs, the aggressive AI drivers of the career's thug races. Online, with
@@ -83,8 +82,9 @@ rooms) offers five more race types:
   four a lap. A knocked-out player watches the rest of the race (L1/R1 switch karts), and the results, at the end,
   show knocked-out karts as **OUT** with the lap they went out on.
 
-Players who join an online room with one of these modes need this version, but not the option. These modes were
-never finished or tested in the original game, so expect rough edges (split screen is untested so far).
+Players who join an online room with one of these modes need this version. These modes were never finished or tested
+in the original game, so expect rough edges (split screen is untested so far). To get the game's own race setup back
+(Pure and Action only), add `MNR_EXTRA_MODES=0` under Settings > Advanced > Extra environment switches.
 
 ## The MNR PC server
 
