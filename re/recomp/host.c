@@ -3464,7 +3464,8 @@ void hook_race_setup_list(ctx_t *c) {
 /* Last Kart Standing: the game's lastKartStandingLogic is an empty placeholder (its body was removed; the mode table
  * points the race type at the plain race logic), so the PC build supplies one, in Lua, run in the gameplay script's
  * own state when a race mode's setup calls GameplayInitDriver (every mode does, once per kart). Each time the leader
- * completes a lap (counted from its race progress), the last karts still racing are out (finished where they are):
+ * completes a lap (counted from its race progress), the last karts still racing are out (finished where they are; "last"
+ * by race progress too: on some Track Studio tracks GameplayGetRacePosition gives every kart the same value, the lap):
  * ceil((karts - 1) / laps) of them, at least one, so the field is down to one kart by the last lap (8 karts, 9 laps: one
  * a lap, won after lap 7; 12 karts, 3 laps: four a lap). A kart reaching the finish finishes normally; so does the one
  * kart left once all the others are out (the winner). GameplayUpdateLoop looked up its mode's logic before the setup ran, but it reads the
@@ -3472,7 +3473,7 @@ void hook_race_setup_list(ctx_t *c) {
  * Installed even with MNR_EXTRA_MODES=0, so a player who joins such a race runs the same rules. */
 static const char lks_lua[] =
     "if mnrLastKartLogic == nil then\n"
-    "  local function fresh() return {seen = {}, out = {}, pos = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"
+    "  local function fresh() return {seen = {}, out = {}, pos = {}, pct = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"
     "  mnrLastKart = fresh()\n"
     "  local function logic(kart, id, modeData)\n"
     "    local s = mnrLastKart\n"
@@ -3484,7 +3485,7 @@ static const char lks_lua[] =
     "    if not s.seen[kart] then s.seen[kart] = true s.n = s.n + 1 end\n"
     "    if s.out[kart] then return true end\n"
     "    local pos = GameplayGetRacePosition(kart)\n"
-    "    s.pos[kart] = pos\n"
+    "    s.pos[kart] = pos s.pct[kart] = pct\n"
     "    local lap = GameplayGetJustFinishedLap(kart, id)\n"
     "    s.lastPos = pos s.lastLap = lap s.lastPct = pct\n"
     "    if s.L == nil then s.L = GameplayGetNumLapsInRace() end\n"
@@ -3507,14 +3508,16 @@ static const char lks_lua[] =
     "      if target > s.n - 1 then target = s.n - 1 end\n"
     "    end\n"
     "    if started and target > s.done then\n"
-    "      local worst = 0\n"
-    "      for k, p in pairs(s.pos) do\n"
-    "        if not s.out[k] and p > worst then worst = p end\n"
+    "      local last = nil\n"
+    "      for k, p in pairs(s.pct) do\n"
+    "        if not s.out[k] and (last == nil or p < s.pct[last]) then last = k end\n"
     "      end\n"
-    "      if pos == worst then\n"
+    "      if last == kart then\n"
     "        s.done = s.done + 1\n"
     "        s.out[kart] = true s.nout = s.nout + 1\n"
     "        s.lastOut = pos\n"
+    "        local w = {} for k, p in pairs(s.pos) do w[#w + 1] = string.format('%s%d/%.3f', s.out[k] and 'x' or '', p, s.pct[k] or -1) end\n"
+    "        s.why = 'lap ' .. s.laps .. ' out pos ' .. pos .. ' pct ' .. string.format('%.3f', pct) .. ' of ' .. table.concat(w, ' ')\n"
     "        GameplaySetRaceFinished(kart, id, true, s.laps)\n"
     "        return true\n"
     "      end\n"
@@ -3599,7 +3602,8 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
 static const char lks_status_lua[] =
     "local s = mnrLastKart if s == nil or gameMode ~= mnrLastKartLogic then return '' end "
     "return string.format('karts %d out %d leader laps %d eliminated %d started %s frames %d | last kart: pos %s lap %s pct %s | err %s', "
-    "s.n, s.nout, s.laps, s.done, tostring(s.started), s.frames, tostring(s.lastPos), tostring(s.lastLap), tostring(s.lastPct), tostring(mnrLastKartErr))";
+    "s.n, s.nout, s.laps, s.done, tostring(s.started), s.frames, tostring(s.lastPos), tostring(s.lastLap), tostring(s.lastPct), tostring(mnrLastKartErr)) .. "
+    "(s.why and (' | last knock-out: ' .. s.why) or '')";
 void prehook_gameplay_lap_times(ctx_t *c) {
     lks_fix_times();
     static int on = -1;
@@ -3612,7 +3616,7 @@ void prehook_gameplay_lap_times(ctx_t *c) {
     static volatile uint32_t src, name;
     if (!src) { name = gstrdup("=mnr_lks_status", 15); PLAT_FENCE(); src = gstrdup(lks_status_lua, sizeof lks_status_lua - 1); }
     ctx_t saved = *c;
-    char m[200] = "";
+    char m[600] = "";
     if (lua_run_chunk(c, L, src, sizeof lks_status_lua - 1, name, m, sizeof m) == 0 && *m) printf("[modes] Last Kart Standing: %s\n", m);
     *c = saved;
 }
