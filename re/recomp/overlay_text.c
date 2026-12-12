@@ -318,3 +318,169 @@ void ovl_draw_text(ovl_canvas *c, const uint16_t *s, int len, int x, int y, int 
         }
     }
 }
+
+/* ---- the game's own fonts ----
+ * MNR's UI lettering (KartTitle, KartBody) lives in DATA/FE_KART/FONTS/MEGAFONT.GFX: a zlib-compressed Scaleform/SWF
+ * movie whose DefineFont3 tags hold each glyph as a shape (quadratic outlines, 20480 units per em, y down). They are
+ * read from the player's own game files at run time (nothing of them is shipped) and drawn with stb_truetype's
+ * rasteriser. */
+#include "png.h"   /* png_zlib_inflate */
+typedef struct { uint16_t code; int16_t adv; int nv; stbtt_vertex *v; } gglyph;
+typedef struct { int ok; int n; gglyph *g; int asc, desc; } gfont;
+static gfont gfonts[2];
+static int gf_tried;
+
+typedef struct { const uint8_t *d; size_t len, bit; } bitrd;
+static uint32_t br_u(bitrd *b, int n) {
+    uint32_t v = 0;
+    for (int i = 0; i < n; i++, b->bit++) v = (v << 1) | ((b->bit >> 3) < b->len ? (b->d[b->bit >> 3] >> (7 - (b->bit & 7))) & 1 : 0);
+    return v;
+}
+static int32_t br_s(bitrd *b, int n) { uint32_t v = br_u(b, n); return n && (v >> (n - 1)) ? (int32_t)v - (int32_t)(1u << n) : (int32_t)v; }
+static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static int gf_parse(gfont *f, const uint8_t *t, size_t len) {   /* a DefineFont3 tag body */
+    if (len < 8) return 0;
+    uint8_t fl = t[2]; size_t q = 5 + t[4];
+    if (!(fl & 0x08) || !(fl & 0x04) || !(fl & 0x80) || q + 2 > len) return 0;   /* wide offsets + wide codes + layout */
+    int ng = rd16(t + q); q += 2;
+    size_t base = q;
+    if (base + 4 * (size_t)ng + 4 > len) return 0;
+    size_t cto = rd32(t + base + 4 * (size_t)ng);
+    size_t ct = base + cto, lay = ct + 2 * (size_t)ng;
+    if (lay + 6 + 2 * (size_t)ng > len) return 0;
+    f->g = calloc((size_t)ng, sizeof *f->g); if (!f->g) return 0;
+    f->asc = (int16_t)rd16(t + lay); f->desc = (int16_t)rd16(t + lay + 2);
+    for (int i = 0; i < ng; i++) {
+        gglyph *g = &f->g[i];
+        g->code = rd16(t + ct + 2 * i); g->adv = (int16_t)rd16(t + lay + 6 + 2 * i);
+        size_t o = base + rd32(t + base + 4 * i), end = i + 1 < ng ? base + rd32(t + base + 4 * (i + 1)) : ct;
+        if (o >= len || end > len || end <= o) continue;
+        bitrd b = {t + o, end - o, 0};
+        int nf = (int)br_u(&b, 4), nl = (int)br_u(&b, 4), cap = 64, n = 0, open = 0;
+        stbtt_vertex *v = malloc(cap * sizeof *v);
+        int32_t x = 0, y = 0;
+        while (v && b.bit < b.len * 8) {
+            if (n + 2 > cap) { stbtt_vertex *nv = realloc(v, (cap *= 2) * sizeof *v); if (!nv) { free(v); v = NULL; break; } v = nv; }
+            memset(&v[n], 0, sizeof v[n]);
+            if (!br_u(&b, 1)) {
+                uint32_t s = br_u(&b, 5);
+                if (!s || (s & 16)) break;   /* end (fonts have no new style tables) */
+                if (s & 1) { int mb = (int)br_u(&b, 5); x = br_s(&b, mb); y = br_s(&b, mb); v[n].type = STBTT_vmove; v[n].x = (short)x; v[n].y = (short)-y; n++; open = 1; }
+                if (s & 2) br_u(&b, nf);
+                if (s & 4) br_u(&b, nf);
+                if (s & 8) br_u(&b, nl);
+                continue;
+            }
+            if (!open) { v[n].type = STBTT_vmove; v[n].x = (short)x; v[n].y = (short)-y; n++; open = 1; memset(&v[n], 0, sizeof v[n]); }
+            if (br_u(&b, 1)) {   /* straight edge */
+                int nb = (int)br_u(&b, 4) + 2;
+                if (br_u(&b, 1)) { x += br_s(&b, nb); y += br_s(&b, nb); }
+                else if (br_u(&b, 1)) y += br_s(&b, nb); else x += br_s(&b, nb);
+                v[n].type = STBTT_vline; v[n].x = (short)x; v[n].y = (short)-y; n++;
+            } else {             /* curve */
+                int nb = (int)br_u(&b, 4) + 2;
+                int32_t cx = x + br_s(&b, nb), cy = y + br_s(&b, nb); x = cx + br_s(&b, nb); y = cy + br_s(&b, nb);
+                v[n].type = STBTT_vcurve; v[n].cx = (short)cx; v[n].cy = (short)-cy; v[n].x = (short)x; v[n].y = (short)-y; n++;
+            }
+        }
+        g->v = v; g->nv = v ? n : 0;
+    }
+    f->n = ng; f->ok = 1;
+    return 1;
+}
+
+int ovl_game_font_load(const char *path) {
+    if (gf_tried) return gfonts[0].ok && gfonts[1].ok;
+    gf_tried = 1;
+    FILE *fp = path ? fopen(path, "rb") : NULL;
+    if (!fp) return 0;
+    uint8_t *raw = NULL; long n = 0;
+    if (fseek(fp, 0, SEEK_END) == 0) n = ftell(fp);
+    if (n > 16 && n < 16 * 1024 * 1024 && fseek(fp, 0, SEEK_SET) == 0 && (raw = malloc((size_t)n)) && fread(raw, 1, (size_t)n, fp) != (size_t)n) { free(raw); raw = NULL; }
+    fclose(fp);
+    if (!raw) return 0;
+    size_t dl = 0; uint8_t *d = NULL;
+    if ((raw[0] == 'C' || raw[0] == 'c') && raw[1] == 'F' && raw[2] == 'X') {
+        uint8_t *body = png_zlib_inflate(raw + 8, (size_t)n - 8, &dl);
+        if (body) { d = malloc(dl + 8); if (d) { memcpy(d, raw, 8); memcpy(d + 8, body, dl); dl += 8; } free(body); }
+    } else if (raw[0] == 'F' || raw[0] == 'G') { d = raw; raw = NULL; dl = (size_t)n; }
+    free(raw);
+    if (!d || dl < 21) { free(d); return 0; }
+    size_t p = 8 + ((5 + 4 * (d[8] >> 3) + 7) / 8) + 4;
+    while (p + 2 <= dl) {
+        uint16_t h = rd16(d + p); uint32_t tg = h >> 6, l = h & 63; p += 2;
+        if (l == 63) { if (p + 4 > dl) break; l = rd32(d + p); p += 4; }
+        if (p + l > dl) break;
+        if (tg == 75 && l > 6) {
+            const char *nm = (const char *)d + p + 5;
+            int which = !strncmp(nm, "KartTitle", 9) ? 0 : !strncmp(nm, "KartBody", 8) ? 1 : -1;
+            if (which >= 0 && !gfonts[which].ok) gf_parse(&gfonts[which], d + p, l);
+        }
+        if (!tg) break;
+        p += l;
+    }
+    free(d);
+    return gfonts[0].ok && gfonts[1].ok;
+}
+
+static const gglyph *gf_find(const gfont *f, uint32_t cp) {
+    if (cp == 0xA0) cp = ' ';
+    for (int i = 0; i < f->n; i++) if (f->g[i].code == cp) return &f->g[i];
+    return NULL;
+}
+static float gf_scale(int px) { return px / 20480.0f; }
+
+/* Width of text in a game font (which: 0 KartTitle, 1 KartBody); -1 when the font is not loaded. */
+int ovl_game_text_width(const uint16_t *s, int len, int px_height, int which) {
+    uint32_t cp[MAXCP];
+    if (which < 0 || which > 1 || !gfonts[which].ok) return -1;
+    int n = decode(s, len, cp); float w = 0, sc = gf_scale(px_height);
+    for (int i = 0; i < n; i++) { const gglyph *g = gf_find(&gfonts[which], cp[i]); if (!g) g = gf_find(&gfonts[which], '?'); if (g) w += g->adv * sc; }
+    return (int)(w + 0.5f);
+}
+
+/* Like ovl_draw_text, in a game font; returns 0 (draws nothing) when the font is not loaded. OVL_ELLIPSIS is honoured. */
+int ovl_game_draw_text(ovl_canvas *c, const uint16_t *s, int len, int x, int y, int w, int h, int px_height, int which, uint32_t argb, int flags) {
+    uint32_t cp[MAXCP + 3]; const gglyph *gl[MAXCP + 3]; float pen[MAXCP + 3];
+    if (which < 0 || which > 1 || !gfonts[which].ok || !c || !c->px || px_height <= 0 || w <= 0 || h <= 0) return 0;
+    const gfont *f = &gfonts[which];
+    if (!cov_lut[255]) for (int i = 0; i < 256; i++) cov_lut[i] = (uint8_t)(255.0 * pow(i / 255.0, 0.8) + 0.5);
+    int n = decode(s, len, cp); float sc = gf_scale(px_height), tot = 0;
+    for (int i = 0; i < n; i++) { gl[i] = gf_find(f, cp[i]); if (!gl[i]) gl[i] = gf_find(f, '?'); pen[i] = tot; tot += gl[i] ? gl[i]->adv * sc : 0; }
+    if ((flags & OVL_ELLIPSIS) && tot > (float)w) {
+        const gglyph *dot = gf_find(f, '.'); float dw = dot ? 3 * dot->adv * sc : 0;
+        while (n > 0 && pen[n - 1] + (gl[n - 1] ? gl[n - 1]->adv * sc : 0) + dw > (float)w) n--;
+        tot = n ? pen[n - 1] + (gl[n - 1] ? gl[n - 1]->adv * sc : 0) : 0;
+        for (int i = 0; i < 3 && dot; i++) { gl[n] = dot; pen[n] = tot; tot += dot->adv * sc; n++; }
+    }
+    int tx = x;
+    switch (flags & 3) { case OVL_CENTER: tx = x + (int)((w - tot) / 2); break; case OVL_RIGHT: tx = x + w - (int)(tot + 0.5f); break; default: break; }
+    int ascent = (int)(f->asc * sc + 0.5f), cell = ascent + (int)(f->desc * sc + 0.5f);
+    int base = ((flags & OVL_VCENTER) ? y + (h - cell) / 2 : y) + ascent;
+    int cx0 = x < 0 ? 0 : x, cy0 = y < 0 ? 0 : y, cx1 = x + w > c->w ? c->w : x + w, cy1 = y + h > c->h ? c->h : y + h;
+    for (int i = 0; i < n; i++) {
+        const gglyph *g = gl[i]; if (!g || g->nv < 2) continue;
+        float p = tx + pen[i]; int ix = (int)floorf(p); float sx = p - ix;
+        int mnx = 1 << 30, mny = 1 << 30, mxx = -(1 << 30), mxy = -(1 << 30);
+        for (int k = 0; k < g->nv; k++) {
+            int xs[2] = {g->v[k].x, g->v[k].type == STBTT_vcurve ? g->v[k].cx : g->v[k].x}, ys[2] = {g->v[k].y, g->v[k].type == STBTT_vcurve ? g->v[k].cy : g->v[k].y};
+            for (int e = 0; e < 2; e++) { if (xs[e] < mnx) mnx = xs[e]; if (xs[e] > mxx) mxx = xs[e]; if (ys[e] < mny) mny = ys[e]; if (ys[e] > mxy) mxy = ys[e]; }
+        }
+        int x0 = (int)floorf(mnx * sc + sx), x1 = (int)ceilf(mxx * sc + sx), y0 = (int)floorf(-mxy * sc), y1 = (int)ceilf(-mny * sc);
+        int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+        if (bw <= 0 || bh <= 0 || bw > 4096 || bh > 4096) continue;
+        uint8_t *bm = calloc((size_t)bw * bh, 1); if (!bm) continue;
+        stbtt__bitmap r = {bw, bh, bw, bm};
+        stbtt_Rasterize(&r, 0.35f, g->v, g->nv, sc, sc, sx, 0, x0, y0, 1, NULL);
+        int gx = ix + x0, gy = base + y0;
+        for (int j = 0; j < bh; j++) {
+            int py = gy + j; if (py < cy0 || py >= cy1) continue;
+            uint32_t *row = c->px + (size_t)py * c->stride;
+            for (int k = 0; k < bw; k++) { int pxx = gx + k, a = bm[(size_t)j * bw + k]; if (pxx < cx0 || pxx >= cx1 || !a) continue; blend_px(&row[pxx], argb, cov_lut[a]); }
+        }
+        free(bm);
+    }
+    return 1;
+}

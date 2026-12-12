@@ -26,4 +26,11 @@ int  ovl_text_width(const uint16_t *s, int len, int px_height, int bold);
  * bold = FW_SEMIBOLD or heavier; the colour's alpha scales the glyph coverage. */
 void ovl_draw_text(ovl_canvas *c, const uint16_t *s, int len, int x, int y, int w, int h, int px_height, int bold, uint32_t argb, int flags);
 
+/* The game's own UI fonts (0 KartTitle, 1 KartBody), read once from MEGAFONT.GFX at path; 1 when both loaded. */
+int  ovl_game_font_load(const char *path);
+/* Width in a game font, -1 when it is not loaded. */
+int  ovl_game_text_width(const uint16_t *s, int len, int px_height, int which);
+/* ovl_draw_text in a game font; 0 (nothing drawn) when it is not loaded. */
+int  ovl_game_draw_text(ovl_canvas *c, const uint16_t *s, int len, int x, int y, int w, int h, int px_height, int which, uint32_t argb, int flags);
+
 #endif

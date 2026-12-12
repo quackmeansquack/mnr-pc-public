@@ -70,8 +70,10 @@ Race setup (single player, split screen and online rooms) offers five more race 
 
 - **Time Trial, Hot Lap, Thug Race and Score Attack** are the game's own modes. Their code is still in the game, only
   hidden from race setup; the PC version shows them again.
-  - **Time Trial:** endless timed laps against the ghost board.
-  - **Hot Lap:** one timed lap.
+  - **Time Trial:** endless timed laps. Everyone else drives as a ghost (drawn see-through, no kart-to-kart
+    collisions), and the board top right shows each racer once, with their best lap.
+  - **Hot Lap:** one timed lap each, with the same ghosts and board. A player who is done watches the others
+    (L1/R1 switch karts), and the results with everyone's time come once the last kart is in.
   - **Thug Race:** an action race against thugs, the aggressive AI drivers of the career's thug races. Online, with
     AI on, the server fills the room with thugs and shares them out evenly (8 racer slots with two players: three
     each), and each player's thugs go after that player.
@@ -79,8 +81,10 @@ Race setup (single player, split screen and online rooms) offers five more race 
 - **Last Kart Standing** was made from scratch for the PC version. Only its name was left in the game files (its rules
   were an empty placeholder). Each time the leader completes a lap, the last karts still racing are knocked out, as
   many as it takes to be down to one kart by the final lap: with 8 karts and 9 laps one a lap, with 12 karts and 3 laps
-  four a lap. A knocked-out player watches the rest of the race (L1/R1 switch karts), and the results, at the end,
-  show knocked-out karts as **OUT** with the lap they went out on.
+  four a lap. Each knock-out is announced on screen (the racer's name and how many karts are left), and the
+  knocked-out kart disappears from the track, the minimap and the racer bar; the place and racer count on the HUD
+  count only karts still racing. A knocked-out player watches the rest of the race (L1/R1 switch karts), and the
+  results, at the end, show knocked-out karts as **OUT** with the lap they went out on.
 
 Players who join an online room with one of these modes need this version. These modes were never finished or tested
 in the original game, so expect rough edges (split screen is untested so far). To get the game's own race setup back

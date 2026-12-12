@@ -2191,6 +2191,38 @@ static void draw_hud(D3D11_VIEWPORT pic) {
     ID3D11DeviceContext_Draw(ctx, 3, 0);
 }
 
+/* A race announcement (host.c race_banner: "<name> is out!" in Last Kart Standing), top centre over the picture for
+ * 3 s, painted with overlay_text (race_banner_paint) into a texture */
+static ID3D11Texture2D *ban_tex; static ID3D11ShaderResourceView *ban_srv; static UINT ban_tw, ban_th; static uint32_t *ban_px;
+static void draw_banner(D3D11_VIEWPORT pic) {
+    char name[64]; int left = 0, age = 0;
+    if (!race_banner(name, sizeof name, &left, &age)) return;
+    UINT h = (UINT)(pic.Height * 0.10f); if (h < 40) h = 40;
+    UINT w = h * 6;
+    if (!ban_tex || ban_tw != w || ban_th != h) {
+        if (ban_srv) ID3D11ShaderResourceView_Release(ban_srv); if (ban_tex) ID3D11Texture2D_Release(ban_tex);
+        ban_srv = NULL; ban_tex = NULL; free(ban_px); ban_px = malloc((size_t)w * h * 4);
+        D3D11_TEXTURE2D_DESC d = {w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        if (!ban_px || FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &ban_tex))) { ban_tex = NULL; return; }
+        ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)ban_tex, NULL, &ban_srv);
+        ban_tw = w; ban_th = h;
+    }
+    if (!race_banner_paint(ban_px, (int)w, (int)h, name, left)) return;
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)ban_tex, 0, NULL, ban_px, w * 4, 0);
+    float slide = age < 200 ? (float)(200 - age) / 200.0f : 0.0f;   /* drops in */
+    D3D11_VIEWPORT vp = {pic.TopLeftX + (pic.Width - (float)w) / 2, pic.TopLeftY + pic.Height * 0.14f - slide * (float)h, (float)w, (float)h, 0, 1};
+    float sc[4] = {1, 1, 0, 0};
+    upload(blit_cb, sc, 16);
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, blit_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &ban_srv);
+    ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &blit_smp);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &blit_cb);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+}
+
 /* GPU time per frame: a disjoint query + a timestamp at each flip, read back 4 frames later */
 static void gpu_timing_flip(void) {
     enum { N = 6 };
@@ -2338,6 +2370,7 @@ void rsx_gpu_present(uint32_t buffer) {
     }
     draw_osk(vp);
     draw_hud(vp);
+    draw_banner(vp);
     bb_shot(s ? s->tex : NULL);
     {   LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
         IDXGISwapChain_Present(swap, 0, 0);

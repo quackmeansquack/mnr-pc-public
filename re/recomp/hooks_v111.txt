@@ -104,5 +104,11 @@ a59e0c prehook_game_printf pre
 4beadc hook_waiting_update native
 57508c hook_finish_script_check native
 77ccc4 hook_finish_place native
+# Last Kart Standing: a knocked-out kart leaves the HUD place, racer count and racer bar (host.c, hook_hud_*)
+784868 hook_hud_place native
+785170 hook_hud_racers native
+787838 hook_hud_racer_bar native
+# Time Trial leaderboard (top right): each name once, with its best time (host.c, hook_tt_leaderboard)
+78add0 hook_tt_leaderboard native
 # Thug Race: thugs go after the player whose PC runs them
 2a1240 hook_ai_friend native

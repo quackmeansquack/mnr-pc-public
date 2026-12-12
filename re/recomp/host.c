@@ -3473,7 +3473,7 @@ void hook_race_setup_list(ctx_t *c) {
  * Installed even with MNR_EXTRA_MODES=0, so a player who joins such a race runs the same rules. */
 static const char lks_lua[] =
     "if mnrLastKartLogic == nil then\n"
-    "  local function fresh() return {seen = {}, out = {}, pos = {}, pct = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"
+    "  local function fresh() return {seen = {}, out = {}, pos = {}, pct = {}, opct = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"
     "  mnrLastKart = fresh()\n"
     "  local function logic(kart, id, modeData)\n"
     "    local s = mnrLastKart\n"
@@ -3483,7 +3483,7 @@ static const char lks_lua[] =
     "    if started then s.started = true elseif s.started then s = fresh() mnrLastKart = s end\n"
     "    s.frames = s.frames + 1\n"
     "    if not s.seen[kart] then s.seen[kart] = true s.n = s.n + 1 end\n"
-    "    if s.out[kart] then return true end\n"
+    "    if s.out[kart] then s.opct[kart] = pct return true end\n"
     "    local pos = GameplayGetRacePosition(kart)\n"
     "    s.pos[kart] = pos s.pct[kart] = pct\n"
     "    local lap = GameplayGetJustFinishedLap(kart, id)\n"
@@ -3534,14 +3534,52 @@ static const char lks_lua[] =
     "if GameModeList ~= nil and GameModeStartupList ~= nil then\n"
     "  GameModeList.LastKartStanding = mnrLastKartLogic\n"
     "  if modeStartup ~= nil and modeStartup == GameModeStartupList.LastKartStanding then gameMode = mnrLastKartLogic end\n"
+    "end\n"
+    /* Hot Lap (HotSeat): the game's logic never finishes the race (laps go on for ever); each kart is finished once it
+     * completes a lap */
+    "if mnrHotLapLogic == nil and GameModeList ~= nil and GameModeList.HotSeat ~= nil then\n"
+    "  local orig = GameModeList.HotSeat\n"
+    "  mnrHotLap = {done = {}, started = false, n = 0}\n"
+    "  local function logic(kart, id, modeData)\n"
+    "    local h = mnrHotLap\n"
+    "    local started = GameplayIsRaceStarted(kart)\n"
+    "    if started then h.started = true elseif h.started then h.done = {} h.started = false end\n"
+    "    if h.done[kart] then return true end\n"
+    "    local r = orig(kart, id, modeData)\n"
+    "    if r then return r end\n"
+    "    if started and GameplayGetJustFinishedLap(kart, id) then\n"
+    "      h.done[kart] = true h.n = h.n + 1\n"
+    "      GameplaySetRaceFinished(kart, id, true)\n"
+    "      return true\n"
+    "    end\n"
+    "    return false\n"
+    "  end\n"
+    "  function mnrHotLapLogic(kart, id, modeData)\n"
+    "    local ok, r = pcall(logic, kart, id, modeData)\n"
+    "    if ok then return r end\n"
+    "    mnrLastKartErr = 'hot lap: ' .. tostring(r)\n"
+    "    return false\n"
+    "  end\n"
+    "end\n"
+    "if mnrHotLapLogic ~= nil and GameModeStartupList ~= nil then\n"
+    "  GameModeList.HotSeat = mnrHotLapLogic\n"
+    "  if modeStartup ~= nil and modeStartup == GameModeStartupList.HotSeat then gameMode = mnrHotLapLogic end\n"
     "end\n";
 /* Last Kart Standing eliminations (see hook_kart_set_finished) */
 static int lks_elim_pending;
 static uint32_t lks_elim_comp[64]; static uint8_t lks_elim_done[64]; static int lks_elim_n;
 static void lks_fix_times(void);
 static uint64_t lks_last_init;
-static int lks_race, lks_karts, lks_finished, lks_hold, thug_race;   /* this race is Last Kart Standing; karts; karts finished or out; spectating */
+static int lks_race, lks_karts, lks_finished, lks_hold, thug_race;   /* this race is Last Kart Standing (1) or Hot Lap (2: one
+                                                                      * lap each; a player who is done watches the rest too); karts; karts finished or out; spectating */
 static uint8_t lks_elim_lap[64]; static int lks_pending_lap;   /* the leader's lap when each was knocked out */
+static void lks_knocked_out(ctx_t *c, uint32_t comp);
+static int tt_race;
+static void tt_setup(ctx_t *c);
+static void tt_collisions_restore(void);
+static void tt_ghost_others(ctx_t *c);
+void hook_tt_leaderboard(ctx_t *c);
+static void lks_unhide_all(ctx_t *c);
 /* Runs a Lua chunk (source text) in L: returns 0, or the Lua error status (message logged). With want_str, the chunk's
  * first result is copied to out (as text). The guest stack is left as it was. */
 static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint32_t name, char *out, size_t outn) {
@@ -3590,22 +3628,29 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
         if (nlog < 40) { nlog++; printf("[modes] race mode setup: %s\n", m); }
         static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
         uint64_t now = plat_tick_ms64();
-        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; }
+        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); }
         last = now;
         if (!strncmp(m, "LastKartStanding", 16)) { lks_race = 1; lks_karts++; }
+        else if (!strncmp(m, "HotSeat", 7)) { lks_race = 2; lks_karts++; }   /* Hot Lap: the same waiting and spectating */
         thug_race = !strncmp(m, "ThugRace", 8);
+        tt_race = !strncmp(m, "TimeTrial", 9) || !strncmp(m, "HotSeat", 7);   /* (Hot Lap) */
+        if (tt_race) tt_setup(c);
     }
     *c = saved;
 }
 /* (log, MNR_LKS_LOG=1) the Last Kart Standing state every few seconds of a race: GameplayUpdateLapTimes(L), which the
  * logic calls every frame for each kart */
 static const char lks_status_lua[] =
+    "if mnrHotLapLogic ~= nil and gameMode == mnrHotLapLogic then return 'hot lap: karts finished ' .. mnrHotLap.n .. ' err ' .. tostring(mnrLastKartErr) end "
     "local s = mnrLastKart if s == nil or gameMode ~= mnrLastKartLogic then return '' end "
     "return string.format('karts %d out %d leader laps %d eliminated %d started %s frames %d | last kart: pos %s lap %s pct %s | err %s', "
     "s.n, s.nout, s.laps, s.done, tostring(s.started), s.frames, tostring(s.lastPos), tostring(s.lastLap), tostring(s.lastPct), tostring(mnrLastKartErr)) .. "
-    "(s.why and (' | last knock-out: ' .. s.why) or '')";
+    "(s.why and (' | last knock-out: ' .. s.why) or '') .. "
+    "(function() local w = {} for k, p in pairs(s.opct) do w[#w + 1] = string.format('%.3f', p) end "
+    "return #w > 0 and (' | out karts now at ' .. table.concat(w, ' ')) or '' end)()";
 void prehook_gameplay_lap_times(ctx_t *c) {
     lks_fix_times();
+    if (tt_race) { static uint64_t nt; uint64_t t = plat_tick_ms64(); if (t >= nt) { nt = t + 500; ctx_t sv = *c; tt_setup(c); tt_ghost_others(c); *c = sv; } }
     static int on = -1;
     if (on < 0) on = getenv("MNR_LKS_LOG") != NULL;
     uint32_t L = (uint32_t)c->r[3];
@@ -3665,6 +3710,9 @@ void hook_kart_set_finished(ctx_t *c) {   /* (race component, finished) */
     if (!elim || fin != 1 || !comp || lks_elim_n >= 64) return;
     lks_elim_comp[lks_elim_n] = comp; lks_elim_done[lks_elim_n] = 0; lks_elim_lap[lks_elim_n] = (uint8_t)lks_pending_lap; lks_elim_n++;
     lks_fix_times();
+    ctx_t after = *c;
+    lks_knocked_out(c, comp);
+    *c = after;
 }
 /* Spectating after a knockout: when the local player is out while karts are still racing, the post-race celebration
  * (GameStateKart_PostRace_Celebration) takes its online path: OnEnter (0x4be274) sees race info +484 == 2 and opens the
@@ -3753,6 +3801,293 @@ void hook_finish_place(ctx_t *c) {
     st_u32(comp + 804, was);
 }
 
+/* A knocked-out kart leaves the race for the karts still in it (as the game does for nothing else: a disconnected
+ * player's kart is removed). Race components: the game's list at 0x14F3D08 (link at +524), type 0x14F3D10. Players:
+ * 0x147DFEC -> +28 -> +88 + 4 * i (i < 42): +20 the kart object, +348 the name. Components of a kart: 0x1B24A4(object,
+ * type) (a kart's render component: type 0x14F4534, the result less 20).
+ * - The kart is hidden: its render component's Hide (vtable +40, 0x5EAE60: +1457 = 1 and every drawable off). The
+ *   minimap (0x466EB8) leaves out karts whose render component says they are not visible (vtable +48), so its icon goes
+ *   too. A new race shows any kart still hidden (Show, 0x5EAE94), in case its object is used again (restart).
+ * - The HUD's place (0x784868: the race component +804 of local player r5's slot, hud + 584 + 80 * r5 + 28) leaves out
+ *   the knocked-out karts placed ahead; its racer count (0x785170: race components whose player's KartData,
+ *   0x478954(object +64 -> +60), has byte +484 clear) leaves them out too (that byte is set while it counts).
+ * - The racer bar beside it (0x787838: slots at hud + 2036 + 252 * i, count hud + 1656) hides a slot whose race
+ *   component (slot +12) is empty: a knocked-out kart's is emptied while it updates.
+ * - An announcement over the picture: "<name> is out" (race_banner_*; drawn by rsx_d3d.c / rsx_vk_present.c). */
+static int lks_live(uint32_t *out, int max) {   /* the race components in the game's list */
+    int n = 0; uint32_t head = 0x014F3D08u, node = ld_u32(head + 4);
+    for (int g = 0; node && node != head && g < 128; g++, node = ld_u32(node + 4))
+        if (n < max) out[n++] = node - 524;
+    return n;
+}
+static int lks_is_out(uint32_t comp) {
+    for (int i = 0; i < lks_elim_n; i++) if (lks_elim_comp[i] == comp) return 1;
+    return 0;
+}
+static int lks_out_live(uint32_t *out, int max) {   /* knocked-out karts still in this race */
+    uint32_t live[128]; int nl = lks_live(live, 128), n = 0;
+    if (!lks_elim_n) return 0;
+    for (int i = 0; i < nl; i++) if (lks_is_out(live[i]) && n < max) out[n++] = live[i];
+    return n;
+}
+static uint32_t lks_player(int i) {
+    uint32_t m = ld_u32(0x0147DFECu); if (m < 0x10000) return 0;
+    m = ld_u32(m + 28); if (m < 0x10000) return 0;
+    uint32_t p = ld_u32(m + 88 + 4 * (uint32_t)i); return p < 0x10000 ? 0 : p;
+}
+static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at) {
+    c->r[3] = obj; c->r[4] = ld_u32(type_at); c->r[5] = 0; c->r[6] = 0;
+    call_guest(c, 0x001B24A4u);
+    return (uint32_t)c->r[3];
+}
+static uint32_t lks_hidden[64]; static int lks_nhidden;   /* render components hidden this race */
+static plat_rwlock_t race_banner_lock = PLAT_RWLOCK_INIT;
+static struct { uint32_t at; char name[48]; int left; } race_banners[8]; static int race_banner_next;
+static void lks_knocked_out(ctx_t *c, uint32_t comp) {
+    char name[48] = "A racer";
+    int hid = 0;
+    for (int i = 0; i < 42; i++) {
+        uint32_t p = lks_player(i); if (!p) continue;
+        uint32_t obj = ld_u32(p + 20); if (obj < 0x10000) continue;
+        if (lks_component(c, obj, 0x014F3D10u) != comp) continue;
+        const char *nm = (const char *)gp(p + 348); size_t k = 0;
+        for (; k < sizeof name - 1 && nm[k]; k++) name[k] = nm[k] >= 32 && nm[k] < 127 ? nm[k] : '?';
+        if (k) name[k] = 0;
+        uint32_t r = lks_component(c, obj, 0x014F4534u);
+        static int off = -1; if (off < 0) off = getenv("MNR_LKS_SHOW_OUT") != NULL;   /* (debug: leave them visible) */
+        if (r >= 0x10000 && !off) {
+            c->r[3] = r - 20; call_guest(c, 0x005EAE60u);
+            if (lks_nhidden < 64) lks_hidden[lks_nhidden++] = r - 20;
+            hid = 1;
+        }
+        break;
+    }
+    int left = lks_karts - lks_elim_n; if (left < 1) left = 1;
+    printf("[modes] Last Kart Standing: %s is out (%d left)%s\n", name, left, hid ? ", kart hidden" : ", kart not found");
+    plat_rwlock_lock(&race_banner_lock);
+    uint32_t now = plat_tick_ms32(), at = now;   /* one at a time: after the one before */
+    int prev = (race_banner_next + 7) % 8;
+    if (race_banners[prev].at && race_banners[prev].at + 3000 > at) at = race_banners[prev].at + 3000;
+    race_banners[race_banner_next].at = at ? at : 1;
+    snprintf(race_banners[race_banner_next].name, sizeof race_banners[0].name, "%s", name);
+    race_banners[race_banner_next].left = left;
+    race_banner_next = (race_banner_next + 1) % 8;
+    plat_rwlock_unlock(&race_banner_lock);
+}
+static void lks_unhide_all(ctx_t *c) {
+    if (!lks_nhidden) return;
+    for (int i = 0; i < 42; i++) {
+        uint32_t p = lks_player(i); if (!p) continue;
+        uint32_t obj = ld_u32(p + 20); if (obj < 0x10000) continue;
+        uint32_t r = lks_component(c, obj, 0x014F4534u);
+        if (r < 0x10000) continue;
+        for (int k = 0; k < lks_nhidden; k++)
+            if (lks_hidden[k] == r - 20 && ld_u8(r - 20 + 1457)) { c->r[3] = r - 20; call_guest(c, 0x005EAE94u); printf("[modes] Last Kart Standing: kart shown again\n"); }
+    }
+    lks_nhidden = 0;
+}
+/* The announcement (the renderers ask for it each frame): 1 while one is up, with its name, karts left and age (ms) */
+int race_banner(char *name, size_t cap, int *left, int *age) {
+    int got = 0; uint32_t now = plat_tick_ms32();
+    plat_rwlock_lock_shared(&race_banner_lock);
+    for (int k = 0; k < 8 && !got; k++) {
+        int i = (race_banner_next + k) % 8;
+        if (!race_banners[i].at || (int32_t)(now - race_banners[i].at) < 0 || now - race_banners[i].at >= 3000) continue;
+        snprintf(name, cap, "%s", race_banners[i].name); *left = race_banners[i].left; *age = (int)(now - race_banners[i].at); got = 1;
+    }
+    plat_rwlock_unlock_shared(&race_banner_lock);
+    {   static int saved; const char *bp = getenv("MNR_BANNER_BMP");   /* debug: the announcement as a picture, once */
+        if (bp && !saved && got) { saved = 1; int w = 720, h = 120; uint32_t *px = malloc((size_t)w * h * 4);
+            if (px && race_banner_paint(px, w, h, name, *left)) { FILE *f = fopen(bp, "wb"); if (f) {
+                uint32_t sz = (uint32_t)w * h * 4, off = 54, tot = off + sz, hs = 40, pl = 1 | (32u << 16), uw = (uint32_t)w, nh = (uint32_t)-(int32_t)h;
+                uint8_t hd[54] = {'B', 'M'}; memcpy(hd + 2, &tot, 4); memcpy(hd + 10, &off, 4); memcpy(hd + 14, &hs, 4);
+                memcpy(hd + 18, &uw, 4); memcpy(hd + 22, &nh, 4); memcpy(hd + 26, &pl, 4); memcpy(hd + 34, &sz, 4);
+                fwrite(hd, 1, 54, f); fwrite(px, 4, (size_t)w * h, f); fclose(f); } }
+            free(px); } }
+    if (!got && getenv("MNR_BANNER_TEST")) { snprintf(name, cap, "%s", getenv("MNR_BANNER_TEST")); *left = 5; *age = 1000; got = 1; }
+    return got;
+}
+#include "overlay_text.h"
+/* The announcement's picture (w x h, about 6:1): a red "OUT" badge, the name, and the karts left */
+/* The announcement's text in the game's own lettering (KartTitle / KartBody from the player's MEGAFONT.GFX), else the
+ * system UI font. */
+static void banner_text(ovl_canvas *c, const char *u8, int x, int y, int w, int h, int px, int which, uint32_t argb, int flags) {
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        static const char *const rel[] = {PSEP "hdd0" PSEP "game" PSEP "BCUS98167" PSEP "USRDIR" PSEP "DATA" PSEP "FE_KART" PSEP "FONTS" PSEP "MEGAFONT.GFX",
+                                          PSEP "extracted" PSEP "PS3_GAME" PSEP "USRDIR" PSEP "DATA" PSEP "FE_KART" PSEP "FONTS" PSEP "MEGAFONT.GFX"};
+        for (int i = 0; i < 2; i++) {
+            char path[PLAT_PATH_MAX]; snprintf(path, sizeof path, "%s%s", mnr_root_dir(), rel[i]);
+            if (ovl_game_font_load(path)) { printf("[modes] announcement font: the game's (%s)\n", path); break; }
+        }
+    }
+    uint16_t t[128]; plat_utf8_to_utf16(u8, t, 128);
+    int tw = ovl_game_text_width(t, -1, px, which);
+    if (tw > w) { int np = px * w / tw; px = np < px * 7 / 10 ? px * 7 / 10 : np; }   /* a long name: smaller first, then "..." */
+    if (!ovl_game_draw_text(c, t, -1, x, y, w, h, px, which, argb, flags))
+        ovl_draw_text(c, t, -1, x, y, w, h, px * 4 / 5, 1, argb, flags);
+}
+int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left) {
+    if (!px || w < 64 || h < 24 || !ovl_init()) return 0;
+    ovl_canvas c = {px, w, h, w};
+    ovl_clear(&c, 0xFF14161Cu);
+    ovl_fill_rect(&c, 0, 0, w, h / 14 + 1, 0xFFD63A2Eu);   /* a red edge on top */
+    int pad = h / 6, d = h - 2 * pad;
+    ovl_fill_ellipse(&c, pad, pad, d, d, 0xFFD63A2Eu);
+    banner_text(&c, "OUT", pad, pad, d, d, d * 9 / 20, 0, 0xFFFFFFFFu, OVL_CENTER | OVL_VCENTER);
+    int tx = pad * 2 + d, tw = w - tx - pad;
+    char b[128]; snprintf(b, sizeof b, "%s is out!", name);
+    banner_text(&c, b, tx, pad - h / 16, tw, h * 9 / 16, h * 9 / 20, 0, 0xFFF2F4F8u, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
+    snprintf(b, sizeof b, "Last Kart Standing  -  %d kart%s left", left, left == 1 ? "" : "s");
+    banner_text(&c, b, tx, h / 2 + h / 24, tw, h * 2 / 5 - h / 24, h * 3 / 10, 1, 0xFFAAB0BEu, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
+    return 1;
+}
+void f_00784868_orig(ctx_t *restrict c);
+void hook_hud_place(ctx_t *c) {   /* (hud, ?, local player, dt) */
+    { static int first = 1; if (first) { first = 0; printf("[modes] HUD place: first call (hud 0x%08x)\n", (unsigned)c->r[3]); } }
+    uint32_t hud = (uint32_t)c->r[3]; int idx = (int)(int32_t)c->r[5];
+    uint32_t out[64]; int no = lks_out_live(out, 64);
+    if (!no || !hud || idx < 0 || idx > 3) { f_00784868_orig(c); return; }
+    uint32_t comp = ld_u32(hud + 584 + 80 * (uint32_t)idx + 28);
+    if (comp < 0x10000 || lks_is_out(comp)) { f_00784868_orig(c); return; }
+    int32_t pos = (int32_t)ld_u32(comp + 804), ahead = 0;
+    for (int i = 0; i < no; i++) if ((int32_t)ld_u32(out[i] + 804) < pos) ahead++;
+    if (!ahead || pos - ahead < 1) { f_00784868_orig(c); return; }
+    st_u32(comp + 804, (uint32_t)(pos - ahead));
+    f_00784868_orig(c);
+    st_u32(comp + 804, (uint32_t)pos);
+    static int32_t lastshown = -1; if (pos - ahead != lastshown) { lastshown = pos - ahead; printf("[modes] Last Kart Standing: HUD place %d (race place %d, %d out ahead)\n", pos - ahead, pos, ahead); }
+}
+void f_00785170_orig(ctx_t *restrict c);
+void hook_hud_racers(ctx_t *c) {   /* (hud, dt): the racer count beside the place */
+    { static int first = 1; if (first) { first = 0; printf("[modes] HUD racers: first call (hud 0x%08x)\n", (unsigned)c->r[3]); } }
+    if (tt_race && !getenv("MNR_TT_LIST_ALL")) {   /* Time Trial / Hot Lap: the times list top right is rebuilt only on some
+                                                   * HUD events (a local lap); rebuilt each second, so every kart's best shows */
+        static uint64_t next; uint64_t t = plat_tick_ms64();
+        if (t >= next) { next = t + 1000; ctx_t sv = *c; hook_tt_leaderboard(c); *c = sv; }
+    }
+    uint32_t out[64]; int no = lks_out_live(out, 64);
+    if (!no) { f_00785170_orig(c); return; }
+    ctx_t saved = *c;
+    uint32_t kd[64]; uint8_t was[64]; int n = 0;
+    for (int i = 0; i < no; i++) {
+        uint32_t o = ld_u32(out[i] + 64); if (o < 0x10000) continue;
+        c->r[3] = ld_u32(o + 60); call_guest(c, 0x00478954u);
+        uint32_t k = (uint32_t)c->r[3]; if (k < 0x10000) continue;
+        kd[n] = k; was[n] = ld_u8(k + 484); st_u8(k + 484, 1); n++;
+    }
+    *c = saved;
+    uint32_t before = ld_u32((uint32_t)c->r[3] + 316);
+    uint32_t hud = (uint32_t)c->r[3];
+    f_00785170_orig(c);
+    for (int i = n - 1; i >= 0; i--) st_u8(kd[i] + 484, was[i]);
+    if (hud && ld_u32(hud + 316) != before) printf("[modes] Last Kart Standing: HUD racers %u (%d out)\n", ld_u32(hud + 316), no);
+}
+void f_00787838_orig(ctx_t *restrict c);
+void hook_hud_racer_bar(ctx_t *c) {   /* (hud, dt) */
+    { static int first = 1; if (first) { first = 0; printf("[modes] HUD racer bar: first call (hud 0x%08x)\n", (unsigned)c->r[3]); } }
+    uint32_t hud = (uint32_t)c->r[3];
+    if (!lks_elim_n || !hud) { f_00787838_orig(c); return; }
+    uint32_t n = ld_u32(hud + 1656); if (n > 64) n = 64;
+    uint32_t slot[64], comp[64]; int k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t s = hud + 2036 + 252 * i, rc = ld_u32(s + 12);
+        if (rc >= 0x10000 && lks_is_out(rc)) { slot[k] = s; comp[k] = rc; k++; st_u32(s + 12, 0); }
+    }
+    f_00787838_orig(c);
+    for (int i = 0; i < k; i++) if (!ld_u32(slot[i] + 12)) st_u32(slot[i] + 12, comp[i]);
+    static int lastk = -1; if (k != lastk) { lastk = k; printf("[modes] Last Kart Standing: racer bar hides %d of %u\n", k, n); }
+}
+
+/* Time Trial: every kart but the local players' is a ghost: drawn with the ghost effect (the render component's
+ * vtable +52, 0x5EAEC8, as GameplayUseGhostEffectForRemotePlayers does for remote players) and not collided with
+ * (GameplayDisablePlayerCollisions' 0x47F2AC: the physics group filter, 0xEFD03C -> +168, stops layer 1 / 11 and 11 / 11
+ * colliding; each layer's mask is a word at filter + 52 + 4 * layer). The masks are put back before the next race. */
+static uint32_t tt_filter, tt_mask[2]; static int tt_off;
+static uint32_t tt_filter_now(void) { uint32_t w = ld_u32(0x00EFD03Cu); if (w < 0x10000) return 0; w = ld_u32(w + 168); return w < 0x10000 ? 0 : w; }
+static void tt_collisions_restore(void) {
+    if (!tt_off) return;
+    tt_off = 0;
+    if (tt_filter_now() != tt_filter) return;   /* a new physics world: nothing to put back */
+    st_u32(tt_filter + 52 + 4 * 1, tt_mask[0]); st_u32(tt_filter + 52 + 4 * 11, tt_mask[1]);
+    printf("[modes] Time Trial: kart collisions back on\n");
+}
+static void tt_setup(ctx_t *c) {
+    static int off = -1; if (off < 0) off = getenv("MNR_TT_GHOSTS_OFF") != NULL;
+    if (off || tt_off) return;
+    uint32_t f = tt_filter_now(); if (!f) return;
+    tt_filter = f; tt_mask[0] = ld_u32(f + 52 + 4 * 1); tt_mask[1] = ld_u32(f + 52 + 4 * 11);
+    ctx_t sv = *c; call_guest(c, 0x0047F2ACu); *c = sv;
+    tt_off = 1;
+    printf("[modes] Time Trial: kart collisions off (masks %08x %08x -> %08x %08x)\n", tt_mask[0], tt_mask[1], ld_u32(f + 56), ld_u32(f + 96));
+}
+static void tt_ghost_others(ctx_t *c) {
+    static int off = -1; if (off < 0) off = getenv("MNR_TT_GHOSTS_OFF") != NULL;
+    if (off) return;
+    for (int i = 0; i < 42; i++) {
+        uint32_t p = lks_player(i); if (!p) continue;
+        uint32_t type = ld_u32(p + 344), obj = ld_u32(p + 20);
+        if (type == 1 || type == 4 || obj < 0x10000) continue;   /* local players; ghosts are already */
+        uint32_t r = lks_component(c, obj, 0x014F4534u);
+        if (r < 0x10000 || ld_u8(r - 20 + 1636)) continue;
+        c->r[3] = r - 20; c->r[4] = 1; call_guest(c, 0x005EAEC8u);
+        printf("[modes] Time Trial: %.32s (type %u) drawn as a ghost\n", (const char *)gp(p + 348), type);
+    }
+}
+/* The Time Trial leaderboard top right (0x78ADD0) lists every race component with a player: racers always, ghosts
+ * (player type 4) when they have a best time (+676 > 0); its name is the player's (+348). A player's ghosts carry the
+ * player's name, so a name showed once per run. Each name shows once, with its best time: while it builds the list,
+ * the racer's own entry (or the best ghost when the name has no racer) holds the name's best time and that name's other
+ * ghosts none. Players: the component found with type 0x14F3D58 on the kart (+64), its +84 the player number. */
+void f_0078add0_orig(ctx_t *restrict c);
+void hook_tt_leaderboard(ctx_t *c) {
+    { static int first = 1; if (first) { first = 0; printf("[modes] HUD tt leaderboard: first call (hud 0x%08x)\n", (unsigned)c->r[3]); } }
+    if (!tt_race || getenv("MNR_TT_LIST_ALL")) { f_0078add0_orig(c); return; }
+    ctx_t saved = *c;
+    uint32_t live[128]; int n = lks_live(live, 128);
+    struct { uint32_t comp; uint32_t p; float t; } e[128]; int m = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t obj = ld_u32(live[i] + 64); if (obj < 0x10000) continue;
+        uint32_t x = lks_component(c, obj, 0x014F3D58u); if (x < 0x10000) continue;
+        uint32_t p = lks_player((int)(int32_t)ld_u32(x + 84)); if (!p) continue;
+        uint32_t u = ld_u32(live[i] + 676); float t; memcpy(&t, &u, 4);
+        e[m].comp = live[i]; e[m].p = p; e[m].t = t > 0.f ? t : 0.f; m++;
+    }
+    *c = saved;
+    {   static uint64_t nl; uint64_t t = plat_tick_ms64();
+        if (getenv("MNR_LKS_LOG") && t >= nl) { nl = t + 15000; char b[600]; int o = 0;
+            for (int i = 0; i < m && o < 520; i++) o += snprintf(b + o, sizeof b - o, " %.16s=%.2f", (const char *)gp(e[i].p + 348), e[i].t);
+            printf("[modes] Time Trial: list times%s\n", o ? b : " (none)"); } }
+    uint32_t wcomp[128], wwas[128], wnow[128]; int nw = 0;
+    uint8_t done[128] = {0};
+    for (int i = 0; i < m; i++) {
+        if (done[i]) continue;
+        const char *ni = (const char *)gp(e[i].p + 348);
+        int g[128], ng = 0, keep = -1; float best = 0.f;
+        for (int j = i; j < m; j++)
+            if (!done[j] && !strncmp(ni, (const char *)gp(e[j].p + 348), 32)) { g[ng++] = j; done[j] = 1; }
+        if (ng < 2) continue;
+        for (int k = 0; k < ng; k++) {
+            int j = g[k];
+            if (e[j].t > 0.f && (best == 0.f || e[j].t < best)) best = e[j].t;
+            if (ld_u32(e[j].p + 344) != 4 && keep < 0) keep = j;
+        }
+        if (keep < 0) for (int k = 0; k < ng; k++) if (e[g[k]].t == best) { keep = g[k]; break; }
+        for (int k = 0; k < ng && nw < 126; k++) {
+            int j = g[k]; float v = j == keep ? best : 0.f;
+            if (j != keep && ld_u32(e[j].p + 344) != 4) continue;   /* a second racer of that name: left alone */
+            uint32_t u; memcpy(&u, &v, 4);
+            if (ld_u32(e[j].comp + 676) == u) continue;
+            wcomp[nw] = e[j].comp; wwas[nw] = ld_u32(e[j].comp + 676); wnow[nw] = u; nw++;
+            st_u32(e[j].comp + 676, u);
+        }
+        static int nlog; if (nlog < 20) { nlog++; printf("[modes] Time Trial: leaderboard shows %.32s once (%d entries, best %.3f)\n", ni, ng, best); }
+    }
+    f_0078add0_orig(c);
+    for (int i = nw - 1; i >= 0; i--) if (ld_u32(wcomp[i] + 676) == wnow[i]) st_u32(wcomp[i] + 676, wwas[i]);   /* unless the game wrote a new time meanwhile */
+}
+
 /* Thug Race: each thug goes after its own player. An AI picks what to shoot or ram by scoring the karts around it, each
  * score scaled by (1 - friend), where friend = 0x2a1240(me, other): its tuning's HumanFriendCoeff when either is a
  * human, AIFriendCoeff otherwise (the racer's +80 is its player type: 1 local, 2 remote, 3 AI, 4 ghost). An AI runs
@@ -3790,6 +4125,9 @@ void hook_results_row(ctx_t *c) {
     }
     f_0077a338_orig(c);
 }
+#else
+int race_banner(char *name, size_t cap, int *left, int *age) { (void)name; (void)cap; (void)left; (void)age; return 0; }
+int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left) { (void)px; (void)w; (void)h; (void)name; (void)left; return 0; }
 #endif
 
 void prehook_lua_panic(ctx_t *c) {
