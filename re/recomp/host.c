@@ -45,6 +45,7 @@ const char *mnr_settings_path(void) {               /* the PC build's own settin
 }
 static int fs_host_path(const char *g, char *out, size_t cap);   /* cellFs path mapping (below) */
 static int fs_host_path_read(const char *g, char *out, size_t cap);   /* the same, preferring files from enabled mods */
+static void head_icon_note(const char *hp);   /* a character's head portrait the game opened (race announcements) */
 static void fs_mkdirs(const char *path);
 static int fs_writable(const char *host);   /* only hdd0/hdd1 may be modified */
 
@@ -3470,6 +3471,9 @@ void hook_race_setup_list(ctx_t *c) {
  * a lap, won after lap 7; 12 karts, 3 laps: four a lap). A kart reaching the finish finishes normally; so does the one
  * kart left once all the others are out (the winner). GameplayUpdateLoop looked up its mode's logic before the setup ran, but it reads the
  * global gameMode again every frame: during a Last Kart Standing setup that global is pointed at the new logic too.
+ * Online every PC runs the logic for every kart; a kart finished over the network (knocked out on the PC that runs it)
+ * then reports 1.01 complete: one that jumps there from short of the line counts as knocked out here too (finished here
+ * the same way, for its banner and results time), and only progress below 1 counts towards the leader's laps.
  * Installed even with MNR_EXTRA_MODES=0, so a player who joins such a race runs the same rules. */
 static const char lks_lua[] =
     "if mnrLastKartLogic == nil then\n"
@@ -3485,14 +3489,21 @@ static const char lks_lua[] =
     "    if not s.seen[kart] then s.seen[kart] = true s.n = s.n + 1 end\n"
     "    if s.out[kart] then s.opct[kart] = pct return true end\n"
     "    local pos = GameplayGetRacePosition(kart)\n"
+    "    local prev = s.pct[kart]\n"
     "    s.pos[kart] = pos s.pct[kart] = pct\n"
     "    local lap = GameplayGetJustFinishedLap(kart, id)\n"
     "    s.lastPos = pos s.lastLap = lap s.lastPct = pct\n"
     "    if s.L == nil then s.L = GameplayGetNumLapsInRace() end\n"
-    "    if s.L ~= nil and s.L > 0 and pct > 0 then\n"
+    "    if s.L ~= nil and s.L > 0 and pct > 0 and pct < 1 then\n"
     "      local done = pct * s.L\n"
     "      done = done - done % 1\n"
     "      if done > s.laps then s.laps = done end\n"
+    "    end\n"
+    "    if pct >= 1 and prev ~= nil and prev < 0.97 and s.L ~= nil and s.laps < s.L then\n"
+    "      s.out[kart] = true s.nout = s.nout + 1 s.done = s.done + 1 s.gone = (s.gone or 0) + 1\n"
+    "      s.why = 'lap ' .. s.laps .. ': finished over the network at ' .. string.format('%.3f', prev)\n"
+    "      GameplaySetRaceFinished(kart, id, true, s.laps)\n"
+    "      return true\n"
     "    end\n"
     "    if pct >= 1 or (started and s.n >= 2 and s.n - s.nout <= 1 and s.nout == s.done) then\n"
     "      s.out[kart] = true s.nout = s.nout + 1\n"
@@ -3643,7 +3654,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
 static const char lks_status_lua[] =
     "if mnrHotLapLogic ~= nil and gameMode == mnrHotLapLogic then return 'hot lap: karts finished ' .. mnrHotLap.n .. ' err ' .. tostring(mnrLastKartErr) end "
     "local s = mnrLastKart if s == nil or gameMode ~= mnrLastKartLogic then return '' end "
-    "return string.format('karts %d out %d leader laps %d eliminated %d started %s frames %d | last kart: pos %s lap %s pct %s | err %s', "
+    "return string.format('karts %d out %d (gone quiet ' .. tostring(s.gone or 0) .. ') leader laps %d eliminated %d started %s frames %d | last kart: pos %s lap %s pct %s | err %s', "
     "s.n, s.nout, s.laps, s.done, tostring(s.started), s.frames, tostring(s.lastPos), tostring(s.lastLap), tostring(s.lastPct), tostring(mnrLastKartErr)) .. "
     "(s.why and (' | last knock-out: ' .. s.why) or '') .. "
     "(function() local w = {} for k, p in pairs(s.opct) do w[#w + 1] = string.format('%.3f', p) end "
@@ -3700,6 +3711,25 @@ void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L)
     f_00575b08_orig(c);
     lks_elim_pending = 0;
     lks_fix_times();
+}
+/* Online, the first kart in starts the server's force-finish timer (0x59fce8(race component, server time in ms), from
+ * the server's message): the rest are finished when it runs out. A knock-out is not a finish: in Last Kart Standing the
+ * timer is ignored (the race ends when the last kart is out); in Hot Lap it runs 90 s more, time to finish a slow lap. */
+void f_0059fce8_orig(ctx_t *restrict c);
+void hook_force_finish_timer(ctx_t *c) {
+    static int nlog;
+    if (lks_race == 1) { if (nlog++ < 2) printf("[modes] Last Kart Standing: server force-finish timer ignored\n"); return; }
+    if (lks_race == 2) { c->r[4] = (uint32_t)((uint32_t)c->r[4] + 90000u); if (nlog++ < 2) printf("[modes] Hot Lap: server force-finish timer +90 s\n"); }
+    f_0059fce8_orig(c);
+}
+/* The results a PC sends the server (0x479558) give each kart's race time (0x59ec88, called from 0x479748) as its
+ * eventScore, which the server sorts on: a knocked-out kart sends its 99:59-less-n results time instead, as offline. */
+void f_0059ec88_orig(ctx_t *restrict c);
+void hook_event_score(ctx_t *c) {
+    uint32_t comp = (uint32_t)c->r[3];
+    if (lks_race == 1 && (uint32_t)c->lr == 0x0047974Cu)
+        for (int i = 0; i < lks_elim_n; i++) if (lks_elim_comp[i] == comp) { c->f[1].d = 5999.0 - i; return; }
+    f_0059ec88_orig(c);
 }
 void f_0059da80_orig(ctx_t *restrict c);
 void hook_kart_set_finished(ctx_t *c) {   /* (race component, finished) */
@@ -3841,11 +3871,108 @@ static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at) {
     return (uint32_t)c->r[3];
 }
 static uint32_t lks_hidden[64]; static int lks_nhidden;   /* render components hidden this race */
+/* Character head portraits: the game opens <id>_<NAME>_HEAD_SMALL.PNG (128x128) for each racer as a race loads, from
+ * DATA/ROM/CHARACTER or a creation folder; the paths are kept by the creation id (the file name's first 8 hex digits). */
 static plat_rwlock_t race_banner_lock = PLAT_RWLOCK_INIT;
-static struct { uint32_t at; char name[48]; int left; } race_banners[8]; static int race_banner_next;
+static struct { uint32_t id; char path[PLAT_PATH_MAX]; } head_icons[96]; static int head_icon_n;
+static void head_icon_note(const char *hp) {
+    size_t L = strlen(hp);
+    if (L < 24 || plat_stricmp(hp + L - 15, "_HEAD_SMALL.PNG")) return;
+    const char *b = hp + L; while (b > hp && b[-1] != '/' && b[-1] != '\\') b--;
+    char *e; unsigned long id = strtoul(b, &e, 16); if (e != b + 8 || *e != '_' || !id) return;
+    plat_rwlock_lock(&race_banner_lock);
+    int k = 0; while (k < head_icon_n && head_icons[k].id != id) k++;
+    if (k == head_icon_n && head_icon_n < 96) head_icon_n++;
+    if (k < 96) { head_icons[k].id = (uint32_t)id; snprintf(head_icons[k].path, sizeof head_icons[k].path, "%s", hp); }
+    plat_rwlock_unlock(&race_banner_lock);
+}
+static uint8_t *head_icon_load(uint32_t id, int *w, int *h) {   /* RGBA, malloc'd; NULL when unknown */
+    char path[PLAT_PATH_MAX] = "";
+    plat_rwlock_lock_shared(&race_banner_lock);
+    for (int k = 0; k < head_icon_n; k++) if (head_icons[k].id == id) { snprintf(path, sizeof path, "%s", head_icons[k].path); break; }
+    plat_rwlock_unlock_shared(&race_banner_lock);
+    if (!*path) return NULL;
+    FILE *f = fopen(path, "rb"); if (!f) return NULL;
+    uint8_t *d = NULL; long n = 0;
+    if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);
+    if (n > 0 && n < 4 * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0 && (d = malloc((size_t)n)) && fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); d = NULL; }
+    fclose(f);
+    if (!d) return NULL;
+    png_info_t pi; uint8_t *px = png_decode_rgba(d, (size_t)n, &pi); free(d);
+    if (!px) return NULL;
+    *w = (int)pi.width; *h = (int)pi.height; return px;
+}
+/* The knock-out announcements: knock-outs within 1.5 s of each other share one banner (up to 6 racers), each banner
+ * shows 3 s (longer by 1 s for each racer added, at most 5 s), one after the other. */
+enum { BAN_N = 8, BAN_MAX = 6 };
+typedef struct { char name[40]; uint8_t *icon; int iw, ih; } ban_racer;
+static struct { uint32_t at, first, len; int n, left, serial; ban_racer r[BAN_MAX]; } race_banners[BAN_N]; static int race_banner_next, ban_serial;
+static uint8_t *png_file_rgba(const char *path, int *w, int *h) {
+    FILE *f = fopen(path, "rb"); if (!f) return NULL;
+    uint8_t *d = NULL; long n = 0;
+    if (fseek(f, 0, SEEK_END) == 0) n = ftell(f);
+    if (n > 0 && n < 4 * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0 && (d = malloc((size_t)n)) && fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); d = NULL; }
+    fclose(f);
+    if (!d) return NULL;
+    png_info_t pi; uint8_t *px = png_decode_rgba(d, (size_t)n, &pi); free(d);
+    if (!px) return NULL;
+    *w = (int)pi.width; *h = (int)pi.height; return px;
+}
+/* A racer's head portrait, as the game's own racer icons pick it (0x66D460): a local player's avatar
+ * (Data/Local/Avatars/player_<n>_primary_small.png); an AI or remote racer's character, found by the racer's name in the
+ * creation table (0xF0359C -> +1200, lookup 0x32BE00; the entry's +68 is the creation's file path, whose first 8 hex
+ * digits are its id), and that character's <id>_<NAME>_HEAD_SMALL.PNG the race loaded. NULL when not found. */
+static uint32_t ban_scratch;
+static uint8_t *player_portrait(ctx_t *c, uint32_t p, int *w, int *h) {
+    uint32_t type = ld_u32(p + 344);
+    if (type == 1) {
+        int n = 0; for (int i = 0; i < 42; i++) { uint32_t q = lks_player(i); if (q == p) break; if (q && ld_u32(q + 344) == 1) n++; }
+        char g[160], hp[PLAT_PATH_MAX];
+        snprintf(g, sizeof g, "/dev_hdd0/game/BCUS98167_UCC/USRDIR/1/Data/Local/Avatars/player_%d_primary_small.png", n);
+        return fs_host_path_read(g, hp, sizeof hp) ? png_file_rgba(hp, w, h) : NULL;
+    }
+    if (!ban_scratch) ban_scratch = user_alloc(512, 16);
+    uint32_t tbl = ld_u32(0x00F0359Cu);
+    if (!ban_scratch || tbl < 0x10000 || !ld_u8(p + 348)) return NULL;
+    ctx_t sv = *c;
+    memset(gp(ban_scratch), 0, 512);
+    memcpy(gp(ban_scratch + 256), gp(p + 348), 64); *(char *)gp(ban_scratch + 319) = 0;
+    c->r[3] = ban_scratch; c->r[4] = ban_scratch + 256; call_guest(c, 0x001D959Cu);   /* a game string of the name */
+    c->r[3] = tbl + 1200; c->r[4] = ban_scratch; call_guest(c, 0x0032BE00u);
+    uint32_t e = (uint32_t)c->r[3];
+    c->r[3] = ban_scratch; call_guest(c, 0x001D4BE4u);
+    *c = sv;
+    if (e < 0x10000) { printf("[modes] portrait: no creation for %.32s\n", (const char *)gp(p + 348)); return NULL; }
+    uint32_t sp = ld_u32(e + 68); if (sp < 0x10000) return NULL;
+    const char *path = (const char *)gp(sp), *b = path + strlen(path);
+    while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
+    char *end; unsigned long id = strtoul(b, &end, 16);
+    uint8_t *px = (end == b + 8 && id) ? head_icon_load((uint32_t)id, w, h) : NULL;
+    printf("[modes] portrait for %.32s: %s (%s)\n", (const char *)gp(p + 348), path, px ? "found" : "not loaded");
+    return px;
+}
+static void race_banner_add(const char *name, uint8_t *icon, int iw, int ih, int left) {
+    plat_rwlock_lock(&race_banner_lock);
+    uint32_t now = plat_tick_ms32();
+    int prev = (race_banner_next + BAN_N - 1) % BAN_N, slot;
+    if (race_banners[prev].at && race_banners[prev].n < BAN_MAX && (int32_t)(now - race_banners[prev].first) < 1500 &&
+        (int32_t)(now - (race_banners[prev].at + race_banners[prev].len)) < 0) {
+        slot = prev; if (race_banners[slot].len < 5000) race_banners[slot].len += 1000;
+    } else {
+        slot = race_banner_next; race_banner_next = (race_banner_next + 1) % BAN_N;
+        for (int k = 0; k < race_banners[slot].n; k++) free(race_banners[slot].r[k].icon);
+        uint32_t at = now;
+        if (race_banners[prev].at && (int32_t)(race_banners[prev].at + race_banners[prev].len - at) > 0) at = race_banners[prev].at + race_banners[prev].len;
+        race_banners[slot].at = at ? at : 1; race_banners[slot].first = now; race_banners[slot].len = 3000; race_banners[slot].n = 0;
+    }
+    ban_racer *r = &race_banners[slot].r[race_banners[slot].n++];
+    snprintf(r->name, sizeof r->name, "%s", name); r->icon = icon; r->iw = iw; r->ih = ih;
+    race_banners[slot].left = left; race_banners[slot].serial = ++ban_serial;
+    plat_rwlock_unlock(&race_banner_lock);
+}
 static void lks_knocked_out(ctx_t *c, uint32_t comp) {
     char name[48] = "A racer";
-    int hid = 0;
+    int hid = 0, iw = 0, ih = 0; uint8_t *icon = NULL;
     for (int i = 0; i < 42; i++) {
         uint32_t p = lks_player(i); if (!p) continue;
         uint32_t obj = ld_u32(p + 20); if (obj < 0x10000) continue;
@@ -3853,6 +3980,7 @@ static void lks_knocked_out(ctx_t *c, uint32_t comp) {
         const char *nm = (const char *)gp(p + 348); size_t k = 0;
         for (; k < sizeof name - 1 && nm[k]; k++) name[k] = nm[k] >= 32 && nm[k] < 127 ? nm[k] : '?';
         if (k) name[k] = 0;
+        icon = player_portrait(c, p, &iw, &ih);
         uint32_t r = lks_component(c, obj, 0x014F4534u);
         static int off = -1; if (off < 0) off = getenv("MNR_LKS_SHOW_OUT") != NULL;   /* (debug: leave them visible) */
         if (r >= 0x10000 && !off) {
@@ -3864,15 +3992,7 @@ static void lks_knocked_out(ctx_t *c, uint32_t comp) {
     }
     int left = lks_karts - lks_elim_n; if (left < 1) left = 1;
     printf("[modes] Last Kart Standing: %s is out (%d left)%s\n", name, left, hid ? ", kart hidden" : ", kart not found");
-    plat_rwlock_lock(&race_banner_lock);
-    uint32_t now = plat_tick_ms32(), at = now;   /* one at a time: after the one before */
-    int prev = (race_banner_next + 7) % 8;
-    if (race_banners[prev].at && race_banners[prev].at + 3000 > at) at = race_banners[prev].at + 3000;
-    race_banners[race_banner_next].at = at ? at : 1;
-    snprintf(race_banners[race_banner_next].name, sizeof race_banners[0].name, "%s", name);
-    race_banners[race_banner_next].left = left;
-    race_banner_next = (race_banner_next + 1) % 8;
-    plat_rwlock_unlock(&race_banner_lock);
+    race_banner_add(name, icon, iw, ih, left);
 }
 static void lks_unhide_all(ctx_t *c) {
     if (!lks_nhidden) return;
@@ -3887,24 +4007,46 @@ static void lks_unhide_all(ctx_t *c) {
     lks_nhidden = 0;
 }
 /* The announcement (the renderers ask for it each frame): 1 while one is up, with its name, karts left and age (ms) */
+/* The announcement (the renderers ask for it each frame): 1 while one is up, with a key that changes when its picture does,
+ * the karts left and its age (ms). MNR_BANNER_TEST=<name>[,<name>...] (debug): always up, with those names and the first
+ * portraits the race loaded. */
+static int ban_test_n; static ban_racer ban_test[BAN_MAX];
 int race_banner(char *name, size_t cap, int *left, int *age) {
     int got = 0; uint32_t now = plat_tick_ms32();
     plat_rwlock_lock_shared(&race_banner_lock);
-    for (int k = 0; k < 8 && !got; k++) {
-        int i = (race_banner_next + k) % 8;
-        if (!race_banners[i].at || (int32_t)(now - race_banners[i].at) < 0 || now - race_banners[i].at >= 3000) continue;
-        snprintf(name, cap, "%s", race_banners[i].name); *left = race_banners[i].left; *age = (int)(now - race_banners[i].at); got = 1;
+    for (int k = 0; k < BAN_N && !got; k++) {
+        int i = (race_banner_next + k) % BAN_N;
+        if (!race_banners[i].at || (int32_t)(now - race_banners[i].at) < 0 || now - race_banners[i].at >= race_banners[i].len) continue;
+        snprintf(name, cap, "#%d.%d", i, race_banners[i].serial); *left = race_banners[i].left; *age = (int)(now - race_banners[i].at); got = 1;
     }
+    int nicons = head_icon_n;
     plat_rwlock_unlock_shared(&race_banner_lock);
-    {   static int saved; const char *bp = getenv("MNR_BANNER_BMP");   /* debug: the announcement as a picture, once */
-        if (bp && !saved && got) { saved = 1; int w = 720, h = 120; uint32_t *px = malloc((size_t)w * h * 4);
-            if (px && race_banner_paint(px, w, h, name, *left)) { FILE *f = fopen(bp, "wb"); if (f) {
+    const char *bt = getenv("MNR_BANNER_TEST");
+    if (!got && bt) {
+        static int built_icons = -1;
+        if (!ban_test_n) {
+            const char *q = bt;
+            while (*q && ban_test_n < BAN_MAX) { const char *e = strchr(q, ','); size_t l = e ? (size_t)(e - q) : strlen(q);
+                snprintf(ban_test[ban_test_n].name, sizeof ban_test[0].name, "%.*s", (int)l, q); ban_test_n++; q = e ? e + 1 : q + l; }
+        }
+        if (built_icons != nicons && nicons) {   /* portraits once the race has loaded some */
+            built_icons = nicons;
+            for (int k = 0; k < ban_test_n; k++) if (!ban_test[k].icon && k < nicons) {
+                uint32_t id; plat_rwlock_lock_shared(&race_banner_lock); id = head_icons[k].id; plat_rwlock_unlock_shared(&race_banner_lock);
+                ban_test[k].icon = head_icon_load(id, &ban_test[k].iw, &ban_test[k].ih); }
+        }
+        snprintf(name, cap, "#T.%d", built_icons); *left = 5; *age = 1000; got = 1;
+    }
+    {   static int saved; const char *bp = getenv("MNR_BANNER_BMP");   /* debug: the announcement as a picture */
+        static char last[32];
+        if (bp && got && strcmp(last, name) && saved < 6) { snprintf(last, sizeof last, "%s", name); int w = 720, h = 120; uint32_t *px = malloc((size_t)w * h * 4);
+            char fn[PLAT_PATH_MAX]; snprintf(fn, sizeof fn, "%s_%d.bmp", bp, saved++);
+            if (px && race_banner_paint(px, w, h, name, *left)) { FILE *f = fopen(fn, "wb"); if (f) {
                 uint32_t sz = (uint32_t)w * h * 4, off = 54, tot = off + sz, hs = 40, pl = 1 | (32u << 16), uw = (uint32_t)w, nh = (uint32_t)-(int32_t)h;
                 uint8_t hd[54] = {'B', 'M'}; memcpy(hd + 2, &tot, 4); memcpy(hd + 10, &off, 4); memcpy(hd + 14, &hs, 4);
                 memcpy(hd + 18, &uw, 4); memcpy(hd + 22, &nh, 4); memcpy(hd + 26, &pl, 4); memcpy(hd + 34, &sz, 4);
                 fwrite(hd, 1, 54, f); fwrite(px, 4, (size_t)w * h, f); fclose(f); } }
             free(px); } }
-    if (!got && getenv("MNR_BANNER_TEST")) { snprintf(name, cap, "%s", getenv("MNR_BANNER_TEST")); *left = 5; *age = 1000; got = 1; }
     return got;
 }
 #include "overlay_text.h"
@@ -3924,23 +4066,75 @@ static void banner_text(ovl_canvas *c, const char *u8, int x, int y, int w, int 
     }
     uint16_t t[128]; plat_utf8_to_utf16(u8, t, 128);
     int tw = ovl_game_text_width(t, -1, px, which);
-    if (tw > w) { int np = px * w / tw; px = np < px * 7 / 10 ? px * 7 / 10 : np; }   /* a long name: smaller first, then "..." */
+    if (tw > w) { int lo = which ? px * 11 / 20 : px * 7 / 10, np = px * w / tw; px = np < lo ? lo : np; }   /* a long name: smaller first, then "..." */
     if (!ovl_game_draw_text(c, t, -1, x, y, w, h, px, which, argb, flags))
         ovl_draw_text(c, t, -1, x, y, w, h, px * 4 / 5, 1, argb, flags);
 }
+/* A portrait in a circle of diameter d at x,y (bilinear, antialiased edge) with a ring; no portrait: a plain disc */
+static void banner_portrait(ovl_canvas *c, int x, int y, int d, const uint8_t *rgba, int iw, int ih, uint32_t ring) {
+    ovl_fill_ellipse(c, x, y, d, d, ring);
+    int b = d / 14 + 1, dd = d - 2 * b;
+    ovl_fill_ellipse(c, x + b, y + b, dd, dd, 0xFF2A2D36u);
+    if (!rgba || iw <= 0 || ih <= 0) return;
+    float r = dd * 0.5f, cx = x + b + r, cy = y + b + r;
+    for (int j = 0; j < dd; j++) {
+        int py = y + b + j; if (py < 0 || py >= c->h) continue;
+        uint32_t *row = c->px + (size_t)py * c->stride;
+        for (int i = 0; i < dd; i++) {
+            int pxx = x + b + i; if (pxx < 0 || pxx >= c->w) continue;
+            float fx = i + 0.5f - r, fy = j + 0.5f - r, dist = sqrtf(fx * fx + fy * fy);
+            float edge = r - dist; if (edge <= 0) continue; if (edge > 1) edge = 1;
+            float u = (i + 0.5f) * iw / dd - 0.5f, v = (j + 0.5f) * ih / dd - 0.5f;
+            int u0 = (int)floorf(u), v0 = (int)floorf(v); float fu = u - u0, fv = v - v0;
+            float acc[4] = {0, 0, 0, 0};
+            for (int k = 0; k < 4; k++) {
+                int uu = u0 + (k & 1), vv = v0 + (k >> 1); uu = uu < 0 ? 0 : uu >= iw ? iw - 1 : uu; vv = vv < 0 ? 0 : vv >= ih ? ih - 1 : vv;
+                float wgt = ((k & 1) ? fu : 1 - fu) * ((k >> 1) ? fv : 1 - fv);
+                const uint8_t *q = rgba + ((size_t)vv * iw + uu) * 4;
+                for (int ch = 0; ch < 4; ch++) acc[ch] += q[ch] * wgt;
+            }
+            float a = acc[3] / 255.f * edge; if (a <= 0) continue;
+            uint32_t d0 = row[pxx];
+            int rr = (int)(acc[0] * a + ((d0 >> 16) & 255) * (1 - a)), gg = (int)(acc[1] * a + ((d0 >> 8) & 255) * (1 - a)), bb = (int)(acc[2] * a + (d0 & 255) * (1 - a));
+            row[pxx] = 0xFF000000u | (uint32_t)rr << 16 | (uint32_t)gg << 8 | (uint32_t)bb;
+        }
+    }
+}
 int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left) {
-    if (!px || w < 64 || h < 24 || !ovl_init()) return 0;
+    if (!px || w < 64 || h < 24 || !ovl_init() || !name || name[0] != '#') return 0;
+    static uint32_t *cache; static int cw, ch; static char ckey[40];
+    char key[40]; snprintf(key, sizeof key, "%s/%d", name, left);
+    if (cache && cw == w && ch == h && !strcmp(key, ckey)) { memcpy(px, cache, (size_t)w * h * 4); return 1; }
     ovl_canvas c = {px, w, h, w};
+    plat_rwlock_lock_shared(&race_banner_lock);
+    const ban_racer *rs; int n;
+    if (name[1] == 'T') { rs = ban_test; n = ban_test_n; }
+    else { int slot = atoi(name + 1); if (slot < 0 || slot >= BAN_N) { plat_rwlock_unlock_shared(&race_banner_lock); return 0; } rs = race_banners[slot].r; n = race_banners[slot].n; }
+    if (n < 1) { plat_rwlock_unlock_shared(&race_banner_lock); return 0; }
     ovl_clear(&c, 0xFF14161Cu);
     ovl_fill_rect(&c, 0, 0, w, h / 14 + 1, 0xFFD63A2Eu);   /* a red edge on top */
     int pad = h / 6, d = h - 2 * pad;
-    ovl_fill_ellipse(&c, pad, pad, d, d, 0xFFD63A2Eu);
-    banner_text(&c, "OUT", pad, pad, d, d, d * 9 / 20, 0, 0xFFFFFFFFu, OVL_CENTER | OVL_VCENTER);
-    int tx = pad * 2 + d, tw = w - tx - pad;
-    char b[128]; snprintf(b, sizeof b, "%s is out!", name);
+    int step = n == 1 ? d : d * 2 / 3, x = pad;   /* portraits side by side, overlapping when several */
+    for (int k = n - 1; k >= 0; k--) banner_portrait(&c, x + k * step, pad, d, rs[k].icon, rs[k].iw, rs[k].ih, 0xFFD63A2Eu);
+    {   /* an "OUT" tag over the bottom of the last portrait */
+        int tw = d * 3 / 4, th = d / 3, tx = x + (n - 1) * step + (d - tw) / 2, ty = pad + d - th + th / 4;
+        ovl_fill_rect(&c, tx, ty, tw, th, 0xFFD63A2Eu);
+        banner_text(&c, "OUT", tx, ty, tw, th, th * 9 / 10, 0, 0xFFFFFFFFu, OVL_CENTER | OVL_VCENTER);
+    }
+    int tx = x + (n - 1) * step + d + pad, tw = w - tx - pad;
+    char b[300];
+    if (n == 1) snprintf(b, sizeof b, "%s is out!", rs[0].name);
+    else if (n == 2) snprintf(b, sizeof b, "%s and %s are out!", rs[0].name, rs[1].name);
+    else snprintf(b, sizeof b, "%d racers are out!", n);
     banner_text(&c, b, tx, pad - h / 16, tw, h * 9 / 16, h * 9 / 20, 0, 0xFFF2F4F8u, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
-    snprintf(b, sizeof b, "Last Kart Standing  -  %d kart%s left", left, left == 1 ? "" : "s");
+    if (n >= 3) {   /* the names on the second line */
+        int o = 0; for (int k = 0; k < n && o < 250; k++) o += snprintf(b + o, sizeof b - o, "%s%s", k ? (k == n - 1 ? " and " : ", ") : "", rs[k].name);
+        snprintf(b + o, sizeof b - o, "  -  %d left", left);
+    } else snprintf(b, sizeof b, "Last Kart Standing  -  %d kart%s left", left, left == 1 ? "" : "s");
+    plat_rwlock_unlock_shared(&race_banner_lock);
     banner_text(&c, b, tx, h / 2 + h / 24, tw, h * 2 / 5 - h / 24, h * 3 / 10, 1, 0xFFAAB0BEu, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
+    if (cw != w || ch != h || !cache) { free(cache); cache = malloc((size_t)w * h * 4); cw = w; ch = h; }
+    if (cache) { memcpy(cache, px, (size_t)w * h * 4); snprintf(ckey, sizeof ckey, "%s", key); }
     return 1;
 }
 void f_00784868_orig(ctx_t *restrict c);
@@ -4823,6 +5017,7 @@ static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
     char hp[PLAT_PATH_MAX];
     int reading = !(flags & 3) && !(flags & 0x240);
     if (!(reading ? fs_host_path_read : fs_host_path)(g, hp, sizeof hp)) { if (fs_log) printf("[fs] open %s -> unmapped\n", g); RET(CELL_FS_ENOENT); return; }
+    if (reading) head_icon_note(hp);
     const char *mode = "rb";
     uint32_t acc = flags & 3;
     if (((flags & 3) || (flags & 0x240)) && !fs_writable(hp)) {   /* the disc is read-only */

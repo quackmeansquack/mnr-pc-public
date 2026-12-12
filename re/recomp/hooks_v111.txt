@@ -96,6 +96,8 @@ a59e0c prehook_game_printf pre
 # rank after the karts still racing
 575b08 hook_gameplay_set_race_finished native
 59da80 hook_kart_set_finished native
+59fce8 hook_force_finish_timer native
+59ec88 hook_event_score native
 # Spectating after a Last Kart Standing knockout: the post-race celebration takes its online path (waiting screen,
 # L1/R1 switch karts) and waits for the last kart; knocked-out karts read "OUT" in the results
 4be274 hook_celebration_enter native
