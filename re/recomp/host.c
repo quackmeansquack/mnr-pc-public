@@ -3546,6 +3546,21 @@ static const char lks_lua[] =
     "  GameModeList.LastKartStanding = mnrLastKartLogic\n"
     "  if modeStartup ~= nil and modeStartup == GameModeStartupList.LastKartStanding then gameMode = mnrLastKartLogic end\n"
     "end\n"
+    /* Time Trial online: a lap is timed only on the PC that runs the kart, so the board had no times for the other
+     * PC's karts (in Hot Lap they get one: their finish arrives over the network right after the lap). mnrWatchLap watches a kart's progress (every PC has it); when it wraps to a new lap,
+     * GameplayUpdateLapTimes gets a third argument, and for a kart run by another PC the lap is then timed from its race
+     * clock (see hook_lap_times_inner). Returns true on a new lap. */
+    "function mnrWatchLap(w, kart, id)\n"
+    "  local L = GameplayGetNumLapsInRace()\n"
+    "  if L == nil or L < 1 then L = 1 end\n"
+    "  local pct = GameplayUpdateAndGetPctComplete(kart, id, true)\n"
+    "  local x = pct * L\n"
+    "  local lap = x - x % 1\n"
+    "  local pl, pp = w.lap[kart], w.pct[kart]\n"
+    "  w.lap[kart] = lap w.pct[kart] = pct\n"
+    "  if pl ~= nil and pct >= 0 and pl >= 0 and (lap > pl or pct < pp - 0.5 / L) then GameplayUpdateLapTimes(kart, id, true) return true end\n"
+    "  return false\n"
+    "end\n"
     /* Hot Lap (HotSeat): the game's logic never finishes the race (laps go on for ever); each kart is finished once it
      * completes a lap */
     "if mnrHotLapLogic == nil and GameModeList ~= nil and GameModeList.HotSeat ~= nil then\n"
@@ -3575,6 +3590,26 @@ static const char lks_lua[] =
     "if mnrHotLapLogic ~= nil and GameModeStartupList ~= nil then\n"
     "  GameModeList.HotSeat = mnrHotLapLogic\n"
     "  if modeStartup ~= nil and modeStartup == GameModeStartupList.HotSeat then gameMode = mnrHotLapLogic end\n"
+    "end\n"
+    /* Time Trial: the other PC's karts get their laps timed for the board (mnrWatchLap) */
+    "if mnrTimeTrialLogic == nil and GameModeList ~= nil and GameModeList.TimeTrial ~= nil then\n"
+    "  local orig = GameModeList.TimeTrial\n"
+    "  mnrTT = {lap = {}, pct = {}}\n"
+    "  local function logic(kart, id, modeData)\n"
+    "    local r = orig(kart, id, modeData)\n"
+    "    mnrWatchLap(mnrTT, kart, id)\n"
+    "    return r\n"
+    "  end\n"
+    "  function mnrTimeTrialLogic(kart, id, modeData)\n"
+    "    local ok, r = pcall(logic, kart, id, modeData)\n"
+    "    if ok then return r end\n"
+    "    mnrLastKartErr = 'time trial: ' .. tostring(r)\n"
+    "    return false\n"
+    "  end\n"
+    "end\n"
+    "if mnrTimeTrialLogic ~= nil and GameModeStartupList ~= nil then\n"
+    "  GameModeList.TimeTrial = mnrTimeTrialLogic\n"
+    "  if modeStartup ~= nil and modeStartup == GameModeStartupList.TimeTrial then gameMode = mnrTimeTrialLogic end\n"
     "end\n";
 /* Last Kart Standing eliminations (see hook_kart_set_finished) */
 static int lks_elim_pending;
@@ -3586,6 +3621,7 @@ static int lks_race, lks_karts, lks_finished, lks_hold, thug_race;   /* this rac
 static uint8_t lks_elim_lap[64]; static int lks_pending_lap;   /* the leader's lap when each was knocked out */
 static void lks_knocked_out(ctx_t *c, uint32_t comp);
 static int tt_race;
+void tt_lapstart_reset(void);
 static void tt_setup(ctx_t *c);
 static void tt_collisions_restore(void);
 static void tt_ghost_others(ctx_t *c);
@@ -3639,7 +3675,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
         if (nlog < 40) { nlog++; printf("[modes] race mode setup: %s\n", m); }
         static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
         uint64_t now = plat_tick_ms64();
-        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); }
+        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); }
         last = now;
         if (!strncmp(m, "LastKartStanding", 16)) { lks_race = 1; lks_karts++; }
         else if (!strncmp(m, "HotSeat", 7)) { lks_race = 2; lks_karts++; }   /* Hot Lap: the same waiting and spectating */
@@ -3652,6 +3688,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
 /* (log, MNR_LKS_LOG=1) the Last Kart Standing state every few seconds of a race: GameplayUpdateLapTimes(L), which the
  * logic calls every frame for each kart */
 static const char lks_status_lua[] =
+    "if mnrTimeTrialLogic ~= nil and gameMode == mnrTimeTrialLogic then return mnrLastKartErr and ('time trial: err ' .. tostring(mnrLastKartErr)) or '' end "
     "if mnrHotLapLogic ~= nil and gameMode == mnrHotLapLogic then return 'hot lap: karts finished ' .. mnrHotLap.n .. ' err ' .. tostring(mnrLastKartErr) end "
     "local s = mnrLastKart if s == nil or gameMode ~= mnrLastKartLogic then return '' end "
     "return string.format('karts %d out %d (gone quiet ' .. tostring(s.gone or 0) .. ') leader laps %d eliminated %d started %s frames %d | last kart: pos %s lap %s pct %s | err %s', "
@@ -3659,8 +3696,16 @@ static const char lks_status_lua[] =
     "(s.why and (' | last knock-out: ' .. s.why) or '') .. "
     "(function() local w = {} for k, p in pairs(s.opct) do w[#w + 1] = string.format('%.3f', p) end "
     "return #w > 0 and (' | out karts now at ' .. table.concat(w, ' ')) or '' end)()";
+static uint32_t lks_player(int i);
+static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at);
+static int tt_remote_lap;   /* GameplayUpdateLapTimes(kart, id, true): a lap seen from the kart's progress */
 void prehook_gameplay_lap_times(ctx_t *c) {
     lks_fix_times();
+    tt_remote_lap = 0;
+    if (tt_race && c->r[3]) {   /* (kart, id, true): from mnrWatchLap (Time Trial) */
+        ctx_t sv = *c; call_guest(c, G_LUA_GETTOP); int top = (int)(int32_t)c->r[3]; *c = sv;
+        tt_remote_lap = top == 3;
+    }
     if (tt_race) { static uint64_t nt; uint64_t t = plat_tick_ms64(); if (t >= nt) { nt = t + 500; ctx_t sv = *c; tt_setup(c); tt_ghost_others(c); *c = sv; } }
     static int on = -1;
     if (on < 0) on = getenv("MNR_LKS_LOG") != NULL;
@@ -3711,6 +3756,36 @@ void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L)
     f_00575b08_orig(c);
     lks_elim_pending = 0;
     lks_fix_times();
+}
+/* UpdateLapTimes (0x59f920(race component, ...)) times a lap only on the PC that runs the kart. For a lap seen from
+ * the progress of a kart another PC runs (player type 2), the lap is timed here from the component's race time (+648,
+ * kept up to date on every PC): since its previous lap, or since the start for its first; the best goes in +676, which
+ * the board shows, and the lap in +672. */
+static struct { uint32_t comp; float start; } tt_lapstart[64]; static int tt_nlapstart;
+void tt_lapstart_reset(void) { tt_nlapstart = 0; }
+void f_0059f920_orig(ctx_t *restrict c);
+void hook_lap_times_inner(ctx_t *c) {
+    uint32_t comp = (uint32_t)c->r[3];
+    if (!tt_remote_lap || comp < 0x10000 || ld_u8(comp + 813)) { tt_remote_lap = 0; f_0059f920_orig(c); return; }
+    tt_remote_lap = 0;
+    ctx_t sv = *c;
+    uint32_t type = 0, obj = ld_u32(comp + 64), p = 0;
+    if (obj >= 0x10000) { uint32_t x = lks_component(c, obj, 0x014F3D58u); if (x >= 0x10000) { p = lks_player((int)(int32_t)ld_u32(x + 84)); if (p) type = ld_u32(p + 344); } }
+    *c = sv;
+    if (type != 2) { f_0059f920_orig(c); return; }
+    uint32_t u = ld_u32(comp + 648); float now; memcpy(&now, &u, 4);
+    int k; for (k = 0; k < tt_nlapstart; k++) if (tt_lapstart[k].comp == comp) break;
+    if (k == tt_nlapstart) { if (k == 64) { c->r[3] = 0; return; } tt_lapstart[k].comp = comp; tt_lapstart[k].start = 0.f; tt_nlapstart++; }
+    float lt = now - tt_lapstart[k].start;
+    c->r[3] = 0;
+    if (lt >= 0.f && lt <= 5.f) return;   /* the kart nudged back over the line (a network correction): the same lap */
+    tt_lapstart[k].start = now;
+    if (!(lt > 5.f && lt < 900.f)) return;
+    uint32_t b = ld_u32(comp + 676); float bt; memcpy(&bt, &b, 4);
+    memcpy(&u, &lt, 4); st_u32(comp + 672, u);
+    if (!(bt > 0.f) || lt < bt) { bt = lt; st_u32(comp + 676, u); }
+    static int on = -1; if (on < 0) on = getenv("MNR_LKS_LOG") != NULL;
+    if (on) printf("[modes] lap by %.32s (another PC's kart): %.3f s, best %.3f s\n", (const char *)gp(p + 348), lt, bt);
 }
 /* Online, the first kart in starts the server's force-finish timer (0x59fce8(race component, server time in ms), from
  * the server's message): the rest are finished when it runs out. A knock-out is not a finish: in Last Kart Standing the

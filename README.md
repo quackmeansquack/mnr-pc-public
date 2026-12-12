@@ -71,8 +71,8 @@ Race setup (single player, split screen and online rooms) offers five more race 
 - **Time Trial, Hot Lap, Thug Race and Score Attack** are the game's own modes. Their code is still in the game, only
   hidden from race setup; the PC version shows them again.
   - **Time Trial:** endless timed laps. Everyone else drives as a ghost (drawn see-through, no kart-to-kart
-    collisions), and the board top right shows each racer once, with their best lap. Online, the board only has
-    times for the karts your own PC runs (you and some of the AI), not yet for the other players.
+    collisions), and the board top right shows each racer once, with their best lap. Online, it has everyone's laps,
+    the other players' and their AI's too.
   - **Hot Lap:** one timed lap each, with the same ghosts and board. A player who is done watches the others
     (L1/R1 switch karts), and the results with everyone's time come once the last kart is in. Online, a Hot Lap
     room starts by itself once enough players are ready (the game treats it as a Hot Seat room, with no host), and
