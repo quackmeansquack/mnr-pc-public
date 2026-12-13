@@ -129,6 +129,8 @@ public class GraphicsSettings : SettingsSection
         Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost. Text in the HUD gets slightly softer.", Toggle(S.Fxaa, v => S.Fxaa = v));
         Card("Texture filtering", "Anisotropic filtering keeps roads and ground sharp at a distance.",
              Choice(new[] { ("Off (as on the console)", 0), ("2x", 2), ("4x", 4), ("8x", 8), ("16x", 16) }, S.Anisotropy, v => S.Anisotropy = v));
+        Card("Field of view", "Widens the race camera and the other game cameras (photo mode's too). The race camera is normally 95 to 105 degrees, wider at speed. The minimap and cutscenes keep theirs.",
+             Choice(new[] { ("As on the console", 0), ("+5 degrees", 5), ("+10 degrees", 10), ("+15 degrees", 15), ("+20 degrees", 20), ("+30 degrees", 30) }, S.FieldOfView, v => S.FieldOfView = v));
         Note("Changes apply the next time the game starts.");
     }
 }

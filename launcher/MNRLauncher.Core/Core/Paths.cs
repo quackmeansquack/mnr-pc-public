@@ -110,6 +110,9 @@ public static class Paths
     /// <summary>Directory for game logs (last_run.txt, etc.).</summary>
     public static string LogsDir => Path.Combine(Root, "logs");
 
+    /// <summary>Pictures from the game: Photo Mode's photos (MODNATION.JPG ...) and F12 pictures (PNG).</summary>
+    public static string PhotosDir => Path.Combine(Root, "photos");
+
     /// <summary>Launcher-specific data directory (settings, downloads, etc.).</summary>
     public static string LauncherData => Path.Combine(Root, "launcher", "data");
 

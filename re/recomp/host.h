@@ -30,4 +30,6 @@ extern volatile long fs_movies_open;
 extern volatile int64_t fs_movie_read_qpc;   /* plat_ticks() of the last read from an open movie */
 extern volatile uint64_t pad_script_t0;
 extern volatile int pad_script_shot;
+extern volatile int photo_png_req;   /* F12: the present code saves the next frame with photo_save_rgba (host.c) */
+void photo_save_rgba(uint8_t *rgba, uint32_t w, uint32_t h);   /* takes the malloc'd R,G,B,A picture; PNG in <MNR>/photos */
 extern volatile int32_t spu_async_launched, spu_async_done;   /* 32-bit: waited on with plat_wait32 */

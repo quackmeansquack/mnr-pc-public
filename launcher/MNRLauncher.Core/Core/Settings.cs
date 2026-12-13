@@ -55,6 +55,9 @@ public class Settings
     /// <summary>Fast approximate anti-aliasing. Smooths jagged edges at minimal performance cost.</summary>
     public bool Fxaa { get; set; }
 
+    /// <summary>Degrees added to the game cameras' field of view (MNR_FOV): 0 = the game's own (race camera 95-105).</summary>
+    public int FieldOfView { get; set; }
+
     // ==================== Online / Creation Sync ====================
     /// <summary>Server hostname for creation upload/download (CreationSync protocol).</summary>
     public string CreationsServer { get; set; } = "";

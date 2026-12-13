@@ -36,6 +36,10 @@ a59e0c prehook_game_printf pre
 # Camera director: the debug camera's input (director, dt, move, -, turn). MNR_FREECAM=1 drives it from the PC (host.c)
 30b400 prehook_debugcam_input pre
 
+# UI manager: queue a screen push (mgr, name, 0, -1) / removal (mgr, name). Photo mode's F7 follows "PhotoModeHud" (host.c)
+254324 prehook_ui_push pre
+254474 prehook_ui_remove pre
+
 # LuaReader::Open(reader, lua_State *, const char *table): MNR_LOW_DETAIL reads the split-screen detail set for one player
 1fc514 prehook_lod_detail pre
 

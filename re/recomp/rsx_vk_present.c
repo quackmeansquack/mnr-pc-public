@@ -323,9 +323,33 @@ static void bbshot_save(void) {   /* (after the composition pass; submits and wa
     printf("[vk] %s: %ux%u\n", nm, comp.w, comp.h);
 }
 
+/* ------------------------------------------------------------------ F12: the game's picture as a PNG (host.c photo_save_rgba) */
+static void photo_save_src(const vkimg_t *src, uint32_t w, uint32_t h) {   /* its sw x sh drawn area, without the overlays */
+    int bgra = src->fmt == VK_FORMAT_B8G8R8A8_UNORM;
+    if (src->fmt != VK_FORMAT_R8G8B8A8_UNORM && !bgra) { printf("[photo] the displayed picture is not one this can save\n"); return; }
+    VkBuffer b; VkDeviceSize n = (VkDeviceSize)w * h * 4;
+    uint8_t *p = vk_readback_buf(0, n, &b);
+    if (!p) return;
+    vk_xfer();
+    VkBufferImageCopy r = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {w, h, 1}};
+    vkCmdCopyImageToBuffer(vk_cb, src->img, VK_IMAGE_LAYOUT_GENERAL, b, 1, &r);
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(vk_cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
+    vk_wrote();
+    if (!vk_submit(1)) return;
+    vk_readback_invalidate(0);
+    uint8_t *px = malloc(n);
+    if (!px) return;
+    for (VkDeviceSize i = 0; i < (VkDeviceSize)w * h; i++) {
+        px[4 * i] = p[4 * i + (bgra ? 2 : 0)]; px[4 * i + 1] = p[4 * i + 1]; px[4 * i + 2] = p[4 * i + (bgra ? 0 : 2)]; px[4 * i + 3] = 255;
+    }
+    photo_save_rgba(px, w, h);
+}
+
 /* ------------------------------------------------------------------ the frame */
 void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_ms) {
     uint32_t W = 0, H = 0;
+    if (photo_png_req) { photo_png_req = 0; if (src && sw && sh) photo_save_src(src, sw, sh); }
     int win = vk_present_extent(&W, &H), shot = bbshot_wanted(rsx_flips);
     if (!win) {   /* no window (headless, minimised): composed only for a picture shot */
         if (!shot) { vk_submit(0); return; }   /* (the frame's work still goes to the GPU) */
