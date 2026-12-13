@@ -1,5 +1,5 @@
 diff --git a/Bombd/Core/SimServer.cs b/Bombd/Core/SimServer.cs
-index 2a4d87b..40252e4 100644
+index 2a4d87b..e88aebf 100644
 --- a/Bombd/Core/SimServer.cs
 +++ b/Bombd/Core/SimServer.cs
 @@ -516,8 +516,10 @@ public class SimServer
@@ -14,7 +14,46 @@ index 2a4d87b..40252e4 100644
  
          for (int i = 0; i < _aiInfo.Value.Count; ++i)
          {
-@@ -1631,7 +1633,21 @@ public class SimServer
+@@ -1246,7 +1248,23 @@ public class SimServer
+                 //     break;
+                 // }
+                 
+-                _eventResults.AddRange(results);
++                if (IsModNation)
++                {
++                    // PC build: the check above is commented out upstream, which left HasFinishedRace false for everyone,
++                    // and PLGarage saves times only for finished players: no online time ever reached a leaderboard. A
++                    // player's own result says whether they finished. Every PC may report every kart: keep one result
++                    // per kart, the owner's own if it comes.
++                    foreach (var result in results)
++                    {
++                        bool isMe = result.OwnerUid == player.State.NameUid;
++                        if (isMe) player.HasFinishedRace = result.PercentComplete >= 1.0f;
++                        int at = _eventResults.FindIndex(r => r.OwnerUid == result.OwnerUid);
++                        if (at < 0) _eventResults.Add(result);
++                        else if (isMe) _eventResults[at] = result;
++                    }
++                    Logger.LogInfo<SimServer>($"{player.Username} sent results for {results.Count} kart(s), finished: {player.HasFinishedRace}");
++                }
++                else _eventResults.AddRange(results);
+                 player.HasSentRaceResults = true;
+                 
+                 break;
+@@ -1314,6 +1332,13 @@ public class SimServer
+                     // The catch up timer is 30 seconds, but give an additional 5 
+                     // seconds on the server to wait for event results
+                     _raceStateEndTime = TimeHelper.LocalTime + 35_000;
++                    // PC build: in Last Kart Standing (race type index 2) a knock-out finishes a kart, and the race goes
++                    // on until one is left (the PC clients ignore the catch-up timer): wait up to 15 minutes. In Hot Lap
++                    // (index 4) the clients give the rest 90 s more to finish their lap.
++                    if (IsModNation && _raceSettings != null && (int)_raceSettings.Value.RaceType == 2)
++                        _raceStateEndTime = TimeHelper.LocalTime + 900_000;
++                    else if (IsModNation && _raceSettings != null && (int)_raceSettings.Value.RaceType == 4)
++                        _raceStateEndTime = TimeHelper.LocalTime + 125_000;
+                 }
+                 
+                 Broadcast(data, type, player);
+@@ -1631,7 +1656,21 @@ public class SimServer
  
          string gameType = "";
  
@@ -37,6 +76,16 @@ index 2a4d87b..40252e4 100644
          {
              case RaceType.Pure:
                  gameType = IsModNation ? "ONLINE_PURE_RACE" : "RACE";
+@@ -1699,6 +1738,9 @@ public class SimServer
+ 
+             // Karting, series races, and ranked races don't allow the "owner" to start the race
+             bool isAutoStart = IsKarting || IsRanked || _seriesInfo != null;
++            // PC build: a Hot Lap room (MNR race type index 4) is a Hot Seat room to the game: it shows no host and
++            // no start button, so the race starts by itself once enough players are ready
++            if (IsModNation && (int)_raceSettings.Value.RaceType == 4) isAutoStart = true;
+             
+             if (hasMinPlayers && room.State <= RoomState.WaitingMinPlayers)
+                 SetCurrentGameroomState(RoomState.Ready);
 diff --git a/Bombd/Types/Network/Objects/AiInfo.cs b/Bombd/Types/Network/Objects/AiInfo.cs
 index aa1658d..2f0e37d 100644
 --- a/Bombd/Types/Network/Objects/AiInfo.cs

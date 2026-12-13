@@ -193,7 +193,12 @@ namespace GameServer.Controllers.MnrPc
             int e = Array.IndexOf(c, (byte)0, at.Value);
             return c.AsSpan(at.Value, (e < 0 ? c.Length : e) - at.Value).ToArray();
         }
-        static string Str(byte[] c, int i) => Encoding.Latin1.GetString(CString(c, Rel(c, 0x98 + 4 * i)));
+        static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+        static string Str(byte[] c, int i)   // the game writes UTF-8; a few old files have single Latin-1 bytes
+        {
+            var b = CString(c, Rel(c, 0x98 + 4 * i));
+            try { return StrictUtf8.GetString(b); } catch (DecoderFallbackException) { return Encoding.Latin1.GetString(b); }
+        }
 
         static readonly ulong[] Table = MakeTable();
         static ulong[] MakeTable()

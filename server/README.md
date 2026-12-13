@@ -24,6 +24,12 @@ PLGarage gets one added file, and none of its own code is changed. Bombd gets on
   were filed as battles. With the patch each type is filed under ModNation's own game type.
 - **Thug Race rooms:** the AI drivers Bombd adds to a room with AI on are all thugs (from its career list). Bombd already
   shares the AI out between the players in turn, so each player gets the same number of thugs.
+- **Race ends:** in Last Kart Standing a knocked-out kart counts as finished, so the room waits up to 15 minutes for the
+  last one instead of 35 seconds; in Hot Lap the players get 125 seconds to finish their lap.
+- **Online times on the leaderboards:** Bombd's check of each player's results is commented out upstream, and it was
+  the only thing that marked a player as finished. PLGarage saves times only for finished players, so no online time
+  was ever saved. With the patch a player's own result decides it, and each kart is counted once even when every
+  player reports every kart.
 
 ## The patch: `plgarage/MnrPcController.cs`
 

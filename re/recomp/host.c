@@ -4949,7 +4949,25 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
          * =2: only once a race track (.TRK) has been opened (in ModSpot the AI drove off and menu presses did nothing);
          * =3: only once the race itself has begun (split-screen setup menus come after ModSpot's track is open) */
         static int ai = -1; if (ai < 0) { const char *e = getenv("MNR_AI_PLAYER"); ai = e ? atoi(e) : 0; }
-        if (ai == 1 || (ai == 2 && race_track_opened) || (ai == 3 && race_began)) st_u8(G_AI_CONTROLS_HUMANS, 1);
+        if (ai == 1 || (ai == 2 && race_track_opened) || (ai == 3 && race_began)) {
+            st_u8(G_AI_CONTROLS_HUMANS, 1);
+            /* the game hands karts to the AI (FUN_00294D14) only when the option changes, and only karts of type 0-3
+             * (kart+84) in its kart list: MNR_AI_REPEAT=<s> re-runs that every <s> seconds for karts made later (Hot Lap),
+             * MNR_AI_DEBUG=1 logs the list each time */
+            static int rep = -1, dbg; static uint64_t next;
+            if (rep < 0) { const char *e = getenv("MNR_AI_REPEAT"); rep = e ? atoi(e) : 0; dbg = getenv("MNR_AI_DEBUG") != NULL; }
+            uint64_t now = plat_tick_ms64();
+            if ((rep > 0 || dbg) && now >= next) {
+                next = now + (uint64_t)(rep > 0 ? rep : 5) * 1000;
+                if (dbg) {
+                    uint32_t end = 0x14F3D50u - 72, n = ld_u32(0x14F3D50u + 4) - 72; int i = 0;
+                    printf("[ai] karts:");
+                    while (n != end && n && i++ < 16) { printf(" %08x(type %d)", n, (int)ld_u32(n + 84)); n = ld_u32(n + 72 + 4) - 72; }
+                    printf("\n");
+                }
+                if (rep > 0) st_u8(G_AI_CONTROLS_HUMANS + 1, 0);   /* the "last seen" copy: the game runs the hand-over again */
+            }
+        }
     }
 #endif
     if (pad_script(0, &d1, &d2)) ;   /* MNR_PAD_SCRIPT: scripted presses only */
