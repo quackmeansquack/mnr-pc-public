@@ -108,7 +108,6 @@ public static class ControlMap
         ("cam_tilt_up", "Free camera: tilt up", new[] { (int)'R' }),
         ("cam_tilt_down", "Free camera: tilt down", new[] { (int)'V' }),
         ("cam_fast", "Free camera: faster (hold)", new[] { 0x10 }),
-        ("photo_hud", "Photo mode: hide / show the hints", new[] { 0x76 }),
         ("photo_shot", "Save a full-resolution picture (PNG, photos folder)", new[] { 0x7B }),
     };
 

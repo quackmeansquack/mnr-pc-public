@@ -68,8 +68,8 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
   mouse button looks around with the mouse. The keys can be changed under Settings > Controls. It is for
   screenshots and looking around: the game carries on underneath, and your controller still drives your kart.
 - **Photo mode:** the game's own Photo Mode (pause menu, offline) pauses the race and hides the race HUD. Its photos
-  (R1) are saved in the `photos` folder (Play page > Photos folder). In Photo Mode, F6 swaps its orbit camera for
-  the free camera, F7 hides or shows its button hints, and F12 saves the picture as a PNG at the resolution the game
+  (L1) are saved in the `photos` folder (Play page > Photos folder). In Photo Mode, F6 swaps its orbit camera for
+  the free camera (which also hides the button hints), and F12 saves the picture as a PNG at the resolution the game
   draws at (Settings > Graphics > Resolution), without the FPS counter or chat. The keys can be changed under
   Settings > Controls.
 - **Field of view:** Settings > Graphics > Field of view widens the race camera and the game's other cameras.

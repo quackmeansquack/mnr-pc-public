@@ -4969,14 +4969,13 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * (split screen; MNR_PAD2=1 plugs it in). While a script runs, MNR_AUTOPRESS stays quiet.
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
  * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
- * "phud" is F7 (photo mode's hints on/off), "pshot" F12 (a full-resolution PNG in <MNR>/photos). */
+ * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
-       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PHUD = 4096, FC_PSHOT = 8192 };
+       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192 };
 static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
 static volatile int freecam_toggle_req;     /* the script's "cam" fired */
-static volatile int photo_hud_req;          /* the script's "phud" fired (F7) */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
     static int n = -1; static struct { unsigned at, ms, b1, b2, shot, port, cam; } ev[256]; static int fired[256];
     if (n < 0) {
@@ -4992,7 +4991,7 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
                 static const struct { const char *nm; unsigned bit; } cams[] = {
                     {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
                     {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST},
-                    {"phud", FC_PHUD}, {"pshot", FC_PSHOT}};
+                    {"pshot", FC_PSHOT}};
                 int is_cam = 0;
                 for (unsigned k = 0; k < sizeof cams / sizeof cams[0]; k++) if (!strcmp(t, cams[k].nm)) { ev[n].cam |= cams[k].bit; is_cam = 1; }
                 if (is_cam) continue;
@@ -5019,12 +5018,11 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
             fired[i] = 1;
             if (ev[i].shot) pad_script_shot = 1;
             if (ev[i].cam & FC_TOGGLE) freecam_toggle_req = 1;
-            if (ev[i].cam & FC_PHUD) photo_hud_req = 1;
             if (ev[i].cam & FC_PSHOT) photo_png_req = 1;
             printf("[padscript] step %d at %.1f s\n", i, now / 1000.0);
         }
     }
-    if (port == 0) freecam_script = cam & ~(FC_PHUD | FC_PSHOT);
+    if (port == 0) freecam_script = cam & ~FC_PSHOT;
     return 1;
 }
 
@@ -5050,42 +5048,11 @@ static int fc_key(const char *control, int dflt) {   /* a free camera control is
 }
 static int photo_key(const char *control, int dflt) {   /* a photo control is held: its bound keys, else its default */
     static int file_has_photo = -1;   /* (a controls.cfg saved before these existed keeps the defaults) */
-    if (file_has_photo < 0) { int v; file_has_photo = input_control_keys("photo_hud", &v, 1) || input_control_keys("photo_shot", &v, 1); }
+    if (file_has_photo < 0) { int v; file_has_photo = input_control_keys("photo_shot", &v, 1); }
     int vk[4], n = input_control_keys(control, vk, 4);
     if (!n) return file_has_photo ? 0 : key(dflt);
     for (int i = 0; i < n; i++) if (key(vk[i])) return 1;
     return 0;
-}
-/* Photo mode (the game's, from the pause menu, offline): its button hints are the UI screen "PhotoModeHud", shown and
- * removed through the UI manager (*0x13819D0): push 0x254324(mgr, name, 0, -1), remove 0x254474(mgr, name), both queued
- * requests; name is the game's 28-byte string (0x1D959C builds one from a C string, 0x1D4BE4 frees it; +12 its
- * characters, +16 its length). These prehooks follow the game's own calls, so F7 hides the hints only while they are
- * up, and shows them again only if it hid them (leaving photo mode removes them as usual). */
-#define PHOTO_HUD_NAME 0x00DDDDC0u   /* "PhotoModeHud" in the 1.11 EBOOT */
-static volatile int photo_hud_up, photo_hud_hidden, photo_hud_self;
-static int ui_name_is(uint32_t str, const char *want) {
-    if (str < 0x10000) return 0;
-    uint32_t p = ld_u32(str + 12), n = ld_u32(str + 16); size_t l = strlen(want);
-    return p >= 0x10000 && n == l && !memcmp(gp(p), want, l);
-}
-void prehook_ui_push(ctx_t *c) {
-    if (!photo_hud_self && ui_name_is((uint32_t)c->r[4], "PhotoModeHud")) { photo_hud_up = 1; photo_hud_hidden = 0; printf("[photo] photo mode hints up\n"); }
-}
-void prehook_ui_remove(ctx_t *c) {
-    if (!photo_hud_self && ui_name_is((uint32_t)c->r[4], "PhotoModeHud")) { photo_hud_up = 0; photo_hud_hidden = 0; printf("[photo] photo mode hints gone\n"); }
-}
-static void photo_hud_call(ctx_t *c, uint32_t fn) {   /* fn(mgr, "PhotoModeHud" [, 0, -1]) from the game's thread */
-    uint32_t mgr = ld_u32(0x013819D0u);
-    if (mgr < 0x10000 || strcmp((const char *)gp(PHOTO_HUD_NAME), "PhotoModeHud")) return;
-    ctx_t sv = *c;
-    c->r[1] = (sv.r[1] - 512) & ~(uint64_t)15;   /* a frame of our own; the string sits in its upper half */
-    uint32_t str = (uint32_t)c->r[1] + 256;
-    photo_hud_self = 1;
-    c->r[3] = str; c->r[4] = PHOTO_HUD_NAME; call_guest(c, 0x1D959C);
-    c->r[3] = mgr; c->r[4] = str; c->r[5] = 0; c->r[6] = (uint64_t)(int64_t)-1; call_guest(c, fn);
-    c->r[3] = str; call_guest(c, 0x1D4BE4);
-    photo_hud_self = 0;
-    *c = sv;
 }
 void prehook_debugcam_input(ctx_t *c) {
     static int on = -1;
@@ -5096,16 +5063,11 @@ void prehook_debugcam_input(ctx_t *c) {
     int down = fc_key("cam_toggle", 0x75);   /* F6 */
     int toggle = (down && !was_down) || freecam_toggle_req;
     was_down = down; freecam_toggle_req = 0;
-    {   /* photo controls: F7 the photo mode hints, F12 a PNG (they work with the free camera on or off) */
-        static int hud_was, shot_was;
-        int h = photo_key("photo_hud", 0x76), sh = photo_key("photo_shot", 0x7B);
-        if (((h && !hud_was) || photo_hud_req) && photo_hud_up) {
-            photo_hud_call(c, photo_hud_hidden ? 0x254324 : 0x254474);
-            photo_hud_hidden = !photo_hud_hidden;
-            printf("[photo] photo mode hints %s\n", photo_hud_hidden ? "hidden (F7 shows them)" : "shown");
-        }
+    {   /* F12: a PNG of what is on screen (works with the free camera on or off) */
+        static int shot_was;
+        int sh = photo_key("photo_shot", 0x7B);
         if (sh && !shot_was) photo_png_req = 1;
-        hud_was = h; shot_was = sh; photo_hud_req = 0;
+        shot_was = sh;
     }
     if (toggle && ld_u32(0x137D530)) {
         ctx_t sv = *c;
