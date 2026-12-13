@@ -145,7 +145,8 @@ public partial class MainWindow : Window
         // ---- 5.3b-3
         [NavProfiles] = () => new TabsPage(
             ("Accounts", () => new AccountsPage()),
-            ("Save profiles", () => new SavesPage())),
+            ("Save profiles", () => new SavesPage()),
+            ("Achievements", () => new AchievementsPage())),
         // ---- 5.3b-2
         [NavSettings] = () => new TabsPage(
             ("Game", () => new GameSettings()),   // new GameSettings()

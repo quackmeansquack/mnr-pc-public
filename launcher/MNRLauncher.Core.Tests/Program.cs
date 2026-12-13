@@ -24,6 +24,9 @@ try
     var core = new CoreTests(tmp);
     try { core.RunAll(); } catch (Exception e) { core.Failed++; Console.WriteLine("FAIL core tests crashed: " + e); }
     passed += core.Passed; failed += core.Failed;
+    var trophies = new TrophyTests(tmp);
+    try { trophies.RunAll(); } catch (Exception e) { trophies.Failed++; Console.WriteLine("FAIL trophy tests crashed: " + e); }
+    passed += trophies.Passed; failed += trophies.Failed;
     if (args.Contains("devices")) Devices();
 }
 finally { try { Directory.Delete(tmp, true); } catch (Exception) { } }
