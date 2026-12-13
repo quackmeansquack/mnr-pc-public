@@ -2380,6 +2380,12 @@ static void cell_user_info_get_stat(ctx_t *c) {   /* (id, CellUserInfoUserStat {
 }
 static void np_trophy_create(ctx_t *c) { st_u32(ARG32(0), 1); RET(0); }   /* context / handle id = 1 */
 static void np_trophy_space(ctx_t *c) { if (ARG32(2)) st_u64(ARG32(2), 0); RET(0); }   /* (ctx, handle, u64 *reqspace, opt) */
+#include "trophy.h"
+static void np_trophy_unlock(ctx_t *c) {   /* (ctx, handle, trophyId, SceNpTrophyId *platinumId): trophy.c, trophies.json */
+    int plat = -1; uint32_t r = trophy_unlock((int)(int32_t)ARG32(2), &plat);
+    if (ARG32(3)) st_u32(ARG32(3), (uint32_t)plat);
+    RET(r);
+}
 
 /* ------------------------------------------------------------------ more system services */
 static void sysutil_get_param_int(ctx_t *c) {   /* (id, s32 *value) */
@@ -4187,6 +4193,7 @@ int race_banner(char *name, size_t cap, int *left, int *age) {
     }
     int nicons = head_icon_n;
     plat_rwlock_unlock_shared(&race_banner_lock);
+    if (!got && trophy_banner(name, cap, age)) { *left = 0; got = 1; }   /* a trophy unlocked (trophy.c), after any race announcement */
     const char *bt = getenv("MNR_BANNER_TEST");
     if (!got && bt) {
         static int built_icons = -1;
@@ -4267,6 +4274,7 @@ static void banner_portrait(ovl_canvas *c, int x, int y, int d, const uint8_t *r
     }
 }
 int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left) {
+    if (name && !strncmp(name, "#A.", 3)) return trophy_banner_paint(px, w, h, name);
     if (!px || w < 64 || h < 24 || !ovl_init() || !name || name[0] != '#') return 0;
     static uint32_t *cache; static int cw, ch; static char ckey[40];
     char key[40]; snprintf(key, sizeof key, "%s/%d", name, left);
@@ -5723,7 +5731,7 @@ static const struct { const char *name; hle_fn fn; } hle_table[] = {
     {"sceNpTrophy::sceNpTrophyCreateHandle", np_trophy_create},
     {"sceNpTrophy::sceNpTrophyRegisterContext", hle_ok},
     {"sceNpTrophy::sceNpTrophyGetRequiredDiskSpace", np_trophy_space},
-    {"sceNpTrophy::sceNpTrophyUnlockTrophy", hle_ok},
+    {"sceNpTrophy::sceNpTrophyUnlockTrophy", np_trophy_unlock},
     {"cellGcmSys::cellGcmBindZcull", hle_ok},
     {"sysPrxForUser::_sys_spu_printf_initialize", hle_ok},
     {"sysPrxForUser::_sys_spu_printf_finalize", hle_ok},

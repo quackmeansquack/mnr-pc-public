@@ -1,0 +1,48 @@
+<UserControl x:Class="MNRLauncher.Pages.AchievementsPage"
+             xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:pages="using:MNRLauncher.Pages"
+             xmlns:core="using:MNRLauncher.Core">
+    <DockPanel Margin="32,28">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Achievements" Classes="h1"/>
+            <TextBlock Classes="sub" Text="The game's trophies, earned as you play. Each save profile keeps its own; the names and pictures come from your own game files."/>
+            <DockPanel Margin="0,14,0,6">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <CheckBox x:Name="ShowLocked" Content="Show locked" IsChecked="True" Margin="0,0,12,0" IsCheckedChanged="Filter_Changed"/>
+                    <TextBlock Text="Profile" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                    <ComboBox x:Name="ProfileBox" MinWidth="200" SelectionChanged="Profile_Changed">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="core:Profile"><TextBlock Text="{Binding DisplayName}"/></DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                </StackPanel>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="SummaryText" FontSize="15" FontWeight="SemiBold"/>
+                    <ProgressBar x:Name="Progress" Minimum="0" Maximum="100" Height="6" Margin="0,6,24,0" MaxWidth="420" HorizontalAlignment="Left" Width="420"/>
+                </StackPanel>
+            </DockPanel>
+            <TextBlock x:Name="Missing" Classes="sub" IsVisible="False" Margin="0,10,0,0" TextWrapping="Wrap"
+                       Text="No trophy pack found: the page reads PS3_GAME/TROPDIR from your game files. Run Setup with your game files to add it."/>
+        </StackPanel>
+        <ListBox x:Name="List" Margin="0,8,0,0">
+            <ListBox.ItemTemplate>
+                <DataTemplate x:DataType="pages:AchievementItem">
+                    <DockPanel Opacity="{Binding Fade}" Margin="0,2">
+                        <Border DockPanel.Dock="Left" Width="56" Height="56" CornerRadius="4" Margin="0,0,12,0" ClipToBounds="True" Background="{DynamicResource Panel}">
+                            <Image Source="{Binding Icon}" Stretch="UniformToFill"/>
+                        </Border>
+                        <Border DockPanel.Dock="Right" CornerRadius="3" Padding="8,2" VerticalAlignment="Center" Background="{Binding GradeBrush}">
+                            <TextBlock Text="{Binding Row.Info.GradeName}" FontSize="11" FontWeight="Bold" Foreground="#16181E"/>
+                        </Border>
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Row.Name}" FontSize="14" FontWeight="SemiBold"/>
+                            <TextBlock Text="{Binding Row.Detail}" Classes="sub" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding When}" Classes="sub" FontSize="11"/>
+                        </StackPanel>
+                    </DockPanel>
+                </DataTemplate>
+            </ListBox.ItemTemplate>
+        </ListBox>
+    </DockPanel>
+</UserControl>
