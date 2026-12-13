@@ -3649,6 +3649,96 @@ static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint3
     call_guest(c, G_LUA_SETTOP);
     return st;
 }
+/* Status file for the launcher (Discord status), MNR_STATUS_FILE=<path>: what the player is doing, rewritten every
+ * 5 s and within a second of a change. Fed by the game's own log calls (state OnEnter lines, "Loading track", the
+ * online race settings) and by the race mode setup below. Raw values; the launcher turns them into text:
+ *   {"v":1,"time":<unix s>,"state":"KartPark","online":false,"mode":"HotSeat","race_type":"$KARTPARK_ACTION",
+ *    "track":"Subway Mayhem","track_file":"/dev_hdd0/.../0000027A_T7_SUBWAYMAYHEM.TRK","karts":8} */
+static struct { char state[64], mode[40], race_type[40], track[64], track_file[256]; int online, karts; } pcst;
+static volatile int pcst_lock, pcst_dirty;
+static const char *pcst_path;
+static void pcst_take(void) { while (__atomic_exchange_n(&pcst_lock, 1, __ATOMIC_ACQUIRE)) plat_yield(); }
+static void pcst_give(void) { __atomic_store_n(&pcst_lock, 0, __ATOMIC_RELEASE); }
+static void pcst_set(char *dst, size_t n, const char *s) { if (!s) s = ""; strncpy(dst, s, n - 1); dst[n - 1] = 0; }
+static void pcst_json(FILE *f, const char *k, const char *s) {
+    fprintf(f, "\"%s\":\"", k);
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)   /* the game's strings are Latin-1 */
+        if (*p == '"' || *p == '\\') fprintf(f, "\\%c", *p); else if (*p < 0x20 || *p >= 0x7f) fprintf(f, "\\u%04x", *p); else fputc(*p, f);
+    fputs("\",", f);
+}
+static int pcst_thread(void *arg) {
+    (void)arg;
+    char tmp[1100]; snprintf(tmp, sizeof tmp, "%s.tmp", pcst_path);
+    for (int n = 0;; n++) {
+        if (pcst_dirty || n % 5 == 0) {
+            pcst_dirty = 0;
+            FILE *f = fopen(tmp, "wb");
+            if (f) {
+                pcst_take();
+                fprintf(f, "{\"v\":1,\"time\":%llu,", (unsigned long long)((plat_filetime_now() - PLAT_FILETIME_UNIX_EPOCH) / 10000000ull));
+                pcst_json(f, "state", pcst.state); pcst_json(f, "mode", pcst.mode); pcst_json(f, "race_type", pcst.race_type);
+                pcst_json(f, "track", pcst.track); pcst_json(f, "track_file", pcst.track_file);
+                fprintf(f, "\"online\":%s,\"karts\":%d}\n", pcst.online ? "true" : "false", pcst.karts);
+                pcst_give();
+                fclose(f);
+                plat_rename(tmp, pcst_path);
+            }
+        }
+        plat_sleep_ms(1000);
+    }
+    return 0;
+}
+static int pcst_on(void) {
+    static volatile int on = -1;
+    if (on >= 0) return on;
+    static volatile int once;
+    if (__atomic_exchange_n(&once, 1, __ATOMIC_ACQ_REL)) { while (on < 0) plat_yield(); return on; }
+    const char *p = getenv("MNR_STATUS_FILE");
+    pcst_path = p && *p ? p : NULL;
+    if (pcst_path) { pcst_set(pcst.state, sizeof pcst.state, "Boot"); plat_thread_create(NULL, pcst_thread, NULL, 1 << 20, 0); }
+    on = pcst_path != NULL;
+    return on;
+}
+/* from prehook_game_printf (every game log call, logging on or off): f = the format, arguments in r4.. */
+static void pcst_log(ctx_t *c, const char *f) {
+    if ((f[0] != 'G' && f[0] != 'K' && f[0] != '[') || !pcst_on()) return;
+    #define PCST_ARG(k) ((uint32_t)c->r[3 + (k)] ? (const char *)gp((uint32_t)c->r[3 + (k)]) : "")
+    if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
+        const char *s = f + 9; if (*s == '_') s++; if (!strncmp(s, "Kart_", 5)) s += 5;
+        size_t n = strcspn(s, " :"); char st[64]; if (n >= sizeof st) n = sizeof st - 1; memcpy(st, s, n); st[n] = 0;
+        pcst_take();
+        pcst_set(pcst.state, sizeof pcst.state, st);
+        if (strstr(st, "OnlineGameRoom") && strncmp(st, "Exit", 4)) pcst.online = 1;
+        else if (!strcmp(st, "FE") || !strcmp(st, "EnterKartPark") || !strcmp(st, "EnterCareerCentral") || !strcmp(st, "EnterSplitScreenSetup")
+                 || !strcmp(st, "EnterStudio") || !strcmp(st, "EnterTrackEdit") || !strcmp(st, "EnterShopCentral")) pcst.online = 0;
+        pcst_give(); pcst_dirty = 1;
+    } else if (!strncmp(f, "KartGameState_EnterRaceHelper::EnterRace_LoadTrack", 50)) {
+        pcst_take();
+        pcst_set(pcst.track_file, sizeof pcst.track_file, PCST_ARG(1));
+        if (!pcst.online) pcst.track[0] = 0;   /* offline: the launcher names it from the track's .CMD */
+        pcst_give(); pcst_dirty = 1;
+    } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) {
+        pcst_take(); pcst_set(pcst.track, sizeof pcst.track, PCST_ARG(1)); pcst.online = 1; pcst_give(); pcst_dirty = 1;
+    } else if (!strncmp(f, "[NetGameSessionManager] NET_OBJECT_RACE_SETTINGS Update", 55)) {
+        pcst_take(); pcst_set(pcst.track, sizeof pcst.track, PCST_ARG(1)); pcst_set(pcst.race_type, sizeof pcst.race_type, PCST_ARG(5));
+        pcst_give(); pcst_dirty = 1;
+    }
+    #undef PCST_ARG
+}
+/* from the race mode setup: once per kart, the karts of one race together */
+static void pcst_mode(const char *m) {
+    if (!pcst_on()) return;
+    static uint64_t last; uint64_t now = plat_tick_ms64();
+    size_t n = strcspn(m, " ");
+    pcst_take();
+    if (now - last > 5000) { pcst.karts = 0; if (!pcst.online) pcst.race_type[0] = 0; }
+    last = now;
+    pcst.karts++;
+    char md[40]; if (n >= sizeof md) n = sizeof md - 1; memcpy(md, m, n); md[n] = 0;
+    pcst_set(pcst.mode, sizeof pcst.mode, md);
+    pcst_give(); pcst_dirty = 1;
+}
+
 /* (log) which mode's setup is running: GameplayUpdateLoop has just set the globals gameMode and modeStartup */
 static const char mode_name_lua[] =
     "local n = '?' if GameModeStartupList ~= nil then for k, v in pairs(GameModeStartupList) do if v == modeStartup then n = k end end end "
@@ -3673,6 +3763,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
     char m[96] = "";
     if (lua_run_chunk(c, L, msrc, sizeof mode_name_lua - 1, name, m, sizeof m) == 0) {
         if (nlog < 40) { nlog++; printf("[modes] race mode setup: %s\n", m); }
+        pcst_mode(m);   /* status file */
         static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
         uint64_t now = plat_tick_ms64();
         if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); }
@@ -6471,6 +6562,7 @@ void prehook_game_printf(ctx_t *c) {
     {   /* the career's LoadUnlocks (0x332DA4) ends with this log call, its unlock table in r29: tracks unlocked here */
         if ((uint32_t)c->lr == 0x333034) career_unlock_tracks((uint32_t)c->r[29]);
     }
+    if (ARG32(0)) pcst_log(c, (const char *)gp(ARG32(0)));   /* status file */
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_GAME_LOG"); on = e && *e == '1'; }
     if (!on || !ARG32(0)) return;

@@ -81,6 +81,9 @@ sealed class CoreTests(string tmp)
             LinkedFileTests(); Reset();
             UpdaterTests(); Reset();
             UpdaterManifestTests(); Reset();
+            GameStatusTests(); Reset();
+            DiscordPresenceTests(); Reset();
+            OnlinePlayersTests(); Reset();
         }
         finally { Platform.Use(real); }
     }
@@ -331,7 +334,8 @@ sealed class CoreTests(string tmp)
     {
         var s = new Settings { ServerAddress = "" };
         var env = GameRunner.Environment(s, []);
-        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT" }, "runner: default environment");
+        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT", "MNR_STATUS_FILE" }, "runner: default environment");
+        Eq(env["MNR_STATUS_FILE"], Path.Combine(root, "launcher", "data", "status.json"), "runner: status file for the Discord status");
         Eq(env["MNR_HLE_LENIENT"], "1", "runner: lenient");
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
                            UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
@@ -886,4 +890,147 @@ sealed class CoreTests(string tmp)
         if (!OperatingSystem.IsWindows())
             Check((File.GetUnixFileMode(exe) & UnixFileMode.UserExecute) != 0, "swap: new launcher is executable");
     }
+
+    // ------------------------------------------------------------------------------------------- status / Discord / online
+    /// <summary>A track .CMD as the game's own tracks have it: internal name at 0x2C, the shown name later on.</summary>
+    static byte[] RomCmd(string internalName, string shown)
+    {
+        var b = new byte[0xB8];
+        b[0] = 0xBF; b[1] = 0xDB; b[2] = 0x1A; b[3] = 0xCD;
+        Encoding.ASCII.GetBytes(internalName).CopyTo(b, 0x2C);
+        var tail = Encoding.ASCII.GetBytes(internalName + "\0\0UFG\0" + shown + "\0UFG\0UFG\0\0");
+        return b.Concat(new byte[] { 0x4E, 0xF7, 0xA5, 0x06, 0 }).Concat(tail).ToArray();
+    }
+
+    void GameStatusTests()
+    {
+        const string json = "{\"v\":1,\"time\":1765600000,\"state\":\"Race\",\"mode\":\"HotSeat\",\"race_type\":\"\",\"track\":\"\"," +
+                            "\"track_file\":\"/dev_hdd0/game/BCUS98167/USRDIR/Data\\\\ROM\\\\Track\\\\00000125_T4_SPEEDJUNGLE.TRK\",\"online\":true,\"karts\":8}";
+        var parsed = GameStatus.Parse(json);
+        Check(parsed != null, "status: parses");
+        if (parsed is not GameStatus st) return;
+        Eq(st.State, "Race", "status: state"); Eq(st.Online, true, "status: online"); Eq(st.Karts, 8, "status: karts"); Eq(st.Time, 1765600000L, "status: time");
+        Eq(GameStatus.Parse("not json"), null, "status: bad file");
+        Eq(GameStatus.HostPath(st.TrackFile, root), Path.Combine(root, "hdd0", "game", "BCUS98167", "USRDIR", "Data", "ROM", "Track", "00000125_T4_SPEEDJUNGLE.TRK"), "status: game path to host path");
+        Eq(GameStatus.HostPath("/dev_hdd0/../../x", root), null, "status: no way out of the folder");
+        // no .CMD yet: the file name
+        Eq(st.TrackName(root), "Speedjungle", "status: track named from its file when there's no .CMD");
+        var dir = Path.Combine(root, "hdd0", "game", "BCUS98167", "USRDIR", "Data", "ROM", "Track"); Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "00000125_T4_SPEEDJUNGLE.CMD"), RomCmd("T4_SpeedJungle", "Rumble Jungle"));
+        Eq(st.TrackName(root), "Rumble Jungle", "status: a game track's shown name from its .CMD");
+        Eq(st.Describe(root), ("Hot Lap · Rumble Jungle", "Online · 8 racers"), "status: racing text");
+        // a creation's .CMD: the name at 0x2C is the name
+        var c = new byte[0x100]; c[0] = 0xBF; c[1] = 0xDB; c[2] = 0x1A; c[3] = 0xCD; Encoding.ASCII.GetBytes("ModSpot(Remix Free)").CopyTo(c, 0x2C);
+        Eq(GameStatus.NameFromCmd(c), "ModSpot(Remix Free)", "status: a creation's name");
+        // online: the name the room sent, and the race type
+        st = st with { Mode = "NoLogic", RaceType = "$KARTPARK_ACTION", Track = "Subway Mayhem", Karts = 1 };
+        Eq(st.Describe(root), ("Action Race · Subway Mayhem", "Online"), "status: online race, name from the room");
+        st = st with { Online = false, RaceType = "", Track = "", TrackFile = "" };
+        Eq(st.Describe(root), ("In a race", "Offline"), "status: fallback text");
+        Eq((st with { State = "KartPark" }).Describe(root), ("In the Modspot", "Offline"), "status: Modspot");
+        Eq((st with { State = "TrackEdit" }).Describe(root), ("Building a track", "Offline"), "status: creating");
+        Eq((st with { State = "OnlineGameRoom" }).Describe(root), ("In an online lobby", "Online"), "status: lobby");
+        Eq((st with { State = "FE" }).Describe(root), ("In the menus", "Offline"), "status: menus");
+        Eq((st with { State = "ExitKartPark" }).Describe(root), null, "status: a passing state leaves the last text");
+        Eq((st with { Mode = "LastKartStanding" }).ModeName(), "Last Kart Standing", "status: mode names");
+        Eq((st with { Mode = "ScoreAttack" }).ModeName(), "Score Attack", "status: other modes split into words");
+    }
+
+    /// <summary>A fake Discord on a loopback socket: answers the handshake with READY and every command with its echo,
+    /// recording the frames it got.</summary>
+    sealed class FakeDiscord : IDisposable
+    {
+        readonly TcpListener listener = new(IPAddress.Loopback, 0);
+        public readonly List<JsonNode> Frames = new();
+        public FakeDiscord() { listener.Start(); _ = Task.Run(Serve); }
+        public Stream Connect() { var t = new TcpClient(); t.Connect(IPAddress.Loopback, ((IPEndPoint)listener.LocalEndpoint).Port); return t.GetStream(); }
+        async Task Serve()
+        {
+            try
+            {
+                while (true)
+                {
+                    using var client = await listener.AcceptTcpClientAsync();
+                    var s = client.GetStream();
+                    try
+                    {
+                        while (true)
+                        {
+                            var head = new byte[8]; await s.ReadExactlyAsync(head);
+                            var body = new byte[BitConverter.ToInt32(head, 4)]; await s.ReadExactlyAsync(body);
+                            var j = JsonNode.Parse(body)!; lock (Frames) Frames.Add(j);
+                            var reply = BitConverter.ToInt32(head, 0) == 0
+                                ? new JsonObject { ["cmd"] = "DISPATCH", ["evt"] = "READY", ["data"] = new JsonObject { ["v"] = 1 } }
+                                : new JsonObject { ["cmd"] = "SET_ACTIVITY", ["data"] = j["args"]?["activity"]?.DeepClone(), ["nonce"] = j["nonce"]?.DeepClone() };
+                            var data = Encoding.UTF8.GetBytes(reply.ToJsonString());
+                            await s.WriteAsync(BitConverter.GetBytes(1).Concat(BitConverter.GetBytes(data.Length)).Concat(data).ToArray());
+                        }
+                    }
+                    catch (Exception) { }
+                }
+            }
+            catch (Exception) { }
+        }
+        public void Dispose() => listener.Stop();
+    }
+
+    void DiscordPresenceTests()
+    {
+        var file = Path.Combine(root, "launcher", "data", "status.json");
+        long now = 1765600010;
+        void Status(string state, string extra = "") =>
+            Write(file, $"{{\"v\":1,\"time\":{now},\"state\":\"{state}\",\"mode\":\"HotSeat\",\"race_type\":\"\",\"track\":\"Rumble Jungle\",\"track_file\":\"\",\"online\":true,\"karts\":4{extra}}}");
+        using var discord = new FakeDiscord();
+        bool on = true;
+        // no Application ID: nothing at all
+        using (var none = new DiscordPresence("", () => true, file, 1234, discord.Connect, root)) { Status("Race"); none.Tick(now); }
+        Eq(discord.Frames.Count, 0, "discord: an empty Application ID does nothing");
+        using var p = new DiscordPresence("123456789", () => on, file, 1234, discord.Connect, root);
+        Status("Race");
+        p.Tick(now);
+        Check(p.Problem == null, "discord: connected (" + p.Problem + ")");
+        Eq(discord.Frames.Count, 2, "discord: handshake and one activity");
+        Eq(discord.Frames[0]["client_id"]?.GetValue<string>(), "123456789", "discord: handshake carries the Application ID");
+        var act = discord.Frames[1]["args"]!["activity"]!;
+        Eq(discord.Frames[1]["cmd"]?.GetValue<string>(), "SET_ACTIVITY", "discord: SET_ACTIVITY");
+        Eq(discord.Frames[1]["args"]!["pid"]!.GetValue<int>(), 1234, "discord: our pid");
+        Eq(act["details"]?.GetValue<string>(), "Hot Lap · Rumble Jungle", "discord: details from the fake status.json");
+        Eq(act["state"]?.GetValue<string>(), "Online · 4 racers", "discord: state line");
+        Eq(act["timestamps"]!["start"]!.GetValue<long>(), now, "discord: elapsed time from the activity's start");
+        Eq(act["buttons"]![0]!["url"]!.GetValue<string>(), "https://mnr.quackcraft.net", "discord: website button");
+        Eq(act["buttons"]![1]!["url"]!.GetValue<string>(), "https://discord.gg/CkDggKNHsM", "discord: invite button");
+        p.Tick(now + 5);
+        Eq(discord.Frames.Count, 2, "discord: nothing sent while nothing changed");
+        Status("ExitRace"); p.Tick(now + 10);
+        Eq(discord.Frames.Count, 2, "discord: a passing state keeps the last status");
+        Status("KartPark"); p.Tick(now + 15);
+        Eq(discord.Frames.Count, 3, "discord: a new activity");
+        Eq(discord.Frames[2]["args"]!["activity"]!["details"]?.GetValue<string>(), "In the Modspot", "discord: Modspot");
+        Eq(discord.Frames[2]["args"]!["activity"]!["timestamps"]!["start"]!.GetValue<long>(), now + 15, "discord: the time restarts with a new activity");
+        on = false; p.Tick(now + 20);
+        Eq(discord.Frames.Count, 4, "discord: switched off in Settings clears the status");
+        Check(discord.Frames[3]["args"]!["activity"] == null, "discord: cleared with a null activity");
+        on = true; p.Tick(now + 200);
+        Eq(discord.Frames.Count, 4, "discord: a status file the game stopped writing shows nothing");
+        p.Dispose();
+    }
+
+    void OnlinePlayersTests()
+    {
+        var l = OnlinePlayers.Parse("{\"count\": 3, \"players\": [{\"name\": \"QuackMeansQuack\", \"where\": \"Modspot\"}, {\"name\": \"B\"}, {\"name\": \"\"}, 5]}");
+        Check(l != null, "online: parses");
+        if (l == null) return;
+        Eq(l.Count, 3, "online: count"); Eq(l.Players.Count, 2, "online: players with names");
+        Eq(OnlinePlayers.Describe(l), "3 players online: QuackMeansQuack (Modspot), B and 1 more", "online: text");
+        Eq(OnlinePlayers.Describe(OnlinePlayers.Parse("{\"count\":0,\"players\":[]}")!), "Nobody is online right now.", "online: nobody");
+        Eq(OnlinePlayers.Parse("{\"players\":[\"A\"]}")!.Count, 1, "online: count from the list");
+        Eq(OnlinePlayers.Parse("[]"), null, "online: not the shape");
+        var b = OnlinePlayers.Parse("{\"up\": true, \"count\": 2, \"players\": [{\"name\": \"QuackTest\", \"where\": \"Racing\", \"since\": 1765620000}, {\"name\": \"Z\", \"where\": \"In menus\", \"since\": null}]}");
+        Eq(b == null ? "" : OnlinePlayers.Describe(b), "2 players online: QuackTest (Racing), Z (In menus)", "online: the website's own shape");
+        var down = OnlinePlayers.Parse("{\"up\": false, \"count\": 0, \"players\": []}");
+        Eq(down == null ? "" : OnlinePlayers.Describe(down), "The server is down right now.", "online: server down");
+        Eq(OnlinePlayers.Url(new Settings { ServerAddress = "mnr.quackcraft.net" }), "https://mnr.quackcraft.net/api/online", "online: url");
+        Eq(OnlinePlayers.Url(new Settings { ServerAddress = "10.0.0.5" }), null, "online: other servers have no list");
+    }
+
 }
