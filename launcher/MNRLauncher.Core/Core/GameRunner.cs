@@ -120,6 +120,7 @@ public static class GameRunner
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
     /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
+    /// - MNR_STATUS_FILE: where the game writes what the player is doing (status.json, for the Discord status)
     /// - MNR_HOSTS: DNS host override (hostname=IP)
     /// - MNR_NET / MNR_P2P_PORT / MNR_NET_LOG / MNR_P2P_LOG: Online networking
     /// - MNR_NP_ID / MNR_NP_HELPER: RPCN authentication credentials
@@ -145,6 +146,7 @@ public static class GameRunner
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)
+        env["MNR_STATUS_FILE"] = GameStatus.File;   // what the player is doing, for the Discord status (host.c pcst_*)
         try { CreationInstaller.UndoRemixPatches(); } catch (Exception) { }   // .CMD bytes an earlier launcher changed
         if (patches.Length > 0) env["MNR_MOD_PATCHES"] = patches;
         // for the game's network layer (as RPCS3's "IP/hosts switches": modnation.ps3.playstationcloud.com=45.32.179.33)
@@ -203,6 +205,7 @@ public static class GameRunner
         };
         psi.ArgumentList.Add(Paths.Eboot);
         psi.ArgumentList.Add("--boot");
+        try { File.Delete(GameStatus.File); } catch (Exception) { }   // the last session's status
         foreach (var kv in Environment(s, enabledMods)) psi.Environment[kv.Key] = kv.Value;
         if (!toFile)
         {   // the log window is showing: the game also copies its output to MNR/logs/last_run.txt
@@ -252,6 +255,7 @@ public static class GameRunner
         // library: exit 127 within milliseconds) had exited before the handlers were added, and its explanation was never shown.
         p.EnableRaisingEvents = true;
         Running = p;
+        try { DiscordPresence.StartFor(p, () => s.DiscordStatus, GameStatus.File); } catch (Exception) { }
         return p;
     }
 }

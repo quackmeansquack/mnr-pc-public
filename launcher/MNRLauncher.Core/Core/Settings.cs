@@ -99,6 +99,9 @@ public class Settings
     /// <summary>Enable online mode: signs into RPCN and routes game traffic through the configured servers.</summary>
     public bool OnlineEnabled { get; set; }
 
+    /// <summary>Show what you're doing in the game on your Discord profile (Discord Rich Presence, DiscordPresence.cs).</summary>
+    public bool DiscordStatus { get; set; } = true;
+
     /// <summary>UDP port for peer-to-peer race traffic. Default 3658 matches the PS3 console. Different ports needed for multiple PCs on one network.</summary>
     public int RacePort { get; set; } = 3658;
 

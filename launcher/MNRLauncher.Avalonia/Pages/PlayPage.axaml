@@ -25,6 +25,12 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
+            <Border x:Name="OnlineCard" Classes="card" IsVisible="False">
+                <StackPanel>
+                    <TextBlock Text="Who's online" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource Accent}"/>
+                    <TextBlock x:Name="OnlineText" Classes="sub" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                </StackPanel>
+            </Border>
             <Border x:Name="NewsCard" Classes="card" IsVisible="False">
                 <StackPanel>
                     <TextBlock x:Name="NewsTitle" FontFamily="{DynamicResource BodyFont}" FontSize="16" Foreground="{DynamicResource Accent}"/>

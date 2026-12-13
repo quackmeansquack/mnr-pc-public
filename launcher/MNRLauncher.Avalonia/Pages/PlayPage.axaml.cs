@@ -25,8 +25,26 @@ public partial class PlayPage : UserControl, IRefresh
         var bmp = Images.Load(Path.Combine(Paths.GameData, "PIC1.PNG"));
         if (bmp != null) Art.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill, AlignmentX = AlignmentX.Right };
         timer.Tick += (_, _) => UpdateRunning();
-        AttachedToVisualTree += (_, _) => timer.Start();
-        DetachedFromVisualTree += (_, _) => timer.Stop();
+        onlineTimer.Tick += (_, _) => _ = UpdateOnline();
+        AttachedToVisualTree += (_, _) => { timer.Start(); onlineTimer.Start(); _ = UpdateOnline(); };
+        DetachedFromVisualTree += (_, _) => { timer.Stop(); onlineTimer.Stop(); };
+    }
+
+    readonly DispatcherTimer onlineTimer = new() { Interval = TimeSpan.FromSeconds(30) };
+    bool fetchingOnline;
+    /// <summary>Who's online on the server (the website's /api/online), every 30 s while the page shows; hidden when the
+    /// server has no list or can't be reached.</summary>
+    async Task UpdateOnline()
+    {
+        if (fetchingOnline) return;
+        fetchingOnline = true;
+        try
+        {
+            var list = await OnlinePlayers.Fetch(MainWindow.Settings);
+            OnlineCard.IsVisible = list != null;
+            if (list != null) OnlineText.Text = OnlinePlayers.Describe(list);
+        }
+        finally { fetchingOnline = false; }
     }
 
     /// <summary>Updates the Play page UI: shows current settings, active accounts/profiles, server status,
@@ -103,6 +121,7 @@ public partial class PlayPage : UserControl, IRefresh
     {
         if (loadingAccounts || ServerPick.SelectedIndex < 0 || ServerPick.SelectedIndex >= Servers.Length) return;
         MainWindow.Settings.ServerAddress = Servers[ServerPick.SelectedIndex].address; MainWindow.Settings.Save();
+        _ = UpdateOnline();
     }
 
     /// <summary>Creates a bug report zip and shows it in the file manager.</summary>

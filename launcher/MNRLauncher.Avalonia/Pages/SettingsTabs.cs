@@ -214,6 +214,10 @@ public class OnlineSettings : SettingsSection
         _ = Check(status);
         var port = Text((S.RacePort > 0 ? S.RacePort : 3658).ToString(), v => { if (int.TryParse(v, out var p) && p >= 1024 && p <= 65535) S.RacePort = p; }, 90);
         Card("Race port (UDP)", "3658, as on a PS3. Two PCs on the same network playing at once each need their own (3658 and 3659).", port);
+        Heading("Discord");
+        Card("Show what I'm playing on Discord", "Your Discord profile shows the mode, track and time, e.g. \"Hot Lap · Rumble Jungle\". Needs the Discord app running on this PC.",
+             Toggle(S.DiscordStatus, v => S.DiscordStatus = v));
+        if (string.IsNullOrWhiteSpace(DiscordPresence.ApplicationId)) Note("Coming soon: this version of the launcher doesn't send a Discord status yet.");
     }
 
     /// <summary>Whether the server's web side answers, and whether it takes worn creations (auto-share).</summary>
