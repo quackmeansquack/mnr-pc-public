@@ -283,7 +283,9 @@ sealed class CoreTests(string tmp)
             "option | ffb | 1", "option | ffb_spring | 40", "option | ffb_damper | 10", ""));
         Check(ControlMap.Saved, "controlmap: saved");
         var b = ControlMap.Load();
-        Eq(b.Count, 5, "controlmap: parsed bindings");
+        int camDefaults = ControlMap.KeyControls.Where(c => c.Id.StartsWith("cam_")).Sum(c => c.Keys.Length);
+        Eq(b.Count, 5 + camDefaults, "controlmap: parsed bindings (a layout saved before the free camera gets its default keys)");
+        Check(b.Skip(5).All(x => x.IsKey && x.Control.StartsWith("cam_")), "controlmap: the added keys are the free camera's");
         Eq(b[0].Control, "lx", "controlmap: control"); Eq(b[0].Deadzone, 0.05, "controlmap: deadzone"); Eq(b[1].Invert, true, "controlmap: invert");
         Eq(b[1].Low, 65535.0, "controlmap: low"); Eq(b[1].High, 0.0, "controlmap: high"); Eq(b[2].Index, 4, "controlmap: button index");
         Eq(b[3].Kind, "pov", "controlmap: pov"); Check(b[4].IsKey && b[4].Index == 37, "controlmap: key binding");

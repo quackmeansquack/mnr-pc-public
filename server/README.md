@@ -29,6 +29,18 @@ PLGarage gets one added file, and none of its own code is changed. Bombd gets on
 
 `patch_plgarage.py` copies it into PLGarage, with two lists taken from your game. It adds:
 
+- **A guard for PLGarage's `/api/...` routes** (its moderation API: deleting users and creations, bans, moderator
+  accounts): they answer only on the server itself, the local network (192.168.137.x) and Tailscale; from anywhere
+  else they answer 404 and the attempt is logged (`[mnrpc guard] refused`). The game never uses them. It runs as an
+  ASP.NET hosting startup in PLGarage's own assembly, so players' real addresses are kept. Also set
+  `"CreateDefaultModerator": false` in PLGarage's `config.json`: with it on, PLGarage creates a moderator
+  `admin` / `admin` whenever it has none.
+- **The daily Hot Lap track** (the Modspot's Hot Lap booth): PLGarage only picks tracks with the track editor's
+  "Auto Reset" setting, which archived tracks don't carry, so it only ever picked official tracks. A few minutes after
+  its midnight pick the add-on replaces it, day by day in turn: an official track, one from the archive's "Top Tracks"
+  pack, then one a player uploaded to the server (another Top Track while there are none), not repeating the last 60
+  (`mnrpc.hotlap.json` beside the app). Online Hot Lap times on other tracks are moved to that track's Time Trial
+  board, so the daily board only shows today's track.
 - **A creation catalogue** for the launcher's Creations > Browse page: `GET /mnrpc/catalog` (search by name,
   creator or description, `type`, `sort` = newest, oldest, name or downloads, `pack`, `page`, `per_page`) and
   `GET /mnrpc/packs`; `GET /mnrpc/caps` answers `mnrpc catalog 1`. Players download from it the way the game does

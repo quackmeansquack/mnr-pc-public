@@ -11,11 +11,163 @@ using GameServer.Models;
 using GameServer.Models.PlayerData;
 using GameServer.Models.PlayerData.PlayerCreations;
 using GameServer.Utils;
+using System.Threading.Tasks;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.AspNetCore.Mvc;
+
+[assembly: HostingStartup(typeof(GameServer.Controllers.MnrPc.MnrPcGuard))]
 
 namespace GameServer.Controllers.MnrPc
 {
+    /// <summary>PLGarage's /api/... routes (its moderation API: deleting users and creations, bans, moderator accounts,
+    /// plus player and creation lookups) are answered only on this machine, the local network and Tailscale. The game
+    /// never uses them (it talks to the .xml routes), so players lose nothing; from anywhere else they answer 404.
+    /// Runs as an ASP.NET hosting startup in PLGarage's own assembly, before everything else, so the client's real
+    /// address is kept and nothing in PLGarage changes. Each refused request is written to the log.</summary>
+    public sealed class MnrPcGuard : IHostingStartup, IStartupFilter
+    {
+        public void Configure(IWebHostBuilder builder) =>
+            builder.ConfigureServices(services =>
+            {
+                services.AddSingleton<IStartupFilter>(this);
+                services.AddHostedService<MnrPcHotLapBoard>();
+                services.AddHostedService<MnrPcHotLapPick>();
+            });
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            app.Use(async (HttpContext ctx, Func<Task> nextStep) =>
+            {
+                string path = (ctx.Request.Path.Value ?? "").TrimStart('/', '\\');
+                if (path.StartsWith("api", StringComparison.OrdinalIgnoreCase) && !Allowed(ctx.Connection.RemoteIpAddress))
+                {
+                    Console.WriteLine($"[mnrpc guard] refused {ctx.Connection.RemoteIpAddress} {ctx.Request.Method} /{path}");
+                    ctx.Response.StatusCode = 404;
+                    return;
+                }
+                await nextStep();
+            });
+            next(app);
+        };
+
+        static bool Allowed(IPAddress ip)
+        {
+            if (ip == null) return false;
+            if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+            if (IPAddress.IsLoopback(ip)) return true;
+            byte[] b = ip.GetAddressBytes();
+            if (b.Length != 4) return false;
+            return (b[0] == 192 && b[1] == 168 && b[2] == 137)         // this server's network (the Windows PC's shared connection)
+                || (b[0] == 100 && b[1] >= 64 && b[1] <= 127);           // Tailscale
+        }
+    }
+}
+
+namespace GameServer.Controllers.MnrPc
+{
+    /// <summary>The daily Hot Lap board (scores in sub group 700) is meant for today's Hot Lap track only, but an online
+    /// Hot Lap race on any other track is stored there too (Bombd reports it as ONLINE_HOT_SEAT_RACE), and PLGarage's
+    /// board doesn't filter by track: the Modspot's Hot Lap booth then mixes tracks. Every 30 seconds this moves such times
+    /// to that track's Time Trial board (703), keeping each player's best lap, which is what PLGarage already does with a
+    /// single-player Hot Lap on another track (create_finish_and_post_stats).</summary>
+    public sealed class MnrPcHotLapBoard : Microsoft.Extensions.Hosting.BackgroundService
+    {
+        protected override async Task ExecuteAsync(System.Threading.CancellationToken stop)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try { Tidy(); }
+                catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] {e.Message}"); }
+                try { await Task.Delay(TimeSpan.FromSeconds(30), stop); } catch (TaskCanceledException) { }
+            }
+        }
+
+        static void Tidy()
+        {
+            var hot = GameServer.Implementation.Common.ContentUpdates.ReadHotlapData();
+            if (hot == null || hot.TrackId == 0) return;
+            using var db = new Database();
+            var stray = db.Scores.Where(s => s.IsMNR && s.SubGroupId == 700 && s.SubKeyId != hot.TrackId).ToList();
+            if (stray.Count == 0) return;
+            foreach (var s in stray)
+            {
+                var tt = db.Scores.FirstOrDefault(t => t.IsMNR && t.SubGroupId == 703 && t.SubKeyId == s.SubKeyId
+                    && t.PlayerId == s.PlayerId && t.Platform == s.Platform);
+                if (tt == null) { s.SubGroupId = 703; s.GhostCarDataMD5 = null; continue; }   // its ghost (if any) is stored as a Hot Lap one
+                if (s.BestLapTime > 0 && (tt.BestLapTime <= 0 || s.BestLapTime < tt.BestLapTime))
+                {
+                    tt.BestLapTime = s.BestLapTime; tt.FinishTime = s.FinishTime; tt.Points = s.Points;
+                    tt.CharacterIdx = s.CharacterIdx; tt.KartIdx = s.KartIdx;
+                    tt.UpdatedAt = s.UpdatedAt;
+                }
+                db.Scores.Remove(s);
+            }
+            db.SaveChanges();
+            Console.WriteLine($"[mnrpc hotlap] moved {stray.Count} Hot Lap time(s) off the daily board (today's track is {hot.TrackId})");
+        }
+    }
+
+    /// <summary>The daily Hot Lap track (the Modspot's Hot Lap booth). PLGarage picks only tracks with the track editor's
+    /// "Auto Reset" setting, which the archived tracks came without, so it only ever picked official tracks. Shortly after
+    /// PLGarage's own midnight pick this replaces it, taking turns day by day: an official track, one of the archive's "Top
+    /// Tracks" pack, then a track a player uploaded to this server (another Top Track while there are none). The last 60
+    /// picks aren't repeated. The first start picks at once. State: mnrpc.hotlap.json beside the app.</summary>
+    public sealed class MnrPcHotLapPick : Microsoft.Extensions.Hosting.BackgroundService
+    {
+        sealed class State { public string Day { get; set; } = ""; public List<int> Recent { get; set; } = new(); }
+        static string StateFile => Path.Combine(AppContext.BaseDirectory, "mnrpc.hotlap.json");
+
+        protected override async Task ExecuteAsync(System.Threading.CancellationToken stop)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                try { Check(); }
+                catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] pick failed: {e.Message}"); }
+                try { await Task.Delay(TimeSpan.FromMinutes(1), stop); } catch (TaskCanceledException) { }
+            }
+        }
+
+        static void Check()
+        {
+            var st = File.Exists(StateFile) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StateFile)) ?? new() : null;
+            var now = DateTime.Now; string today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (st != null && (st.Day == today || now - now.Date < TimeSpan.FromMinutes(3))) return;   // after PLGarage's pick at midnight
+            st ??= new();
+            using var db = new Database();
+            var packs = MnrPcArchive.Packs();
+            var archived = new HashSet<int>(packs.Values.SelectMany(v => v));
+            var top = new HashSet<int>(packs.TryGetValue("Top Tracks", out var t) ? t : new());
+            var ok = db.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3
+                    && c.ModerationStatus != ModerationStatus.BANNED && c.ModerationStatus != ModerationStatus.ILLEGAL
+                    && (c.Type == PlayerCreationType.TRACK || c.Type == PlayerCreationType.STORY))
+                .Select(c => new { c.PlayerCreationId, c.Type, c.AutoReset }).ToList()
+                .Where(c => !st.Recent.Contains(c.PlayerCreationId)).ToList();
+            var official = ok.Where(c => c.Type == PlayerCreationType.STORY && c.AutoReset).Select(c => c.PlayerCreationId).ToList();
+            var archive = ok.Where(c => c.Type == PlayerCreationType.TRACK && top.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
+            var community = ok.Where(c => c.Type == PlayerCreationType.TRACK && !archived.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
+            int turn = (int)(now.Date - new DateTime(2026, 1, 1)).TotalDays % 3;
+            var pool = turn == 0 ? official : turn == 2 && community.Count > 0 ? community : archive;
+            if (pool.Count == 0) pool = official.Concat(archive).Concat(community).ToList();
+            if (pool.Count == 0) { Console.WriteLine("[mnrpc hotlap] no track to pick"); st.Day = today; File.WriteAllText(StateFile, JsonSerializer.Serialize(st)); return; }
+            int pick = pool[Random.Shared.Next(pool.Count)];
+
+            db.Scores.RemoveRange(db.Scores.Where(s => s.SubGroupId == 700 && s.IsMNR).ToList());   // the new day's board starts empty
+            db.SaveChanges();
+            var hot = GameServer.Implementation.Common.ContentUpdates.ReadHotlapData() ?? new GameServer.Models.Config.HotLapData { Queue = new() };
+            hot.TrackId = pick;
+            GameServer.Implementation.Common.ContentUpdates.WriteHotlapData(hot);
+            st.Day = today; st.Recent.Add(pick); if (st.Recent.Count > 60) st.Recent.RemoveRange(0, st.Recent.Count - 60);
+            File.WriteAllText(StateFile, JsonSerializer.Serialize(st));
+            string kind = official.Contains(pick) ? "official" : archive.Contains(pick) ? "archive Top Tracks" : "uploaded here";
+            Console.WriteLine($"[mnrpc hotlap] today's Hot Lap track: {pick} ({kind})");
+            try { GameServer.Implementation.Common.ServerCommunication.NotifyHotSeatPlaylistReset(); }
+            catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] couldn't tell the game servers: {e.Message}"); }
+        }
+    }
+
     /// <summary>The community archive: creations as the PS3 game saved them after downloading them from the original
     /// servers (Data\Download\&lt;Type&gt;\&lt;id&gt;_&lt;NAME&gt;.CMD with its .SAV or .TRK and .PNG), put on this server
     /// under their original ids so players can find and download them in the game and in the launcher.

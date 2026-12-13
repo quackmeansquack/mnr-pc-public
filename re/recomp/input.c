@@ -181,6 +181,12 @@ int input_custom_keys(void) {
     if (nbinds < 0) load_config();
     return custom_keys;
 }
+int input_control_keys(const char *control, int *vk, int max) {
+    if (nbinds < 0) load_config();
+    int n = 0;
+    for (int i = 0; i < nbinds && n < max; i++) if (binds[i].kind == K_KEY && !strcmp(binds[i].control, control)) vk[n++] = binds[i].index;
+    return n;
+}
 int input_read(input_state_t *out) {
     memset(out, 0, sizeof *out);
     out->lx = out->ly = out->rx = out->ry = -1; out->l2 = out->r2 = -1;

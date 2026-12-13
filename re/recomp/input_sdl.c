@@ -394,6 +394,14 @@ int input_custom_keys(void) {
     pthread_mutex_unlock(&lock);
     return r;
 }
+int input_control_keys(const char *control, int *vk, int max) {
+    pthread_mutex_lock(&lock);
+    if (nbinds < 0) load_config();
+    int n = 0;
+    for (int i = 0; i < nbinds && n < max; i++) if (binds[i].kind == K_KEY && !strcmp(binds[i].control, control)) vk[n++] = binds[i].index;
+    pthread_mutex_unlock(&lock);
+    return n;
+}
 int input_read(input_state_t *out) {
     memset(out, 0, sizeof *out);
     out->lx = out->ly = out->rx = out->ry = -1; out->l2 = out->r2 = -1;

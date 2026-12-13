@@ -15,7 +15,8 @@ typedef struct {
 typedef struct { uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; } input_xpad_t;
 
 int input_read(input_state_t *out);   /* 1 when a bound controller is connected */
-int input_custom_keys(void);   /* the file holds the keyboard layout: the built-in keys are off */
+int input_custom_keys(void);
+int input_control_keys(const char *control, int *vk, int max);   /* the keys the file binds to a control (count) */   /* the file holds the keyboard layout: the built-in keys are off */
 int input_bound_present(void);   /* a bound controller other than an Xbox one is connected (it is player 1) */
 
 #ifndef _WIN32   /* input_sdl.c */

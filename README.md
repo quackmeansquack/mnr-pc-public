@@ -63,6 +63,10 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
   uses the game's own two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances).
   `MNR_LOW_DETAIL=2` uses its three-player detail, lower still. The game needs a reasonably fast processor either
   way: the work of the PS3's own processors is now done by yours.
+- **Free camera:** press F6 in the game to fly the game's own debug camera, and F6 again to go back. I/K move
+  forward and back, J/L sideways, U/O down and up, F/H turn, R/V tilt, Shift goes faster, and holding the right
+  mouse button looks around with the mouse. The keys can be changed under Settings > Controls. It is for
+  screenshots and looking around: the game carries on underneath, and your controller still drives your kart.
 
 ## Extra race modes (experimental)
 

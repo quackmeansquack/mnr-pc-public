@@ -4788,11 +4788,17 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
 /* MNR_PAD_SCRIPT="<s>:<buttons>;<s>:<buttons>;..." (tests): at <s> seconds after the clock starts (MNR_PAD_SCRIPT_AFTER,
  * or the first pad read), press <buttons> for 150 ms: '+'-joined names up down left right start select x o sq tri l1 r1
  * l2 r2 l3 r3, "hold<ms>" to make that press longer, "shot" for a screenshot (shot_<flip>.bmp), "p2" for player 2's pad
- * (split screen; MNR_PAD2=1 plugs it in). While a script runs, MNR_AUTOPRESS stays quiet. */
+ * (split screen; MNR_PAD2=1 plugs it in). While a script runs, MNR_AUTOPRESS stays quiet.
+ * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
+ * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster. */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
+enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
+       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048 };
+static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
+static volatile int freecam_toggle_req;     /* the script's "cam" fired */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
-    static int n = -1; static struct { unsigned at, ms, b1, b2, shot, port; } ev[256]; static int fired[256];
+    static int n = -1; static struct { unsigned at, ms, b1, b2, shot, port, cam; } ev[256]; static int fired[256];
     if (n < 0) {
         n = 0;
         const char *e = getenv("MNR_PAD_SCRIPT");
@@ -4801,8 +4807,14 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
             if (l >= sizeof item) l = sizeof item - 1;
             memcpy(item, p, l); item[l] = 0; p = q ? q + 1 : p + l;
             char *colon = strchr(item, ':'); if (!colon) continue;
-            *colon = 0; ev[n].at = (unsigned)(atof(item) * 1000); ev[n].ms = 150; ev[n].b1 = ev[n].b2 = ev[n].shot = ev[n].port = 0;
+            *colon = 0; ev[n].at = (unsigned)(atof(item) * 1000); ev[n].ms = 150; ev[n].b1 = ev[n].b2 = ev[n].shot = ev[n].port = ev[n].cam = 0;
             for (char *t = strtok(colon + 1, "+"); t; t = strtok(NULL, "+")) {
+                static const struct { const char *nm; unsigned bit; } cams[] = {
+                    {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
+                    {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST}};
+                int is_cam = 0;
+                for (unsigned k = 0; k < sizeof cams / sizeof cams[0]; k++) if (!strcmp(t, cams[k].nm)) { ev[n].cam |= cams[k].bit; is_cam = 1; }
+                if (is_cam) continue;
                 static const struct { const char *nm; unsigned b1, b2; } names[] = {
                     {"left", 0x80, 0}, {"down", 0x40, 0}, {"right", 0x20, 0}, {"up", 0x10, 0}, {"start", 0x08, 0}, {"select", 0x01, 0}, {"l3", 0x02, 0}, {"r3", 0x04, 0},
                     {"sq", 0, 0x80}, {"x", 0, 0x40}, {"o", 0, 0x20}, {"tri", 0, 0x10}, {"r1", 0, 0x08}, {"l1", 0, 0x04}, {"r2", 0, 0x02}, {"l2", 0, 0x01}};
@@ -4818,13 +4830,90 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
     if (!n) return 0;
     if (!getenv("MNR_PAD_SCRIPT_AFTER") && !pad_script_t0) pad_script_t0 = plat_tick_ms64();
     if (!pad_script_t0) return 0;   /* waiting for MNR_PAD_SCRIPT_AFTER: the usual automatic presses (title screen) */
-    unsigned now = (unsigned)(plat_tick_ms64() - pad_script_t0);
+    unsigned now = (unsigned)(plat_tick_ms64() - pad_script_t0), cam = 0;
     for (int i = 0; i < n; i++) {
         if (ev[i].port != port) continue;
-        if (now >= ev[i].at && now < ev[i].at + ev[i].ms) { *d1 |= ev[i].b1; *d2 |= ev[i].b2; }
-        if (now >= ev[i].at && !fired[i]) { fired[i] = 1; if (ev[i].shot) pad_script_shot = 1; printf("[padscript] step %d at %.1f s\n", i, now / 1000.0); }
+        if (now >= ev[i].at && now < ev[i].at + ev[i].ms) { *d1 |= ev[i].b1; *d2 |= ev[i].b2; cam |= ev[i].cam & ~FC_TOGGLE; }
+        if (now >= ev[i].at && !fired[i]) {
+            fired[i] = 1;
+            if (ev[i].shot) pad_script_shot = 1;
+            if (ev[i].cam & FC_TOGGLE) freecam_toggle_req = 1;
+            printf("[padscript] step %d at %.1f s\n", i, now / 1000.0);
+        }
     }
+    if (port == 0) freecam_script = cam;
     return 1;
+}
+
+/* MNR_FREECAM=1 (testing): the game's own debug camera, with PC controls. The camera director's update (0x30BB70) calls
+ * 0x30B400(director, dt, move, -, turn) for the debug camera's input: in the retail build nothing is bound to it, so this
+ * fills it in. F6 (or the pad script's "cam") switches it on and off (0x30AF98, the game's own switch: director+772 is on,
+ * the camera entity at director+704 takes over). While on: I/K forward/back, J/L left/right, U/O down/up, F/H turn,
+ * R/V tilt (T is push to talk), Shift four times faster; on Windows, hold the right mouse button and move the mouse to look around.
+ * The keys are the launcher's Controls page "Free camera" bindings (cam_* in controls.cfg), these by default.
+ * The race carries on underneath (the kart still answers its own controls). MNR_FREECAM=0 switches it all off. */
+static int fc_key(const char *control, int dflt) {   /* a free camera control is held: its bound keys, else its default */
+    static int file_has_cam = -1;   /* the Controls page saved free camera keys: one it left unbound stays unbound */
+    if (file_has_cam < 0) {
+        static const char *const all[] = { "cam_toggle", "cam_fwd", "cam_back", "cam_left", "cam_right", "cam_up", "cam_down",
+                                           "cam_turn_left", "cam_turn_right", "cam_tilt_up", "cam_tilt_down", "cam_fast" };
+        int v; file_has_cam = 0;
+        for (unsigned i = 0; i < sizeof all / sizeof all[0]; i++) if (input_control_keys(all[i], &v, 1)) file_has_cam = 1;
+    }
+    int vk[4], n = input_control_keys(control, vk, 4);
+    if (!n) return file_has_cam ? 0 : key(dflt);
+    for (int i = 0; i < n; i++) if (key(vk[i])) return 1;
+    return 0;
+}
+void prehook_debugcam_input(ctx_t *c) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("MNR_FREECAM"); on = !e || atoi(e) > 0; }
+    if (!on) return;
+    uint32_t dir = (uint32_t)c->r[3];
+    static int was_down;
+    int down = fc_key("cam_toggle", 0x75);   /* F6 */
+    int toggle = (down && !was_down) || freecam_toggle_req;
+    was_down = down; freecam_toggle_req = 0;
+    if (toggle && ld_u32(0x137D530)) {
+        ctx_t sv = *c;
+        c->r[3] = dir; c->r[4] = 0;
+        call_guest(c, 0x30AF98);
+        *c = sv;
+        if (ld_u8(dir + 772)) {   /* the debug camera starts from identity, which views straight up: start level and upright
+                                   * instead, facing world -z (the way a kart faces at the Modspot entrance; rows: right, view, up) */
+            static const float start[9] = { 1, 0, 0, 0, 0, -1, 0, 1, 0 };
+            for (int r = 0; r < 3; r++) for (int q = 0; q < 3; q++) st_f32(dir + 120 + r * 16 + q * 4, start[r * 3 + q]);
+        }
+        printf("[freecam] %s (camera %08x, at %.1f %.1f %.1f)\n", ld_u8(dir + 772) ? "on" : "off", ld_u32(dir + 704),
+               ld_f32(dir + 756), ld_f32(dir + 760), ld_f32(dir + 764));
+    }
+    if (!ld_u8(dir + 772)) return;
+    float dt = (float)F(1);
+    if (!(dt > 0 && dt < 0.25f)) dt = 1.0f / 60;
+    unsigned s = freecam_script;
+    float speed = (fc_key("cam_fast", 0x10) || (s & FC_FAST)) ? 60.0f : 15.0f, turn = 1.5f;   /* world units and radians a second */
+    float mx = (float)((fc_key("cam_right", 'L') || (s & FC_RIGHT)) - (fc_key("cam_left", 'J') || (s & FC_LEFT)));
+    float my = (float)((fc_key("cam_up", 'O') || (s & FC_UP)) - (fc_key("cam_down", 'U') || (s & FC_DOWN)));
+    float mz = (float)((fc_key("cam_fwd", 'I') || (s & FC_FWD)) - (fc_key("cam_back", 'K') || (s & FC_BACK)));
+    float yaw = (float)((fc_key("cam_turn_left", 'F') || (s & FC_YL)) - (fc_key("cam_turn_right", 'H') || (s & FC_YR)));
+    float pitch = (float)((fc_key("cam_tilt_up", 'R') || (s & FC_PU)) - (fc_key("cam_tilt_down", 'V') || (s & FC_PD)));
+    uint32_t mv = (uint32_t)c->r[5], tn = (uint32_t)c->r[7];
+    st_f32(mv + 0, ld_f32(mv + 0) + mx * speed * dt);
+    st_f32(mv + 4, ld_f32(mv + 4) - my * speed * dt);   /* the camera's +y is down */
+    st_f32(mv + 8, ld_f32(mv + 8) + mz * speed * dt);
+    float dyaw = yaw * turn * dt, dpitch = pitch * turn * dt;
+#ifdef _WIN32
+    {   /* mouse look while the right button is held */
+        static POINT last; static int have;
+        POINT p;
+        if (key(0x02) && GetCursorPos(&p)) {
+            if (have) { dyaw -= (float)(p.x - last.x) * 0.004f; dpitch -= (float)(p.y - last.y) * 0.004f; }
+            last = p; have = 1;
+        } else have = 0;
+    }
+#endif
+    st_f32(tn + 0, ld_f32(tn + 0) - dpitch);   /* and its pitch is positive looking down */
+    st_f32(tn + 4, ld_f32(tn + 4) + dyaw);
 }
 static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp, const input_state_t *jsp);
 static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 button[64]}) */

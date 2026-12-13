@@ -96,6 +96,18 @@ public static class ControlMap
         ("rx+", "Right stick right", System.Array.Empty<int>()),
         ("ry-", "Right stick up", System.Array.Empty<int>()),
         ("ry+", "Right stick down", System.Array.Empty<int>()),
+        ("cam_toggle", "Free camera: on / off", new[] { 0x75 }),
+        ("cam_fwd", "Free camera: forward", new[] { (int)'I' }),
+        ("cam_back", "Free camera: back", new[] { (int)'K' }),
+        ("cam_left", "Free camera: left", new[] { (int)'J' }),
+        ("cam_right", "Free camera: right", new[] { (int)'L' }),
+        ("cam_up", "Free camera: up", new[] { (int)'O' }),
+        ("cam_down", "Free camera: down", new[] { (int)'U' }),
+        ("cam_turn_left", "Free camera: turn left", new[] { (int)'F' }),
+        ("cam_turn_right", "Free camera: turn right", new[] { (int)'H' }),
+        ("cam_tilt_up", "Free camera: tilt up", new[] { (int)'R' }),
+        ("cam_tilt_down", "Free camera: tilt down", new[] { (int)'V' }),
+        ("cam_fast", "Free camera: faster (hold)", new[] { 0x10 }),
     };
 
     /// <summary>The keyboard bindings a new setup starts with.</summary>
@@ -170,6 +182,8 @@ public static class ControlMap
             });
         }
         if (!keys) { list.RemoveAll(b => b.IsKey); list.AddRange(DefaultKeys()); }
+        else if (!list.Any(b => b.IsKey && b.Control.StartsWith("cam_")))   // saved before the free camera had keys: its defaults
+            list.AddRange(DefaultKeys().Where(b => b.Control.StartsWith("cam_") && !list.Any(x => x.IsKey && x.Index == b.Index)));
         return list;
     }
 
