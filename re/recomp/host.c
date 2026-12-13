@@ -6689,14 +6689,32 @@ static void apply_patch_file(const char *path) {
  * portrait cameras keep theirs (they draw pictures, not the view). Cutscene cameras are animated and keep theirs. */
 static const char fov_lua[] =
     "local n, d = ... "
-    "if mnrFovDone == nil then mnrFovDone = {} end "
+    "if mnrFovSeen == nil then mnrFovSeen = setmetatable({}, {__mode = 'k'}) end "
     "local t = _G[n] "
-    "if type(t) ~= 'table' or mnrFovDone[n] then return end "
-    "mnrFovDone[n] = true "
-    "local function w(f) if type(f) ~= 'number' or f <= 1 or f >= 170 then return f end f = f + d if f > 150 then f = 150 end if f < 10 then f = 10 end return f end "
-    "if t.Fov ~= nil then t.Fov = w(t.Fov) end "
-    "for _, k in ipairs({'FovRamp', 'FovRamp_SplitScreen'}) do local r = t[k] if type(r) == 'table' then r.z = w(r.z) r.w = w(r.w) end end "
-    "return 'ok'";
+    "if type(t) ~= 'table' or mnrFovSeen[t] then return 'no' end "
+    "local cnt, kinds = 0, '' "
+    "local function w(f) if type(f) ~= 'number' or f <= 1 or f >= 170 then return nil end f = f + d if f > 150 then f = 150 end if f < 10 then f = 10 end cnt = cnt + 1 return f end "
+    /* a ramp {speed, speed, FOV, FOV}: a list, a vector (x y z w) or named fields; the FOVs are the 3rd and 4th */
+    "local function ramp(r) "
+    "  if type(r) == 'table' and type(r[3]) == 'number' then kinds = kinds .. 'list ' r[3] = w(r[3]) or r[3] r[4] = w(r[4]) or r[4] return end "
+    "  local ok, z = pcall(function() return r.z end) "
+    "  if ok and type(z) == 'number' then kinds = kinds .. type(r) .. ' ' local zz, ww = w(z), w(r.w) "
+    "    if zz then pcall(function() r.z = zz end) end if ww then pcall(function() r.w = ww end) end end "
+    "end "
+    "local skip = {minimap = 1, thumbnail = 1, hudfaces = 1, playercard = 1} "
+    "local function walk(x, depth) "
+    "  if mnrFovSeen[x] or depth > 3 then return end mnrFovSeen[x] = true "
+    "  if type(x.Fov) == 'number' then x.Fov = w(x.Fov) or x.Fov end "
+    "  for _, k in ipairs({'FovRamp', 'FovRamp_SplitScreen'}) do if x[k] ~= nil then ramp(x[k]) end end "
+    "  for k, v in pairs(x) do "
+    "    if type(v) == 'table' then local lk = type(k) == 'string' and string.lower(k) or '' local bad = false "
+    "      for s in pairs(skip) do if string.find(lk, s, 1, true) then bad = true end end "
+    "      if not bad then walk(v, depth + 1) end end "
+    "  end "
+    "end "
+    "walk(t, 0) "
+    "if cnt == 0 then return 'no' end "
+    "return cnt .. ' ' .. kinds";
 static void fov_adjust(ctx_t *c, uint32_t L, uint32_t table) {
     static int deg = -1000; static volatile uint32_t src, chunk_name; static plat_rwlock_t lk = PLAT_RWLOCK_INIT;
     if (deg == -1000) { const char *e = getenv("MNR_FOV"); int v = e ? atoi(e) : 0; deg = v < -30 ? -30 : v > 60 ? 60 : v;
@@ -6704,7 +6722,7 @@ static void fov_adjust(ctx_t *c, uint32_t L, uint32_t table) {
     if (!deg || !L || !table) return;
     const char *n = (const char *)gp(table);
     static const char *const keep[] = { "minimap", "thumbnail", "hudfaces" };
-    if (strlen(n) > 96 || !strncmp(n, "LOD", 3)) return;
+    if (strlen(n) > 96 || !strncmp(n, "LOD", 3) || !strncmp(n, "NIS", 3)) return;   /* (NIS: the race intro cutscenes keep theirs) */
     for (unsigned k = 0; k < sizeof keep / sizeof keep[0]; k++)
         for (const char *q = n; *q; q++) if (!plat_strnicmp(q, keep[k], strlen(keep[k]))) return;
     for (const char *q = n; *q; q++) if (*q == '\'' || *q == '\\' || (unsigned char)*q < 32) return;   /* (a plain table name only) */
@@ -6716,8 +6734,8 @@ static void fov_adjust(ctx_t *c, uint32_t L, uint32_t table) {
     memcpy(gp(src), text, (size_t)len);
     ctx_t sv = *c;
     c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
-    char r[8] = "";
-    if (lua_run_chunk(c, L, src, (uint32_t)len, chunk_name, r, sizeof r) == 0 && !strcmp(r, "ok")) printf("[fov] %s\n", n);
+    char r[64] = "";   /* "no", or "<FOVs changed> <how the ramps were stored>" */
+    if (lua_run_chunk(c, L, src, (uint32_t)len, chunk_name, r, sizeof r) == 0 && r[0] && strcmp(r, "no")) printf("[fov] %s: %s\n", n, r);
     *c = sv;
     plat_rwlock_unlock(&lk);
 }
