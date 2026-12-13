@@ -73,6 +73,26 @@ public partial class MainWindow : Window
 
     public MainWindow() : this(false) { }
 
+    /// <summary>Join pressed on a player's Discord status: the game joins them once the player is online in the Modspot
+    /// (JoinTarget.File, host.c npb_join_check); the game is started if it isn't running.</summary>
+    async void JoinFromDiscord(JoinTarget t)
+    {
+        var s = Settings;
+        if (string.Equals(t.Npid, s.RpcnUser.Trim(), StringComparison.OrdinalIgnoreCase)) return;
+        if (!s.OnlineEnabled || s.RpcnUser.Trim().Length == 0)
+        {
+            Activate();
+            await Dialogs.Message($"To join {t.Npid}, turn on online play and sign in with your RPCN account in Settings > Online.", "Join from Discord");
+            return;
+        }
+        try { File.WriteAllText(JoinTarget.File, t.FileLine); }
+        catch (Exception ex) { await Dialogs.Message(ex.Message, "Join from Discord", DialogIcon.Error); return; }
+        if (GameRunner.IsRunning) return;   // the game joins them once the player is in the Modspot
+        Activate();
+        Navigate(NavPage.Play);
+        if (MadePage(NavPage.Play) is PlayPage p) p.PlayToJoin(t.Npid);
+    }
+
     /// <param name="shotMode">--shot: no update check (no network), nothing else differs.</param>
     public MainWindow(bool shotMode)
     {
@@ -98,6 +118,12 @@ public partial class MainWindow : Window
         Version.Text = $"Launcher {LauncherVersion}\n{Paths.Root}";
 
         pages = BuildPages();
+        if (!shotMode)
+            try
+            {   // the Discord status, and Join pressed on someone's status (also when Discord started the launcher for it)
+                if (DiscordPresence.Start(() => Settings, register: true) is { } dp) dp.JoinRequested += t => Dispatcher.UIThread.Post(() => JoinFromDiscord(t));
+            }
+            catch (Exception) { }
 #if PUBLIC_EDITION
         pages[NavSetup] = () => new SetupPage();   // the player's own game files, and the build made on this PC (5.3b-1)
         NavSetup.IsVisible = true;

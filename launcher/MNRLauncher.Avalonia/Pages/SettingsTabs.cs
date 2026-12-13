@@ -219,6 +219,10 @@ public class OnlineSettings : SettingsSection
         Heading("Discord");
         Card("Show what I'm playing on Discord", "Your Discord profile shows the mode, track and time, e.g. \"Hot Lap · Rumble Jungle\". Needs the Discord app running on this PC.",
              Toggle(S.DiscordStatus, v => S.DiscordStatus = v));
+        Card("Who can join me from Discord", "While you're online in the Modspot, a game room or an online race, your Discord status can have a Join button. " +
+             "Friends means your friends in the game (RPCN), who can always join you from the game's friends list as well.",
+             Choice(new[] { ("Nobody", "closed"), ("Friends only", "friends"), ("Anyone", "open") },
+                    JoinTarget.PolicyOf(S.DiscordJoin).ToString().ToLowerInvariant(), v => S.DiscordJoin = v));
         if (string.IsNullOrWhiteSpace(DiscordPresence.ApplicationId)) Note("Coming soon: this version of the launcher doesn't send a Discord status yet.");
     }
 

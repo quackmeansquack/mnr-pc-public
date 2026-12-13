@@ -105,6 +105,10 @@ public class Settings
     /// <summary>Show what you're doing in the game on your Discord profile (Discord Rich Presence, DiscordPresence.cs).</summary>
     public bool DiscordStatus { get; set; } = true;
 
+    /// <summary>Who can join you from your Discord status: "closed" (nobody: no Join button), "friends" (your friends in
+    /// the game) or "open" (anyone). Friends can always join from the game's own friends list (JoinTarget, Discord.cs).</summary>
+    public string DiscordJoin { get; set; } = "friends";
+
     /// <summary>UDP port for peer-to-peer race traffic. Default 3658 matches the PS3 console. Different ports needed for multiple PCs on one network.</summary>
     public int RacePort { get; set; } = 3658;
 

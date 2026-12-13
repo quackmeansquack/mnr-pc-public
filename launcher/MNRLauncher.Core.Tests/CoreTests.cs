@@ -83,6 +83,7 @@ sealed class CoreTests(string tmp)
             UpdaterManifestTests(); Reset();
             GameStatusTests(); Reset();
             DiscordPresenceTests(); Reset();
+            DiscordJoinTests(); Reset();
             OnlinePlayersTests(); Reset();
         }
         finally { Platform.Use(real); }
@@ -334,7 +335,7 @@ sealed class CoreTests(string tmp)
     {
         var s = new Settings { ServerAddress = "" };
         var env = GameRunner.Environment(s, []);
-        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT", "MNR_STATUS_FILE" }, "runner: default environment");
+        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT", "MNR_JOIN_FILE", "MNR_STATUS_FILE" }, "runner: default environment");
         Eq(env["MNR_STATUS_FILE"], Path.Combine(root, "launcher", "data", "status.json"), "runner: status file for the Discord status");
         Eq(env["MNR_HLE_LENIENT"], "1", "runner: lenient");
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
@@ -951,7 +952,7 @@ sealed class CoreTests(string tmp)
                 while (true)
                 {
                     using var client = await listener.AcceptTcpClientAsync();
-                    var s = client.GetStream();
+                    var s = client.GetStream(); current = s;
                     try
                     {
                         while (true)
@@ -971,6 +972,13 @@ sealed class CoreTests(string tmp)
             }
             catch (Exception) { }
         }
+        NetworkStream? current;
+        /// <summary>Sends an event to the connected launcher, as Discord does (DISPATCH, no nonce).</summary>
+        public void Push(string evt, JsonObject data)
+        {
+            var b = Encoding.UTF8.GetBytes(new JsonObject { ["cmd"] = "DISPATCH", ["evt"] = evt, ["data"] = data }.ToJsonString());
+            current!.Write(BitConverter.GetBytes(1).Concat(BitConverter.GetBytes(b.Length)).Concat(b).ToArray());
+        }
         public void Dispose() => listener.Stop();
     }
 
@@ -989,30 +997,86 @@ sealed class CoreTests(string tmp)
         Status("Race");
         p.Tick(now);
         Check(p.Problem == null, "discord: connected (" + p.Problem + ")");
-        Eq(discord.Frames.Count, 2, "discord: handshake and one activity");
+        Eq(discord.Frames.Count, 3, "discord: handshake, the join subscription and one activity");
         Eq(discord.Frames[0]["client_id"]?.GetValue<string>(), "123456789", "discord: handshake carries the Application ID");
-        var act = discord.Frames[1]["args"]!["activity"]!;
-        Eq(discord.Frames[1]["cmd"]?.GetValue<string>(), "SET_ACTIVITY", "discord: SET_ACTIVITY");
-        Eq(discord.Frames[1]["args"]!["pid"]!.GetValue<int>(), 1234, "discord: our pid");
+        Eq(discord.Frames[1]["cmd"]?.GetValue<string>(), "SUBSCRIBE", "discord: subscribes");
+        Eq(discord.Frames[1]["evt"]?.GetValue<string>(), "ACTIVITY_JOIN", "discord: to Join presses");
+        var act = discord.Frames[2]["args"]!["activity"]!;
+        Eq(discord.Frames[2]["cmd"]?.GetValue<string>(), "SET_ACTIVITY", "discord: SET_ACTIVITY");
+        Eq(discord.Frames[2]["args"]!["pid"]!.GetValue<int>(), 1234, "discord: our pid");
         Eq(act["details"]?.GetValue<string>(), "Hot Lap · Rumble Jungle", "discord: details from the fake status.json");
         Eq(act["state"]?.GetValue<string>(), "Online · 4 racers", "discord: state line");
         Eq(act["timestamps"]!["start"]!.GetValue<long>(), now, "discord: elapsed time from the activity's start");
         Eq(act["buttons"]![0]!["url"]!.GetValue<string>(), "https://mnr.quackcraft.net", "discord: website button");
         Eq(act["buttons"]![1]!["url"]!.GetValue<string>(), "https://discord.gg/CkDggKNHsM", "discord: invite button");
+        Check(act["secrets"] == null, "discord: no join secret without a host");
         p.Tick(now + 5);
-        Eq(discord.Frames.Count, 2, "discord: nothing sent while nothing changed");
+        Eq(discord.Frames.Count, 3, "discord: nothing sent while nothing changed");
         Status("ExitRace"); p.Tick(now + 10);
-        Eq(discord.Frames.Count, 2, "discord: a passing state keeps the last status");
+        Eq(discord.Frames.Count, 3, "discord: a passing state keeps the last status");
         Status("KartPark"); p.Tick(now + 15);
-        Eq(discord.Frames.Count, 3, "discord: a new activity");
-        Eq(discord.Frames[2]["args"]!["activity"]!["details"]?.GetValue<string>(), "In the Modspot", "discord: Modspot");
-        Eq(discord.Frames[2]["args"]!["activity"]!["timestamps"]!["start"]!.GetValue<long>(), now + 15, "discord: the time restarts with a new activity");
+        Eq(discord.Frames.Count, 4, "discord: a new activity");
+        Eq(discord.Frames[3]["args"]!["activity"]!["details"]?.GetValue<string>(), "In the Modspot", "discord: Modspot");
+        Eq(discord.Frames[3]["args"]!["activity"]!["timestamps"]!["start"]!.GetValue<long>(), now + 15, "discord: the time restarts with a new activity");
         on = false; p.Tick(now + 20);
-        Eq(discord.Frames.Count, 4, "discord: switched off in Settings clears the status");
-        Check(discord.Frames[3]["args"]!["activity"] == null, "discord: cleared with a null activity");
+        Eq(discord.Frames.Count, 5, "discord: switched off in Settings clears the status");
+        Check(discord.Frames[4]["args"]!["activity"] == null, "discord: cleared with a null activity");
         on = true; p.Tick(now + 200);
-        Eq(discord.Frames.Count, 4, "discord: a status file the game stopped writing shows nothing");
+        Eq(discord.Frames.Count, 5, "discord: a status file the game stopped writing shows nothing");
         p.Dispose();
+    }
+
+    void DiscordJoinTests()
+    {
+        // the secret and the file line
+        var t = new JoinTarget("QuackMeansQuack", JoinPolicy.Friends);
+        Eq(t.Secret, "mnr1 f QuackMeansQuack", "join: secret");
+        Eq(t.FileLine, "f QuackMeansQuack", "join: line for the game");
+        Eq(JoinTarget.FromSecret("mnr1 o Some_One-2"), new JoinTarget("Some_One-2", JoinPolicy.Open), "join: secret back");
+        Eq(JoinTarget.FromSecret("mnr1 o bad name"), null, "join: a name with a space is refused");
+        Eq(JoinTarget.FromSecret("mnr1 x Name"), null, "join: unknown policy refused");
+        Eq(JoinTarget.FromSecret(null), null, "join: no secret");
+        Eq(JoinTarget.PolicyOf("closed"), JoinPolicy.Closed, "join: closed"); Eq(JoinTarget.PolicyOf("OPEN"), JoinPolicy.Open, "join: open");
+        Eq(JoinTarget.PolicyOf(""), JoinPolicy.Friends, "join: friends by default");
+        // who can host
+        var s = new Settings { OnlineEnabled = true, RpcnUser = "QuackMeansQuack", RpcnPasswordProtected = "x", DiscordJoin = "friends" };
+        Eq(JoinTarget.Host(s), t, "join: we can be joined");
+        s.DiscordJoin = "closed"; Eq(JoinTarget.Host(s), null, "join: closed = no Join button");
+        s.DiscordJoin = "open"; s.OnlineEnabled = false; Eq(JoinTarget.Host(s), null, "join: offline = no Join button");
+        // the host's relay
+        string req = "msg Stranger NPWR00000_00 1 0 0 0000053B00000000";
+        Func<string, bool> friends = n => n == "Friend";
+        Check(!JoinTarget.Passes(req, friends, JoinPolicy.Friends), "join: a stranger's request is dropped (friends only)");
+        Check(!JoinTarget.Passes(req, friends, JoinPolicy.Closed), "join: and when closed");
+        Check(JoinTarget.Passes(req, friends, JoinPolicy.Open), "join: passes when anyone may join");
+        Check(JoinTarget.Passes(req.Replace("Stranger", "Friend"), friends, JoinPolicy.Closed), "join: a friend always passes (the game's own friends list)");
+        Check(JoinTarget.Passes("msg Stranger NPWR00000_00 1 0 0 0102", friends, JoinPolicy.Friends), "join: other messages pass");
+        Check(JoinTarget.Passes("status Stranger 1", friends, JoinPolicy.Friends), "join: other events pass");
+        // the status with a Join button, and a Join pressed
+        var file = Path.Combine(root, "launcher", "data", "status.json");
+        long now = 1765600010;
+        Write(file, $"{{\"v\":1,\"time\":{now},\"state\":\"KartPark\",\"mode\":\"\",\"race_type\":\"\",\"track\":\"\",\"track_file\":\"\",\"online\":false,\"karts\":0}}");
+        using var discord = new FakeDiscord();
+        JoinTarget? host = t; bool playing = true;
+        using var p = new DiscordPresence("123456789", () => true, file, 1234, discord.Connect, root, () => host, () => playing);
+        JoinTarget? asked = null;
+        p.JoinRequested += j => asked = j;
+        p.Tick(now);
+        var act = discord.Frames[^1]["args"]!["activity"]!;
+        Eq(act["secrets"]?["join"]?.GetValue<string>(), "mnr1 f QuackMeansQuack", "join: the Modspot status has a join secret");
+        Check(act["party"]?["id"]?.GetValue<string>() is { Length: 16 } id && !id.Contains("Quack"), "join: a party id that isn't the name");
+        Check(act["buttons"] == null, "join: no link buttons with a Join button");
+        host = null; p.Tick(now + 5);
+        act = discord.Frames[^1]["args"]!["activity"]!;
+        Check(act["secrets"] == null && act["buttons"] != null, "join: set to Nobody: the link buttons are back");
+        discord.Push("ACTIVITY_JOIN", new JsonObject { ["secret"] = "mnr1 o Whxreshack" });
+        for (int i = 0; i < 50 && asked == null; i++) Thread.Sleep(20);
+        Eq(asked, new JoinTarget("Whxreshack", JoinPolicy.Open), "join: a Join press reaches the launcher");
+        playing = false; int n = discord.Frames.Count; p.Tick(now + 10);
+        Eq(discord.Frames.Count, n + 1, "join: the game closed: status cleared");
+        Check(discord.Frames[^1]["args"]!["activity"] == null, "join: with a null activity");
+        p.Tick(now + 15);
+        Eq(discord.Frames.Count, n + 1, "join: still connected and quiet while the game isn't running");
     }
 
     void OnlinePlayersTests()

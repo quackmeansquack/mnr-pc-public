@@ -86,7 +86,10 @@ public static class GameRunner
     public static TicketService Tickets(Settings s)
     {
         ticketSettings = s;
-        return tickets ??= new TicketService(() => (ticketSettings!.RpcnHost, ticketSettings.RpcnUser.Trim(), ticketSettings.RpcnPassword, ticketSettings.RpcnToken.Trim()));
+        return tickets ??= new TicketService(() => (ticketSettings!.RpcnHost, ticketSettings.RpcnUser.Trim(), ticketSettings.RpcnPassword, ticketSettings.RpcnToken.Trim()))
+        {   // a join request from someone who isn't a friend only reaches the game when the player lets anyone join
+            JoinPolicy = () => JoinTarget.PolicyOf(ticketSettings!.DiscordJoin),
+        };
     }
 
     /// <summary>
@@ -147,7 +150,8 @@ public static class GameRunner
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)
-        env["MNR_STATUS_FILE"] = GameStatus.File;   // what the player is doing, for the Discord status (host.c pcst_*)
+        env["MNR_STATUS_FILE"] = GameStatus.File;
+        env["MNR_JOIN_FILE"] = JoinTarget.File;   // a player to join, from Discord's Join button (host.c npb_join_check)   // what the player is doing, for the Discord status (host.c pcst_*)
         try { CreationInstaller.UndoRemixPatches(); } catch (Exception) { }   // .CMD bytes an earlier launcher changed
         if (patches.Length > 0) env["MNR_MOD_PATCHES"] = patches;
         // for the game's network layer (as RPCS3's "IP/hosts switches": modnation.ps3.playstationcloud.com=45.32.179.33)
@@ -193,6 +197,12 @@ public static class GameRunner
     /// </summary>
     public static Process Start(Settings s, IEnumerable<Mod> enabledMods)
     {
+        try
+        {   // a Join from Discord that a game long gone never took (host.c npb_join_check removes the file it acts on)
+            var jf = new FileInfo(JoinTarget.File);
+            if (jf.Exists && DateTime.UtcNow - jf.LastWriteTimeUtc > TimeSpan.FromMinutes(3)) jf.Delete();
+        }
+        catch (Exception) { }
         bool toFile = !s.KeepConsole || s.DetailedLog || !Plat.Current.HasGameConsoleWindow;   // a detailed log always goes to the file
         try { Plat.Current.MakeExecutable(Paths.GameExe); } catch (Exception) { /* Process.Start says what's wrong */ }   // a copied or extracted build may have lost +x
         var psi = new ProcessStartInfo
@@ -256,7 +266,7 @@ public static class GameRunner
         // library: exit 127 within milliseconds) had exited before the handlers were added, and its explanation was never shown.
         p.EnableRaisingEvents = true;
         Running = p;
-        try { DiscordPresence.StartFor(p, () => s.DiscordStatus, GameStatus.File); } catch (Exception) { }
+        try { DiscordPresence.Start(() => s, register: false); } catch (Exception) { }   // (the window app started it already)
         return p;
     }
 }

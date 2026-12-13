@@ -174,6 +174,14 @@ public partial class PlayPage : UserControl, IRefresh
         catch (Exception ex) { await Dialogs.Message(ex.Message, "Couldn't start the game", DialogIcon.Error); }
     }
 
+    /// <summary>Starts the game to join a player from Discord (MainWindow.JoinFromDiscord wrote whom).</summary>
+    public void PlayToJoin(string npid)
+    {
+        if (GameRunner.IsRunning || !PlayButton.IsEnabled) return;
+        Play_Click(null, new RoutedEventArgs());
+        Status.Text = $"Joining {npid} from Discord: the game joins them once you're online in the Modspot.";
+    }
+
     static bool earlyHooked;
     /// <summary>Registers the early-exit callback once. Shows a dialog if the game crashes right after starting.</summary>
     void HookEarlyExit()

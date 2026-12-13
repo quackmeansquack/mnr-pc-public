@@ -660,6 +660,10 @@ public sealed class TicketService : IDisposable
     public event Action<string>? Status;
 
     /// <summary>Starts the local ticket service on a free port.</summary>
+    /// <summary>Whom the player lets join (Settings.DiscordJoin): join requests from players who aren't their friends are
+    /// dropped here unless it's Open (JoinTarget.Passes).</summary>
+    public Func<JoinPolicy> JoinPolicy { get; init; } = () => MNRLauncher.Core.JoinPolicy.Friends;
+
     public TicketService(Func<(string, string, string, string)> account)
     {
         this.account = account;
@@ -768,6 +772,8 @@ public sealed class TicketService : IDisposable
                         return;
                     }
                     var line = cmd == RpcnClient.NotificationMessageReceived ? RpcnClient.MessageLine(data) : c.ApplyFriendNotification(cmd, data);
+                    if (line != null && !JoinTarget.Passes(line, n => { lock (c.Friends) return c.Friends.ContainsKey(n); }, JoinPolicy()))
+                        return;   // a join request from someone who isn't a friend (Settings > Online > Discord)
                     if (line != null) friendEvents.Enqueue(line);
                 };
                 c.StartReader();

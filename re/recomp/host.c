@@ -3118,11 +3118,48 @@ static void npb_load_friends(void) {   /* the list at registration, then an init
     npb_call(6, 0);   /* SCE_NP_BASIC_EVENT_END_OF_INITIAL_PRESENCE */
     free(s);
 }
+/* Joining a player from outside the game (the launcher's Discord "Join", Discord.cs): MNR_JOIN_FILE=<path>; the launcher
+ * writes "<o|f> <online name>" there (o = the host lets anyone join, f = only their friends). Once the player is in the
+ * ModSpot the game asks that player for their game's join data, exactly as its own friends list does ("Join game room":
+ * an 8-byte general message, type 0x53B). Their game answers by itself (NetCommunicator::OnGameJoinDataRequested) and
+ * ours joins them on the answer (OnRequestGameJoinDataResult). The host's launcher drops the request from a player who
+ * isn't their friend unless they let anyone join (Rpcn.cs), so a friends-only host who isn't our friend is named here. */
+static int pcst_in_modspot(void);
+static void npb_message(const char *to, unsigned main_type, unsigned sub, unsigned feat, const char *subject, const char *body, const uint8_t *data, uint32_t size);
+static void npb_join_check(void) {
+    static const char *path; static int init;
+    if (!init) { init = 1; const char *e = getenv("MNR_JOIN_FILE"); path = e && *e ? e : NULL; }
+    if (!path || !pcst_in_modspot()) return;
+    FILE *f = fopen(path, "rb"); if (!f) return;
+    char line[80] = ""; size_t n = fread(line, 1, sizeof line - 1, f); fclose(f); line[n] = 0;
+    remove(path);
+    char who = line[0], *name = line + (line[0] && line[1] == ' ' ? 2 : 0);
+    if (name == line) who = 'o';
+    name[strcspn(name, "\r\n \t")] = 0;
+    if (!name[0] || strlen(name) > 16) return;
+    for (const char *q = name; *q; q++) if (!(isalnum((unsigned char)*q) || *q == '-' || *q == '_')) return;
+    if (who == 'f') {
+        plat_rwlock_lock_shared(&npb_lock);
+        int friend_ = 0;
+        for (int i = 0; i < npb_nf; i++) if (!strcmp(npb_f[i].name, name)) friend_ = 1;
+        plat_rwlock_unlock_shared(&npb_lock);
+        if (!friend_) {
+            printf("[np] join: %s only lets friends join\n", name);
+            np_notice("%s only lets friends join. Send them a friend request first.", name);
+            return;
+        }
+    }
+    static const uint8_t req[8] = {0, 0, 0x05, 0x3B, 0, 0, 0, 0};
+    printf("[np] join: asking %s for their game\n", name);
+    npb_message(name, 1, 0, 0, NULL, NULL, req, sizeof req);
+    np_notice("Joining %s...", name);
+}
 static int npb_poll(void *p) {
     (void)p;
     for (;;) {
         plat_sleep_ms(1000);
         const char *h = npb_helper(); if (!h || !npb_handler) continue;
+        npb_join_check();
         uint8_t *b = NULL; int n = net_http_get(h, "/rpcn/friendevents", &b);
         if (n <= 0) { free(b); continue; }
         char *s = malloc(n + 1); memcpy(s, b, n); s[n] = 0; free(b);
@@ -3811,6 +3848,11 @@ static void pcst_log(ctx_t *c, const char *f) {
     #undef PCST_ARG
 }
 /* from the race mode setup: once per kart, the karts of one race together */
+static int pcst_in_modspot(void) {   /* the player is in the ModSpot (for npb_join_check) */
+    if (!pcst_on()) return 1;
+    pcst_take(); int in = !strcmp(pcst.state, "KartPark"); pcst_give();
+    return in;
+}
 static void pcst_mode(const char *m) {
     if (!pcst_on()) return;
     static uint64_t last; uint64_t now = plat_tick_ms64();
