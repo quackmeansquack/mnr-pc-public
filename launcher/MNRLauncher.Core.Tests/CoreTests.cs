@@ -341,7 +341,7 @@ sealed class CoreTests(string tmp)
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
                            UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
         env = GameRunner.Environment(s, []);
-        Eq(env["MNR_FPS_CAP"], "60", "runner: fps cap"); Eq(env["MNR_NO_FPS"], "1", "runner: no fps"); Eq(env["MNR_MUTE"], "1", "runner: mute");
+        Eq(env["MNR_FPS_CAP"], "60", "runner: fps cap"); Eq(GameRunner.Environment(new Settings { FpsCap = 0 }, [])["MNR_FPS_CAP"], "0", "runner: unlocked fps"); Eq(env["MNR_NO_FPS"], "1", "runner: no fps"); Eq(env["MNR_MUTE"], "1", "runner: mute");
         Eq(env["MNR_GAME_LOG"], "1", "runner: game log"); Eq(env["MNR_SAVEDATA_LOG"], "1", "runner: savedata log");
         Eq(env["MNR_NO_XINPUT"], "1", "runner: controller off");
         Eq(env["MNR_RESOLUTION"], "1080", "runner: resolution"); Eq(env["MNR_ANISO"], "16", "runner: aniso"); Eq(env["MNR_FXAA"], "1", "runner: fxaa");

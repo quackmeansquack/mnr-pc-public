@@ -1233,10 +1233,11 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
              * 30 Hz grid: the flip waits for the next tick, then goes ahead (videos and loading never wait) */
             /* MNR_FPS_CAP (the launcher's frame-rate setting) sets the grid instead: the game measures its frame
              * time, so at 60 it runs at normal speed with twice the frames (like its handler writing every vblank) */
-            static int64_t fps = -1; if (fps < 0) { const char *e = getenv("MNR_FPS_CAP"); fps = e && atoi(e) > 0 ? atoi(e) : 30; }
-            static int64_t next; int64_t tick = f / fps;
+            /* MNR_FPS_CAP=0: unlocked, no tick at all (frames go as fast as they are made) */
+            static int64_t fps = -1; if (fps < 0) { const char *e = getenv("MNR_FPS_CAP"); fps = e && atoi(e) > 0 ? atoi(e) : e && *e == '0' ? 0 : 30; }
+            static int64_t next; int64_t tick = fps ? f / fps : 0;
             if (!next || t0 - next > tick) next = t0;
-            for (;;) {
+            for (; fps;) {
                 t = plat_ticks(); if (t >= next) break;
                 RSX_LAZY_SERVICE();
                 rsx_cp_state = "semaphore acquire (30 Hz tick)";

@@ -53,7 +53,7 @@ public partial class PlayPage : UserControl, IRefresh
     {
         var s = MainWindow.Settings;
         var mods = ModManager.Scan(s).Where(m => m.Enabled).ToList();
-        var bits = new List<string> { "Version 1.11", s.FpsCap == 30 ? "30 fps (as on the console)" : $"{s.FpsCap} fps cap (experimental)" };
+        var bits = new List<string> { "Version 1.11", s.FpsCap == 30 ? "30 fps (as on the console)" : s.FpsCap <= 0 ? "unlocked fps (experimental)" : $"{s.FpsCap} fps cap (experimental)" };
         bits.Add(mods.Count == 0 ? "no mods" : mods.Count == 1 ? "1 mod: " + mods[0].DisplayName : $"{mods.Count} mods");
         var prof = Profiles.Active(s);
         bits.Add(prof.IsDefault ? "default saves" : "save profile: " + prof.Name);

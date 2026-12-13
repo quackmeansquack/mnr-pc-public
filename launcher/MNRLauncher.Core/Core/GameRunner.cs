@@ -136,7 +136,7 @@ public static class GameRunner
         };
         var profile = Profiles.Active(s);
         if (!profile.IsDefault) env["MNR_SAVEDATA_DIR"] = profile.Folder;
-        if (s.FpsCap != 30) env["MNR_FPS_CAP"] = s.FpsCap.ToString();
+        if (s.FpsCap != 30) env["MNR_FPS_CAP"] = Math.Max(0, s.FpsCap).ToString();   // 0 = unlocked (host.c, rsx.c wait_vblank)
         if (!s.ShowFps) env["MNR_NO_FPS"] = "1";
         if (s.Mute) env["MNR_MUTE"] = "1";
         if (s.DetailedLog) { env["MNR_GAME_LOG"] = "1"; env["MNR_SAVEDATA_LOG"] = "1"; }

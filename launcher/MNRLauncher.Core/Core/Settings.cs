@@ -14,7 +14,7 @@ namespace MNRLauncher.Core;
 public class Settings
 {
     // ==================== Game Settings ====================
-    /// <summary>Frame rate cap. Default 30 matches the PS3 console; 60 is experimental and may cause stutter.</summary>
+    /// <summary>Frame rate cap. Default 30 matches the PS3 console; 60 is experimental and may cause stutter; 0 = unlocked (experimental).</summary>
     public int FpsCap { get; set; } = 30;
 
     /// <summary>Show FPS overlay in the top-left corner of the game window.</summary>

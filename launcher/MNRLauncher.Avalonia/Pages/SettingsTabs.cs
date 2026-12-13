@@ -105,8 +105,9 @@ public class GameSettings : SettingsSection
     protected override void Build()
     {
         Heading("Game");
-        Card("Frame rate", "30 is the console's; 60 is experimental (some menus and physics may run fast).",
-             Choice(new[] { ("30 fps", 30), ("60 fps (experimental)", 60) }, S.FpsCap <= 30 ? 30 : 60, v => S.FpsCap = v));
+        Card("Frame rate", "30 is the console's; 60 and Unlocked are experimental (some menus and physics may run fast). Unlocked runs as fast as your PC can.",
+             Choice(new[] { ("30 fps", 30), ("60 fps (experimental)", 60), ("Unlocked (experimental)", 0) },
+                    S.FpsCap == 0 ? 0 : S.FpsCap <= 30 ? 30 : 60, v => S.FpsCap = v));
         Card("Show the frame rate", "In the window title.", Toggle(S.ShowFps, v => S.ShowFps = v));
         Card("Use a game controller", "Xbox layout: A = Cross, B = Circle, X = Square, Y = Triangle. Wheels and other devices: the Controls tab.",
              Toggle(S.UseController, v => S.UseController = v));
