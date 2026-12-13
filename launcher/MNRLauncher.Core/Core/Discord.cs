@@ -127,7 +127,7 @@ public sealed class DiscordPresence : IDisposable
 {
     /// <summary>The Discord application (developer portal → Applications → its Application ID). Empty = no Discord status.
     /// The status shows the application's name ("Playing ...") and its art asset "logo".</summary>
-    public const string ApplicationId = "";
+    public const string ApplicationId = "1581666854672531578";
     public const string WebsiteUrl = "https://mnr.quackcraft.net";
     public const string InviteUrl = "https://discord.gg/CkDggKNHsM";
 
