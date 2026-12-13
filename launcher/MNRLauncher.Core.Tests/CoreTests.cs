@@ -1025,6 +1025,10 @@ sealed class CoreTests(string tmp)
         Eq(OnlinePlayers.Describe(OnlinePlayers.Parse("{\"count\":0,\"players\":[]}")!), "Nobody is online right now.", "online: nobody");
         Eq(OnlinePlayers.Parse("{\"players\":[\"A\"]}")!.Count, 1, "online: count from the list");
         Eq(OnlinePlayers.Parse("[]"), null, "online: not the shape");
+        var b = OnlinePlayers.Parse("{\"up\": true, \"count\": 2, \"players\": [{\"name\": \"QuackTest\", \"where\": \"Racing\", \"since\": 1765620000}, {\"name\": \"Z\", \"where\": \"In menus\", \"since\": null}]}");
+        Eq(b == null ? "" : OnlinePlayers.Describe(b), "2 players online: QuackTest (Racing), Z (In menus)", "online: the website's own shape");
+        var down = OnlinePlayers.Parse("{\"up\": false, \"count\": 0, \"players\": []}");
+        Eq(down == null ? "" : OnlinePlayers.Describe(down), "The server is down right now.", "online: server down");
         Eq(OnlinePlayers.Url(new Settings { ServerAddress = "mnr.quackcraft.net" }), "https://mnr.quackcraft.net/api/online", "online: url");
         Eq(OnlinePlayers.Url(new Settings { ServerAddress = "10.0.0.5" }), null, "online: other servers have no list");
     }

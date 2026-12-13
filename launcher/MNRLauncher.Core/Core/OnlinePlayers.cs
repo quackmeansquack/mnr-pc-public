@@ -4,12 +4,14 @@ using System.Text.Json;
 namespace MNRLauncher.Core;
 
 /// <summary>Who is online on the server, for the Play page: the website's public GET /api/online,
-/// {"count": n, "players": [{"name": "...", "where": "..."}]} (names and places only). Only the server at
+/// {"up": true, "count": n, "players": [{"name": "...", "where": "Racing", "since": unix}]} (names and places only;
+/// where is one of Racing, Kart Park, ModSpot, Online, In menus). Only the server at
 /// mnr.quackcraft.net has it; for any other server the Play page shows nothing.</summary>
 public static class OnlinePlayers
 {
     public sealed record Player(string Name, string Where);
-    public sealed record List(int Count, IReadOnlyList<Player> Players);
+    /// <summary>Up = false: the server is down or its status can't be read (then Count 0, no players).</summary>
+    public sealed record List(int Count, IReadOnlyList<Player> Players, bool Up = true);
 
     static readonly HttpClient Http = MakeHttp();
     static HttpClient MakeHttp()
@@ -42,7 +44,8 @@ public static class OnlinePlayers
                 }
             int count = r.TryGetProperty("count", out var c) && c.ValueKind == JsonValueKind.Number && c.TryGetInt32(out var i) ? i : players.Count;
             if (!r.TryGetProperty("count", out _) && !r.TryGetProperty("players", out _)) return null;
-            return new List(Math.Max(count, players.Count), players);
+            bool up = !(r.TryGetProperty("up", out var u) && u.ValueKind == JsonValueKind.False);
+            return new List(Math.Max(count, players.Count), players, up);
         }
         catch (JsonException) { return null; }
     }
@@ -58,6 +61,7 @@ public static class OnlinePlayers
     /// <summary>The Play page's text: "3 players online: A (Modspot), B, C"; "Nobody is online right now".</summary>
     public static string Describe(List l, int max = 12)
     {
+        if (!l.Up) return "The server is down right now.";
         if (l.Count == 0) return "Nobody is online right now.";
         var head = l.Count == 1 ? "1 player online" : $"{l.Count} players online";
         if (l.Players.Count == 0) return head + ".";
