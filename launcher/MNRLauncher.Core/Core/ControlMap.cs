@@ -108,6 +108,8 @@ public static class ControlMap
         ("cam_tilt_up", "Free camera: tilt up", new[] { (int)'R' }),
         ("cam_tilt_down", "Free camera: tilt down", new[] { (int)'V' }),
         ("cam_fast", "Free camera: faster (hold)", new[] { 0x10 }),
+        ("photo_hud", "Photo mode: hide / show the hints", new[] { 0x76 }),
+        ("photo_shot", "Save a full-resolution picture (PNG, photos folder)", new[] { 0x7B }),
     };
 
     /// <summary>The keyboard bindings a new setup starts with.</summary>
@@ -182,8 +184,9 @@ public static class ControlMap
             });
         }
         if (!keys) { list.RemoveAll(b => b.IsKey); list.AddRange(DefaultKeys()); }
-        else if (!list.Any(b => b.IsKey && b.Control.StartsWith("cam_")))   // saved before the free camera had keys: its defaults
-            list.AddRange(DefaultKeys().Where(b => b.Control.StartsWith("cam_") && !list.Any(x => x.IsKey && x.Index == b.Index)));
+        else foreach (var group in new[] { "cam_", "photo_" })   // saved before the free camera / photo keys existed: their defaults
+            if (!list.Any(b => b.IsKey && b.Control.StartsWith(group)))
+                list.AddRange(DefaultKeys().Where(b => b.Control.StartsWith(group) && !list.Any(x => x.IsKey && x.Index == b.Index)));
         return list;
     }
 

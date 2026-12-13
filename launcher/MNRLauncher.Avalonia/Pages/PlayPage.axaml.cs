@@ -170,6 +170,8 @@ public partial class PlayPage : UserControl, IRefresh
 
     /// <summary>Opens the logs folder in the file manager.</summary>
     void Logs_Click(object? sender, RoutedEventArgs e) { Directory.CreateDirectory(Paths.LogsDir); Plat.Current.OpenFolder(Paths.LogsDir); }
+    /// <summary>Opens the photos folder (Photo Mode's photos, F12 pictures) in the file manager.</summary>
+    void Photos_Click(object? sender, RoutedEventArgs e) { Directory.CreateDirectory(Paths.PhotosDir); Plat.Current.OpenFolder(Paths.PhotosDir); }
     /// <summary>Opens the install root folder in the file manager.</summary>
     void Folder_Click(object? sender, RoutedEventArgs e) => Plat.Current.OpenFolder(Paths.Root);
 }

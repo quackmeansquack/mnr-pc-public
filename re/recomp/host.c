@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <stdarg.h>
 #include <math.h>
+#include <time.h>
 #include <ctype.h>
 #include <stdlib.h>
 #ifndef _WIN32
@@ -2489,6 +2490,83 @@ static void sysutil_post(uint32_t status, uint32_t param) {
     plat_rwlock_unlock(&sysutil_qlock);
 }
 static void np_deliver(ctx_t *c);
+/* ------------------------------------------------------------------ cellPhotoExport: the game's photos into <MNR>/photos
+ * Photo Mode's "Take Photo" encodes a 1280x720 JPEG to /dev_hdd1/MODNATION.JPG (cellJpgEnc), then exports it with
+ * Initialize2 / FromFile / Finalize, each answering through its finish callback (result, userdata), which the
+ * game waits for: they are delivered from cellSysutilCheckCallback, as on the console. A copy goes to
+ * <MNR>/photos/MODNATION.JPG, then "MODNATION (2).JPG" and so on. */
+static struct { uint32_t opd, user; int32_t result; } photo_q[8];
+static int photo_qn;
+static void photo_post(uint32_t opd, uint32_t user, int32_t result) {
+    plat_rwlock_lock(&sysutil_qlock);
+    if (opd && photo_qn < 8) { photo_q[photo_qn].opd = opd; photo_q[photo_qn].user = user; photo_q[photo_qn].result = result; photo_qn++; }
+    plat_rwlock_unlock(&sysutil_qlock);
+}
+static void photo_deliver(ctx_t *c) {   /* (from cellSysutilCheckCallback) */
+    for (;;) {
+        plat_rwlock_lock(&sysutil_qlock);
+        if (!photo_qn) { plat_rwlock_unlock(&sysutil_qlock); return; }
+        uint32_t opd = photo_q[0].opd, user = photo_q[0].user; int32_t r = photo_q[0].result;
+        memmove(photo_q, photo_q + 1, --photo_qn * sizeof photo_q[0]);
+        plat_rwlock_unlock(&sysutil_qlock);
+        call_opd(c, opd, (uint64_t)(int64_t)r, user, 0);
+    }
+}
+/* the next free name in <MNR>/photos for <base>.<ext> (base, then "base (2)", ...); 0 if none */
+static int photo_path(const char *base, const char *ext, char *out, size_t cap) {
+    char dir[PLAT_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s" PSEP "photos", mnr_root_dir()); plat_mkdir(dir);
+    for (int n = 1; n < 10000; n++) {
+        if (n == 1) snprintf(out, cap, "%s" PSEP "%s.%s", dir, base, ext);
+        else snprintf(out, cap, "%s" PSEP "%s (%d).%s", dir, base, n, ext);
+        if (!plat_stat(out, NULL)) return 1;
+    }
+    return 0;
+}
+/* F12 (photo_shot on the Controls page): the next presented frame at the resolution it was drawn at, without the PC's
+ * own overlays (FPS, chat, banners), as <MNR>/photos/MNR yyyy-mm-dd hh-mm-ss.png. The present code (rsx_d3d.c,
+ * rsx_vk_present.c) reads the picture back and hands it to photo_save_rgba, which encodes it on its own thread. */
+volatile int photo_png_req;
+typedef struct { uint8_t *rgba; uint32_t w, h; } photo_job_t;
+static int photo_png_thread(void *arg) {
+    photo_job_t *j = arg; size_t n = 0;
+    uint8_t *png = png_encode(j->rgba, j->w, j->h, 3, &n);
+    char base[64], path[PLAT_PATH_MAX]; time_t t = time(NULL); struct tm *tm = localtime(&t);
+    strftime(base, sizeof base, "MNR %Y-%m-%d %H-%M-%S", tm);
+    FILE *f = png && photo_path(base, "png", path, sizeof path) ? fopen(path, "wb") : NULL;
+    if (f) { fwrite(png, 1, n, f); fclose(f); printf("[photo] saved %s (%ux%u)\n", path, j->w, j->h); }
+    else printf("[photo] can't save the %ux%u picture\n", j->w, j->h);
+    free(png); free(j->rgba); free(j);
+    return 0;
+}
+void photo_save_rgba(uint8_t *rgba, uint32_t w, uint32_t h) {   /* takes rgba (malloc'd, R,G,B,A rows top down) */
+    photo_job_t *j = malloc(sizeof *j);
+    if (!j) { free(rgba); return; }
+    j->rgba = rgba; j->w = w; j->h = h;
+    if (!plat_thread_create(NULL, photo_png_thread, j, 0, 0)) photo_png_thread(j);
+}
+static void photo_export_init(ctx_t *c) {   /* (version, funcFinish, userdata) */
+    photo_post(ARG32(1), ARG32(2), 0); RET(0);
+}
+static void photo_export_from_file(ctx_t *c) {   /* (srcHddDir, srcHddFile, CellPhotoExportSetParam *, funcFinish, userdata) */
+    char g[600], src[PLAT_PATH_MAX], dst[PLAT_PATH_MAX]; int32_t r = (int32_t)0x8002c201;   /* a failure (CELL_PHOTO_EXPORT_UTIL_ERROR_BUSY) */
+    snprintf(g, sizeof g, "%s/%s", ARG32(0) ? (const char *)gp(ARG32(0)) : "", ARG32(1) ? (const char *)gp(ARG32(1)) : "");
+    const char *name = ARG32(1) ? (const char *)gp(ARG32(1)) : "PHOTO.JPG", *dot = strrchr(name, '.');
+    char base[128]; size_t bl = dot ? (size_t)(dot - name) : strlen(name); if (bl >= sizeof base) bl = sizeof base - 1;
+    memcpy(base, name, bl); base[bl] = 0;
+    FILE *in = fs_host_path(g, src, sizeof src) ? fopen(src, "rb") : NULL, *out = NULL;
+    if (in && photo_path(base, dot ? dot + 1 : "JPG", dst, sizeof dst) && (out = fopen(dst, "wb"))) {
+        char buf[65536]; size_t n;
+        while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
+        fclose(out); r = 0;
+        printf("[photo] saved %s\n", dst);
+    } else printf("[photo] can't export %s\n", g);
+    if (in) fclose(in);
+    photo_post(ARG32(3), ARG32(4), r); RET(0);
+}
+static void photo_export_finalize(ctx_t *c) {   /* (funcFinish, userdata) */
+    photo_post(ARG32(0), ARG32(1), 0); RET(0);
+}
 static void cell_sysutil_check_callback(ctx_t *c) {
     for (;;) {
         uint32_t st, pa;
@@ -2501,6 +2579,7 @@ static void cell_sysutil_check_callback(ctx_t *c) {
         for (int i = 0; i < 4; i++) if (sysutil_cb[i][0]) call_opd(c, sysutil_cb[i][0], st, pa, sysutil_cb[i][1]);
     }
     np_deliver(c);
+    photo_deliver(c);
     RET(0);
 }
 
@@ -4790,13 +4869,15 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * l2 r2 l3 r3, "hold<ms>" to make that press longer, "shot" for a screenshot (shot_<flip>.bmp), "p2" for player 2's pad
  * (split screen; MNR_PAD2=1 plugs it in). While a script runs, MNR_AUTOPRESS stays quiet.
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
- * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster. */
+ * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
+ * "phud" is F7 (photo mode's hints on/off), "pshot" F12 (a full-resolution PNG in <MNR>/photos). */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
-       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048 };
+       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PHUD = 4096, FC_PSHOT = 8192 };
 static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
 static volatile int freecam_toggle_req;     /* the script's "cam" fired */
+static volatile int photo_hud_req;          /* the script's "phud" fired (F7) */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
     static int n = -1; static struct { unsigned at, ms, b1, b2, shot, port, cam; } ev[256]; static int fired[256];
     if (n < 0) {
@@ -4811,7 +4892,8 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
             for (char *t = strtok(colon + 1, "+"); t; t = strtok(NULL, "+")) {
                 static const struct { const char *nm; unsigned bit; } cams[] = {
                     {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
-                    {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST}};
+                    {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST},
+                    {"phud", FC_PHUD}, {"pshot", FC_PSHOT}};
                 int is_cam = 0;
                 for (unsigned k = 0; k < sizeof cams / sizeof cams[0]; k++) if (!strcmp(t, cams[k].nm)) { ev[n].cam |= cams[k].bit; is_cam = 1; }
                 if (is_cam) continue;
@@ -4838,10 +4920,12 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
             fired[i] = 1;
             if (ev[i].shot) pad_script_shot = 1;
             if (ev[i].cam & FC_TOGGLE) freecam_toggle_req = 1;
+            if (ev[i].cam & FC_PHUD) photo_hud_req = 1;
+            if (ev[i].cam & FC_PSHOT) photo_png_req = 1;
             printf("[padscript] step %d at %.1f s\n", i, now / 1000.0);
         }
     }
-    if (port == 0) freecam_script = cam;
+    if (port == 0) freecam_script = cam & ~(FC_PHUD | FC_PSHOT);
     return 1;
 }
 
@@ -4865,6 +4949,45 @@ static int fc_key(const char *control, int dflt) {   /* a free camera control is
     for (int i = 0; i < n; i++) if (key(vk[i])) return 1;
     return 0;
 }
+static int photo_key(const char *control, int dflt) {   /* a photo control is held: its bound keys, else its default */
+    static int file_has_photo = -1;   /* (a controls.cfg saved before these existed keeps the defaults) */
+    if (file_has_photo < 0) { int v; file_has_photo = input_control_keys("photo_hud", &v, 1) || input_control_keys("photo_shot", &v, 1); }
+    int vk[4], n = input_control_keys(control, vk, 4);
+    if (!n) return file_has_photo ? 0 : key(dflt);
+    for (int i = 0; i < n; i++) if (key(vk[i])) return 1;
+    return 0;
+}
+/* Photo mode (the game's, from the pause menu, offline): its button hints are the UI screen "PhotoModeHud", shown and
+ * removed through the UI manager (*0x13819D0): push 0x254324(mgr, name, 0, -1), remove 0x254474(mgr, name), both queued
+ * requests; name is the game's 28-byte string (0x1D959C builds one from a C string, 0x1D4BE4 frees it; +12 its
+ * characters, +16 its length). These prehooks follow the game's own calls, so F7 hides the hints only while they are
+ * up, and shows them again only if it hid them (leaving photo mode removes them as usual). */
+#define PHOTO_HUD_NAME 0x00DDDDC0u   /* "PhotoModeHud" in the 1.11 EBOOT */
+static volatile int photo_hud_up, photo_hud_hidden, photo_hud_self;
+static int ui_name_is(uint32_t str, const char *want) {
+    if (str < 0x10000) return 0;
+    uint32_t p = ld_u32(str + 12), n = ld_u32(str + 16); size_t l = strlen(want);
+    return p >= 0x10000 && n == l && !memcmp(gp(p), want, l);
+}
+void prehook_ui_push(ctx_t *c) {
+    if (!photo_hud_self && ui_name_is((uint32_t)c->r[4], "PhotoModeHud")) { photo_hud_up = 1; photo_hud_hidden = 0; printf("[photo] photo mode hints up\n"); }
+}
+void prehook_ui_remove(ctx_t *c) {
+    if (!photo_hud_self && ui_name_is((uint32_t)c->r[4], "PhotoModeHud")) { photo_hud_up = 0; photo_hud_hidden = 0; printf("[photo] photo mode hints gone\n"); }
+}
+static void photo_hud_call(ctx_t *c, uint32_t fn) {   /* fn(mgr, "PhotoModeHud" [, 0, -1]) from the game's thread */
+    uint32_t mgr = ld_u32(0x013819D0u);
+    if (mgr < 0x10000 || strcmp((const char *)gp(PHOTO_HUD_NAME), "PhotoModeHud")) return;
+    ctx_t sv = *c;
+    c->r[1] = (sv.r[1] - 512) & ~(uint64_t)15;   /* a frame of our own; the string sits in its upper half */
+    uint32_t str = (uint32_t)c->r[1] + 256;
+    photo_hud_self = 1;
+    c->r[3] = str; c->r[4] = PHOTO_HUD_NAME; call_guest(c, 0x1D959C);
+    c->r[3] = mgr; c->r[4] = str; c->r[5] = 0; c->r[6] = (uint64_t)(int64_t)-1; call_guest(c, fn);
+    c->r[3] = str; call_guest(c, 0x1D4BE4);
+    photo_hud_self = 0;
+    *c = sv;
+}
 void prehook_debugcam_input(ctx_t *c) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_FREECAM"); on = !e || atoi(e) > 0; }
@@ -4874,6 +4997,17 @@ void prehook_debugcam_input(ctx_t *c) {
     int down = fc_key("cam_toggle", 0x75);   /* F6 */
     int toggle = (down && !was_down) || freecam_toggle_req;
     was_down = down; freecam_toggle_req = 0;
+    {   /* photo controls: F7 the photo mode hints, F12 a PNG (they work with the free camera on or off) */
+        static int hud_was, shot_was;
+        int h = photo_key("photo_hud", 0x76), sh = photo_key("photo_shot", 0x7B);
+        if (((h && !hud_was) || photo_hud_req) && photo_hud_up) {
+            photo_hud_call(c, photo_hud_hidden ? 0x254324 : 0x254474);
+            photo_hud_hidden = !photo_hud_hidden;
+            printf("[photo] photo mode hints %s\n", photo_hud_hidden ? "hidden (F7 shows them)" : "shown");
+        }
+        if (sh && !shot_was) photo_png_req = 1;
+        hud_was = h; shot_was = sh; photo_hud_req = 0;
+    }
     if (toggle && ld_u32(0x137D530)) {
         ctx_t sv = *c;
         c->r[3] = dir; c->r[4] = 0;
@@ -5458,6 +5592,9 @@ static const struct { const char *name; hle_fn fn; } hle_table[] = {
     {"cellJpgEnc::cellJpgEncWaitForOutput", enc_wait_output},
     {"cellJpgEnc::cellJpgEncGetStreamInfo", jpgenc_stream_info},
     {"cellJpgEnc::cellJpgEncClose", enc_close},
+    {"cellPhotoUtility::cellPhotoExportInitialize2", photo_export_init},
+    {"cellPhotoUtility::cellPhotoExportFromFile", photo_export_from_file},
+    {"cellPhotoUtility::cellPhotoExportFinalize", photo_export_finalize},
     {"cellPngDec::cellPngDecCreate", png_create},
     {"cellPngDec::cellPngDecOpen", png_open},
     {"cellPngDec::cellPngDecReadHeader", png_read_header},
@@ -6410,6 +6547,10 @@ static void apply_patches(void) {
     const char *e = getenv("MNR_PATCHES");
     if (e) snprintf(path, sizeof path, "%s", e); else snprintf(path, sizeof path, "%s/patches/%s", mnr_root, G_PATCH_FILE);
     apply_patch_file(path);
+    {   /* MNR_ASPECT=<w/h> (experiment): the game's 16:9 aspect constant (0x7CD290, read by 0x7CD298) */
+        const char *a = getenv("MNR_ASPECT"); float v = a ? strtof(a, NULL) : 0;
+        if (v > 1.0f && v < 5.0f) { st_f32(0x7CD290, v); printf("[aspect] game aspect %.4f\n", v); }
+    }
     const char *m = getenv("MNR_MOD_PATCHES");   /* enabled mods' patches.txt (the launcher sets this), in load order */
     while (m && *m) {
         const char *end = strchr(m, ';'); size_t n = end ? (size_t)(end - m) : strlen(m);
@@ -6441,7 +6582,48 @@ static void apply_patch_file(const char *path) {
  * layout: LODDefinitionsP1 for one player, P2 to P4 for split screen (0x554f28 -> 0xabd808 -> LuaReader::Open). The
  * split-screen sets are the developers' own lower-detail settings: no shadows, no grass and ground cover, no motion
  * blur, shorter draw distances. MNR_LOW_DETAIL makes the one-player set read as one of them. */
+/* MNR_FOV=<degrees> (Settings > Graphics > Field of view): wider (or narrower) views for the game's cameras. The game has
+ * no FOV option; each camera reads its FOV from a Lua table when it is set up, through LuaReader::Open (below): the race
+ * camera's contexts (CAMERAPARAMETERS: FovRamp {speed, speed, FOV at the first, FOV at the second}, normally 95 -> 105,
+ * and FovRamp_SplitScreen) and the orbit and simple cameras (CAMERAS: Fov 35-80, photo mode's included). Just before
+ * such a table is read, its FOVs get the degrees added (once per table, at most 150). The minimap and the thumbnail and
+ * portrait cameras keep theirs (they draw pictures, not the view). Cutscene cameras are animated and keep theirs. */
+static const char fov_lua[] =
+    "local n, d = ... "
+    "if mnrFovDone == nil then mnrFovDone = {} end "
+    "local t = _G[n] "
+    "if type(t) ~= 'table' or mnrFovDone[n] then return end "
+    "mnrFovDone[n] = true "
+    "local function w(f) if type(f) ~= 'number' or f <= 1 or f >= 170 then return f end f = f + d if f > 150 then f = 150 end if f < 10 then f = 10 end return f end "
+    "if t.Fov ~= nil then t.Fov = w(t.Fov) end "
+    "for _, k in ipairs({'FovRamp', 'FovRamp_SplitScreen'}) do local r = t[k] if type(r) == 'table' then r.z = w(r.z) r.w = w(r.w) end end "
+    "return 'ok'";
+static void fov_adjust(ctx_t *c, uint32_t L, uint32_t table) {
+    static int deg = -1000; static volatile uint32_t src, chunk_name; static plat_rwlock_t lk = PLAT_RWLOCK_INIT;
+    if (deg == -1000) { const char *e = getenv("MNR_FOV"); int v = e ? atoi(e) : 0; deg = v < -30 ? -30 : v > 60 ? 60 : v;
+                        if (deg) printf("[fov] cameras' field of view %+d degrees\n", deg); }
+    if (!deg || !L || !table) return;
+    const char *n = (const char *)gp(table);
+    static const char *const keep[] = { "minimap", "thumbnail", "hudfaces" };
+    if (strlen(n) > 96 || !strncmp(n, "LOD", 3)) return;
+    for (unsigned k = 0; k < sizeof keep / sizeof keep[0]; k++)
+        for (const char *q = n; *q; q++) if (!plat_strnicmp(q, keep[k], strlen(keep[k]))) return;
+    for (const char *q = n; *q; q++) if (*q == '\'' || *q == '\\' || (unsigned char)*q < 32) return;   /* (a plain table name only) */
+    char text[sizeof fov_lua + 160];   /* the chunk takes (name, degrees) as ...: wrapped in a function called with them */
+    int len = snprintf(text, sizeof text, "local f = function(...) %s end return f('%s', %d)", fov_lua, n, deg);
+    if (len <= 0 || len >= (int)sizeof text) return;
+    plat_rwlock_lock(&lk);
+    if (!src) { src = gmalloc(sizeof text); chunk_name = gstrdup("=mnr_fov", 8); }
+    memcpy(gp(src), text, (size_t)len);
+    ctx_t sv = *c;
+    c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    char r[8] = "";
+    if (lua_run_chunk(c, L, src, (uint32_t)len, chunk_name, r, sizeof r) == 0 && !strcmp(r, "ok")) printf("[fov] %s\n", n);
+    *c = sv;
+    plat_rwlock_unlock(&lk);
+}
 void prehook_lod_detail(ctx_t *c) {   /* LuaReader::Open(reader, L, const char *table) */
+    fov_adjust(c, ARG32(1), ARG32(2));
     static volatile int level = -1;
     static volatile uint32_t name;   /* the replacement table's name, in guest memory */
     if (level < 0) {

@@ -2281,6 +2281,30 @@ static void bb_shot(ID3D11Texture2D *surf) {   /* MNR_BBSHOT_SURF=1: the display
     }
     ID3D11Texture2D_Release(bb);
 }
+/* F12 (photo_png_req, host.c): the displayed surface at the size it was drawn at (MNR_RESOLUTION), without the PC's
+ * overlays, handed to photo_save_rgba for <MNR>/photos */
+static void photo_shot(surf_t *s, const rsx_display_t *dp) {
+    if (!s || !s->tex || s->dxfmt != DXGI_FORMAT_R8G8B8A8_UNORM) { printf("[photo] the displayed picture is not one this can save\n"); return; }
+    uint32_t w = s->w ? dp->width * s->aa_x * s->pw / s->w : s->pw, h = s->h ? dp->height * s->aa_y * s->ph / s->h : s->ph;
+    if (!w || w > s->pw) w = s->pw;
+    if (!h || h > s->ph) h = s->ph;
+    D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(s->tex, &d);
+    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+    ID3D11Texture2D *st = NULL;
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &st))) return;
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, (ID3D11Resource *)s->tex);
+    D3D11_MAPPED_SUBRESOURCE m; uint8_t *px = malloc((size_t)w * h * 4);
+    if (px && SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+        for (uint32_t y = 0; y < h; y++) {
+            const uint8_t *q = (const uint8_t *)m.pData + (size_t)y * m.RowPitch; uint8_t *o = px + (size_t)y * w * 4;
+            for (uint32_t x = 0; x < w; x++) { o[4 * x] = q[4 * x]; o[4 * x + 1] = q[4 * x + 1]; o[4 * x + 2] = q[4 * x + 2]; o[4 * x + 3] = 255; }
+        }
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)st, 0);
+        photo_save_rgba(px, w, h); px = NULL;
+    }
+    free(px);
+    ID3D11Texture2D_Release(st);
+}
 void rsx_gpu_present(uint32_t buffer) {
     rsx_gpu_zpass_poll();   /* finished occlusion counts into their reports */
     if (!dev || failed) return;
@@ -2372,6 +2396,7 @@ void rsx_gpu_present(uint32_t buffer) {
     draw_hud(vp);
     draw_banner(vp);
     bb_shot(s ? s->tex : NULL);
+    if (photo_png_req) { photo_png_req = 0; photo_shot(s, &d); }
     {   LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
         IDXGISwapChain_Present(swap, 0, 0);
         QueryPerformanceCounter(&b); rsx_gpu_present_ms += (double)(b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart; }
