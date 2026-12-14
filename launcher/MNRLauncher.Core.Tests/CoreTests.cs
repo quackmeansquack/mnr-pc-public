@@ -420,7 +420,8 @@ sealed class CoreTests(string tmp)
         Check(Refused(f => f["ICON0.PNG"] = new byte[] { (byte)'M', (byte)'Z', 0, 0, 0, 0, 0, 0, 0 }).Contains("isn't a PNG"), "saveimport: a fake icon is refused");
         Check(Refused(f => f["UP-SYS"] = new byte[5]).Contains("isn't an encrypted"), "saveimport: a file that isn't whole blocks is refused");
         Check(Refused(f => f.Remove("UP-SYS")).Contains("missing"), "saveimport: a listed file missing");
-        Check(Refused(f => f["PARAM.SFO"] = Sfo(("CATEGORY", "SD"), ("SAVEDATA_DIRECTORY", "BCES00701"), ("TITLE", "Other"))).Contains("Only saves of the North American game"), "saveimport: another region's save");
+        Check(Refused(f => f["PARAM.SFO"] = Sfo(("CATEGORY", "SD"), ("SAVEDATA_DIRECTORY", "BLUS30001"), ("TITLE", "Other"))).Contains("not ModNation Racers"), "saveimport: another game's save");
+        Eq(Refused(f => f["PARAM.SFO"] = Sfo(("CATEGORY", "SD"), ("SAVEDATA_DIRECTORY", "BCES00701"), ("TITLE", "ModNation Racers"))), "accepted", "saveimport: a European save");
         Check(Refused(f => f["PARAM.SFO"] = new byte[] { 1, 2, 3 }).Contains("damaged"), "saveimport: damaged PARAM.SFO");
         Check(Refused(f => f["PARAM.PFD"] = Pfd(("PARAM.SFO", 1), ("..\\X", 4))).Contains("strange file name"), "saveimport: PFD with a path");
 
@@ -461,6 +462,7 @@ sealed class CoreTests(string tmp)
         try { SaveImport.Install(save, profile); Check(false, "saveimport: won't overwrite a save"); }
         catch (IOException) { Check(true, "saveimport: won't overwrite a save"); }
         Check(!Directory.Exists(installed + ".importing"), "saveimport: no leftovers");
+        Eq(SaveImport.Install(save, profile, "BCES00764"), Path.Combine(profile, "BCES00764"), "saveimport: into the European game's folder");
     }
 
     // ------------------------------------------------------------------------------------------------------------ GameRunner

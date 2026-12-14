@@ -27,17 +27,22 @@ public class Ps3Save
 /// ICON0.PNG and the game's files UP-SAVE, UP-OPS, UP-STAT, UP-CREA, UP-SYS) into a new save profile.
 ///
 /// Checks before anything is written (a shared save is untrusted): only the file names a PS3 save of this game can
-/// have, nothing in sub-folders or outside the save, sizes bounded, PARAM.SFO and PARAM.PFD well formed, the save
-/// directory BCUS98167 (the game the PC version is built from), every game file listed in PARAM.PFD, ICON0.PNG a real
-/// PNG. The files are only ever copied, never run or opened by another program.
+/// have, nothing in sub-folders or outside the save, sizes bounded, PARAM.SFO and PARAM.PFD well formed, a ModNation
+/// Racers save (any edition: it goes into the installed game's save folder), every game file listed in PARAM.PFD,
+/// ICON0.PNG a real PNG. The files are only ever copied, never run or opened by another program.
 ///
 /// The game files stay encrypted as the PS3 wrote them: the game decrypts them itself the first time it loads the save
 /// (re/recomp/host.c, ps3_import: on a PS3 the system does it, with the key the game hands it). Here PARAM.SFO becomes
 /// the PC version's PARAM.BIN, and PARAM.PFD and PARAM.SFO go to the save's PS3IMPORT folder for the game to use.</summary>
 public static class SaveImport
 {
-    /// <summary>The save directory the game uses.</summary>
+    /// <summary>The save directory of the US game (the default when no disc is installed).</summary>
     public const string GameDir = "BCUS98167";
+    /// <summary>ModNation Racers' editions: their saves are all the same program's (the 1.11 executables are one program,
+    /// see GameSetup.Edition), so any of them can be imported.</summary>
+    public static readonly string[] MnrTitles = { "BCUS98167", "BCES00701", "BCES00764", "BCAS20112", "BCJS30040" };
+    /// <summary>The save directory the installed game uses: its title id (BCUS98167 or BCES00764).</summary>
+    public static string InstalledDir => GameSetup.DiscEdition?.TitleId ?? GameDir;
     /// <summary>The folder inside the save that holds PARAM.PFD until the game has decrypted the save.</summary>
     public const string ImportFolder = "PS3IMPORT";
 
@@ -114,8 +119,8 @@ public static class SaveImport
         string S(string k) => sfo.TryGetValue(k, out var v) && v is string s ? s : "";
         if (S("CATEGORY") != "SD") throw new InvalidDataException("PARAM.SFO doesn't describe saved data.");
         var dir = S("SAVEDATA_DIRECTORY");
-        if (!dir.Equals(GameDir, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"This save is from “{S("TITLE")}” ({dir}). Only saves of the North American game ({GameDir}) can be imported.");
+        if (!MnrTitles.Any(t => dir.Equals(t, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException($"This save is from “{S("TITLE")}” ({dir}), not ModNation Racers.");
         var listed = ParsePfd(pfd);
         foreach (var name in files.Keys)
         {
@@ -134,16 +139,17 @@ public static class SaveImport
         if (files.TryGetValue("PIC1.PNG", out var pic) && !IsPng(pic)) throw new InvalidDataException("PIC1.PNG isn't a PNG picture.");
         return new Ps3Save
         {
-            Directory = GameDir, Title = S("TITLE"), SubTitle = S("SUB_TITLE"), Detail = S("DETAIL"), ListParam = S("SAVEDATA_LIST_PARAM"),
+            Directory = dir.ToUpperInvariant(), Title = S("TITLE"), SubTitle = S("SUB_TITLE"), Detail = S("DETAIL"), ListParam = S("SAVEDATA_LIST_PARAM"),
             Attribute = sfo.TryGetValue("ATTRIBUTE", out var a) && a is uint u ? u : 0,
             Files = files, Protected = prot,
         };
     }
 
-    /// <summary>Writes the save into &lt;savedata folder&gt;\BCUS98167 (which must not exist yet: import into a new profile).</summary>
-    public static string Install(Ps3Save save, string savedataFolder)
+    /// <summary>Writes the save into &lt;savedata folder&gt;\&lt;gameDir&gt; (default: the installed game's, InstalledDir), which
+    /// must not exist yet: import into a new profile.</summary>
+    public static string Install(Ps3Save save, string savedataFolder, string? gameDir = null)
     {
-        var dest = Path.Combine(savedataFolder, GameDir);
+        var dest = Path.Combine(savedataFolder, gameDir ?? InstalledDir);
         if (System.IO.Directory.Exists(dest) && System.IO.Directory.EnumerateFileSystemEntries(dest).Any())
             throw new IOException("This profile already has a save; import into a new profile.");
         var tmp = dest + ".importing";
@@ -162,7 +168,7 @@ public static class SaveImport
     }
 
     /// <summary>True while the save in this savedata folder is an imported PS3 save the game hasn't decrypted yet.</summary>
-    public static bool Pending(string savedataFolder) => File.Exists(Path.Combine(savedataFolder, GameDir, ImportFolder, "PARAM.PFD"));
+    public static bool Pending(string savedataFolder) => MnrTitles.Any(t => File.Exists(Path.Combine(savedataFolder, t, ImportFolder, "PARAM.PFD")));
 
     /// <summary>The PC version's PARAM.BIN (CellSaveDataSystemFileParam, 1552 bytes): title[128], subTitle[128],
     /// detail[1024], attribute (u32 big endian), reserved[4], listParam[8], reserved[256].</summary>
