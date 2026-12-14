@@ -110,15 +110,24 @@ namespace GameServer.Controllers.MnrPc
         }
     }
 
-    /// <summary>The daily Hot Lap track (the Modspot's Hot Lap booth). PLGarage picks only tracks with the track editor's
-    /// "Auto Reset" setting, which the archived tracks came without, so it only ever picked official tracks. Shortly after
-    /// PLGarage's own midnight pick this replaces it, taking turns day by day: an official track, one of the archive's "Top
-    /// Tracks" pack, then a track a player uploaded to this server (another Top Track while there are none). The last 60
-    /// picks aren't repeated. The first start picks at once. State: mnrpc.hotlap.json beside the app.</summary>
+    /// <summary>The daily tracks of two Modspot booths. The Hot Lap booth: an official track (PLGarage picks only tracks
+    /// with the track editor's "Auto Reset" setting; ours takes the official ones and doesn't repeat the last 60). The
+    /// Coming Attractions booth (the game's DLC Demo booth, unused since the original servers): a track from the archive's
+    /// "Top Tracks" pack and one uploaded to this server, every other day (Top Tracks while nobody has uploaded one); Bombd
+    /// reads it from mnrpc/booth. Picked shortly after PLGarage's own midnight pick, which this replaces. The first start
+    /// picks at once. State: mnrpc.hotlap.json beside the app.</summary>
     public sealed class MnrPcHotLapPick : Microsoft.Extensions.Hosting.BackgroundService
     {
-        sealed class State { public string Day { get; set; } = ""; public List<int> Recent { get; set; } = new(); }
+        public sealed class State
+        {
+            public string Day { get; set; } = "";
+            public List<int> Recent { get; set; } = new();
+            public int Booth { get; set; }
+            public string BoothKind { get; set; } = "";
+            public List<int> RecentBooth { get; set; } = new();
+        }
         static string StateFile => Path.Combine(AppContext.BaseDirectory, "mnrpc.hotlap.json");
+        public static State? Read() { try { return File.Exists(StateFile) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StateFile)) : null; } catch (Exception) { return null; } }
 
         protected override async Task ExecuteAsync(System.Threading.CancellationToken stop)
         {
@@ -134,7 +143,9 @@ namespace GameServer.Controllers.MnrPc
         {
             var st = File.Exists(StateFile) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StateFile)) ?? new() : null;
             var now = DateTime.Now; string today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            if (st != null && (st.Day == today || now - now.Date < TimeSpan.FromMinutes(3))) return;   // after PLGarage's pick at midnight
+            if (st != null && st.Day == today && st.Booth != 0) return;
+            if (st != null && st.Day != today && now - now.Date < TimeSpan.FromMinutes(3)) return;   // after PLGarage's pick at midnight
+            bool newDay = st == null || st.Day != today;
             st ??= new();
             using var db = new Database();
             var packs = MnrPcArchive.Packs();
@@ -143,27 +154,44 @@ namespace GameServer.Controllers.MnrPc
             var ok = db.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3
                     && c.ModerationStatus != ModerationStatus.BANNED && c.ModerationStatus != ModerationStatus.ILLEGAL
                     && (c.Type == PlayerCreationType.TRACK || c.Type == PlayerCreationType.STORY))
-                .Select(c => new { c.PlayerCreationId, c.Type, c.AutoReset }).ToList()
-                .Where(c => !st.Recent.Contains(c.PlayerCreationId)).ToList();
+                .Select(c => new { c.PlayerCreationId, c.Type, c.AutoReset }).ToList();
+            List<int> Fresh(IEnumerable<int> ids, List<int> recent) { var l = ids.ToList(); var f = l.Where(i => !recent.Contains(i)).ToList(); return f.Count > 0 ? f : l; }
             var official = ok.Where(c => c.Type == PlayerCreationType.STORY && c.AutoReset).Select(c => c.PlayerCreationId).ToList();
             var archive = ok.Where(c => c.Type == PlayerCreationType.TRACK && top.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
             var community = ok.Where(c => c.Type == PlayerCreationType.TRACK && !archived.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
-            int turn = (int)(now.Date - new DateTime(2026, 1, 1)).TotalDays % 3;
-            var pool = turn == 0 ? official : turn == 2 && community.Count > 0 ? community : archive;
-            if (pool.Count == 0) pool = official.Concat(archive).Concat(community).ToList();
-            if (pool.Count == 0) { Console.WriteLine("[mnrpc hotlap] no track to pick"); st.Day = today; File.WriteAllText(StateFile, JsonSerializer.Serialize(st)); return; }
-            int pick = pool[Random.Shared.Next(pool.Count)];
 
-            db.Scores.RemoveRange(db.Scores.Where(s => s.SubGroupId == 700 && s.IsMNR).ToList());   // the new day's board starts empty
-            db.SaveChanges();
-            var hot = GameServer.Implementation.Common.ContentUpdates.ReadHotlapData() ?? new GameServer.Models.Config.HotLapData { Queue = new() };
-            hot.TrackId = pick;
-            GameServer.Implementation.Common.ContentUpdates.WriteHotlapData(hot);
-            st.Day = today; st.Recent.Add(pick); if (st.Recent.Count > 60) st.Recent.RemoveRange(0, st.Recent.Count - 60);
+            if (newDay)
+            {   // the Hot Lap booth: an official track
+                var pool = Fresh(official, st.Recent);
+                if (pool.Count > 0)
+                {
+                    int pick = pool[Random.Shared.Next(pool.Count)];
+                    db.Scores.RemoveRange(db.Scores.Where(s => s.SubGroupId == 700 && s.IsMNR).ToList());   // the new day's board starts empty
+                    db.SaveChanges();
+                    var hot = GameServer.Implementation.Common.ContentUpdates.ReadHotlapData() ?? new GameServer.Models.Config.HotLapData { Queue = new() };
+                    hot.TrackId = pick;
+                    GameServer.Implementation.Common.ContentUpdates.WriteHotlapData(hot);
+                    st.Recent.Add(pick); if (st.Recent.Count > 60) st.Recent.RemoveRange(0, st.Recent.Count - 60);
+                    Console.WriteLine($"[mnrpc hotlap] today's Hot Lap track: {pick} (official)");
+                }
+                else Console.WriteLine("[mnrpc hotlap] no official track to pick");
+            }
+            {   // the Coming Attractions booth: Top Tracks and uploads every other day
+                bool uploads = (int)(now.Date - new DateTime(2026, 1, 1)).TotalDays % 2 == 1 && community.Count > 0;
+                var pool = Fresh(uploads ? community : archive, st.RecentBooth);
+                if (pool.Count == 0) pool = Fresh(archive.Concat(community), st.RecentBooth);
+                if (pool.Count > 0)
+                {
+                    st.Booth = pool[Random.Shared.Next(pool.Count)];
+                    st.BoothKind = community.Contains(st.Booth) ? "uploaded here" : "archive Top Tracks";
+                    st.RecentBooth.Add(st.Booth); if (st.RecentBooth.Count > 60) st.RecentBooth.RemoveRange(0, st.RecentBooth.Count - 60);
+                    Console.WriteLine($"[mnrpc hotlap] today's Coming Attractions track: {st.Booth} ({st.BoothKind})");
+                }
+                else Console.WriteLine("[mnrpc hotlap] no track for the Coming Attractions booth");
+            }
+            st.Day = today;
             File.WriteAllText(StateFile, JsonSerializer.Serialize(st));
-            string kind = official.Contains(pick) ? "official" : archive.Contains(pick) ? "archive Top Tracks" : "uploaded here";
-            Console.WriteLine($"[mnrpc hotlap] today's Hot Lap track: {pick} ({kind})");
-            try { GameServer.Implementation.Common.ServerCommunication.NotifyHotSeatPlaylistReset(); }
+            try { GameServer.Implementation.Common.ServerCommunication.NotifyHotSeatPlaylistReset(); }   // Bombd re-reads both booths
             catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] couldn't tell the game servers: {e.Message}"); }
         }
     }
@@ -425,6 +453,17 @@ namespace GameServer.Controllers.MnrPc
         }
 
         /// <summary>The collections the archive came in, with how many creations each has: GET /mnrpc/packs.</summary>
+        /// <summary>Today's Coming Attractions booth track (MnrPcHotLapPick), for Bombd and the website:
+        /// {"id", "name", "kind"}; an empty object when there is none.</summary>
+        [HttpGet]
+        [Route("mnrpc/booth")]
+        public IActionResult Booth()
+        {
+            var st = MnrPcHotLapPick.Read();
+            var c = st == null || st.Booth == 0 ? null : database.PlayerCreations.FirstOrDefault(p => p.PlayerCreationId == st.Booth);
+            return c == null ? Json(new { }) : Json(new { id = c.PlayerCreationId, name = c.Name, kind = st!.BoothKind });
+        }
+
         [HttpGet]
         [Route("mnrpc/packs")]
         public IActionResult Packs() => Json(MnrPcArchive.Packs().Select(p => new { name = p.Key, count = p.Value.Count }).OrderBy(p => p.name));

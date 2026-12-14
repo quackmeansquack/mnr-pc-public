@@ -1,0 +1,74 @@
+--- a/Bombd/Core/WebApiManager.cs
++++ b/Bombd/Core/WebApiManager.cs
+@@ -102,6 +102,30 @@
+         return settings;
+     }
+ 
++    /// <summary>MNR PC: the Coming Attractions booth (the game's DLC Demo booth) races the server's daily track from
++    /// {ApiURL}/mnrpc/booth ({"id", "name"}); without one it keeps the game's placeholder (Mod Circuit).</summary>
++    public static EventSettings GetComingAttractions()
++    {
++        var settings = new EventSettings(Platform.ModNation) { CareerEventIndex = CoiInfo.SPHERE_INDEX_DLC_DEMO };
++        string json = MakeRequest($"{BombdConfig.Instance.ApiURL}/mnrpc/booth");
++        if (string.IsNullOrEmpty(json)) return settings;
++        try
++        {
++            using var doc = JsonDocument.Parse(json);
++            var r = doc.RootElement;
++            if (r.TryGetProperty("id", out var id) && id.TryGetInt32(out int creation) && creation > 0)
++            {
++                settings.CreationId = creation;
++                if (r.TryGetProperty("name", out var name) && name.GetString() is { Length: > 0 } n) settings.TrackName = n;
++            }
++        }
++        catch (Exception)
++        {
++            Logger.LogError<WebApiManager>("Failed to parse the Coming Attractions track from the Web API");
++        }
++        return settings;
++    }
++
+     public static CoiInfo GetCircleOfInfluence()
+     {
+         var coi = new CoiInfo
+@@ -110,6 +134,10 @@
+             {
+                 Event = GetHotSeat()
+             },
++            DLC =
++            {
++                Event = GetComingAttractions()
++            },
+             Themed =
+             {
+                 Events = GetTopTracks()
+--- a/Bombd/Core/SimServer.cs
++++ b/Bombd/Core/SimServer.cs
+@@ -272,12 +272,13 @@
+         }
+     }
+ 
+-    public void OnHotSeatPlaylistRefresh(EventSettings playlist)
++    public void OnHotSeatPlaylistRefresh(EventSettings playlist, EventSettings? comingAttractions = null)
+     {
+         // Don't care about the hot seat refresh if we're not in a modspot.
+         if (_coiInfo == null) return;
+         
+         _coiInfo.Value.Hotseat.Event = playlist;
++        if (comingAttractions != null) _coiInfo.Value.DLC.Event = comingAttractions;   // MNR PC: the daily booth track
+         _coiInfo.Sync();
+     }
+ 
+--- a/Bombd/Services/GameServer.cs
++++ b/Bombd/Services/GameServer.cs
+@@ -592,8 +592,9 @@
+             _wantResetHotLap = false;
+             
+             EventSettings settings = WebApiManager.GetHotSeat();
++            EventSettings booth = WebApiManager.GetComingAttractions();   // MNR PC: picked at the same time
+             foreach (GameRoom room in rooms)
+-                room.Simulation.OnHotSeatPlaylistRefresh(settings);
++                room.Simulation.OnHotSeatPlaylistRefresh(settings, booth);
+         }
+     }
+ 

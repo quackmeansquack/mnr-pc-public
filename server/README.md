@@ -16,8 +16,11 @@ Two open-source programs, plus the patch below:
 | PLGarage | The web side: sign-in, profiles, creations, leaderboards (TCP 10050) | [jackcaver/PLGarage](https://github.com/jackcaver/PLGarage) | `68a228b` |
 | Bombd | Matchmaking and the race rooms (TCP 10412, 10501, 10505, 10510, 10513, 10514, 13452; UDP 50002) | [ennuo/Bombd](https://github.com/ennuo/Bombd) | `d7ab87c` |
 
-PLGarage gets one added file, and none of its own code is changed. Bombd gets one small patch,
-`bombd/extra-race-modes.patch`, for the extra race types the PC version offers:
+PLGarage gets one added file, and none of its own code is changed. Bombd gets two small patches. The second,
+`bombd/coming-attractions-booth.patch`, gives the Modspot's Coming Attractions booth (the game's DLC Demo booth) the
+server's track of the day, which PLGarage picks (`mnrpc/booth`): an archive Top Track or a track uploaded to the server,
+every other day. The Hot Lap booth gets an official track every day. The first, `bombd/extra-race-modes.patch`, is for
+the extra race types the PC version offers:
 
 - **Results:** ModNation sends its race type as its own number (0 Pure, 1 Action, 2 Last Kart Standing, 3 Time Trial,
   4 Hot Lap, 5 Thug Race, 6 Score Attack). Bombd read it as its karting race types, so Last Kart Standing results
@@ -97,6 +100,7 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    python3 ~/srv/mnr/patch_plgarage.py /mnt/c/Users/<you>/Games/MNR/extracted/PS3_GAME/USRDIR/DATA
    cd ~/srv/PLGarage/GameServer && dotnet publish -c Release -o ~/srv/plgarage-app
    cd ~/srv/Bombd && git apply ~/srv/mnr/bombd/extra-race-modes.patch
+   git apply ~/srv/mnr/bombd/coming-attractions-booth.patch
    dotnet publish Bombd -c Release -o ~/srv/bombd-app
    ```
    The DATA folder is in your own game copy, where the launcher set the game up.
