@@ -133,7 +133,8 @@ void *rsxc_surf_read(const rsxc_surf_desc_t *s, uint32_t y0, uint32_t y1, int rg
     free(xo);
     return out;
 }
-void rsxc_surf_write(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
+/* The previous rsxc_surf_write, kept as the reference for MNR_SURF_VERIFY=1 */
+static void rsxc_surf_write_ref(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
     uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
     uint32_t *xo = malloc(4 * (s->w + s->h)), *yo = xo + s->w;
     pix_tables(s, bpp, xo, yo);
@@ -167,6 +168,79 @@ void rsxc_surf_write(const rsxc_surf_desc_t *s, uint32_t rows, const void *data,
         }
     }
     free(xo); free(srow);
+}
+
+/* A texture's pixels (data, pw x ph, row_pitch apart; rgba8: R8G8B8A8, else the RSX format's own bytes, little-endian
+ * elements) into the guest surface s, converted to its format. A larger texture (rendering above the game's size) is
+ * sampled at the game's pixel positions. Same results as rsxc_surf_write_ref, faster: the sampled column of each game
+ * x is worked out once per call (not with a 64-bit divide per pixel), the texture's row is read where it is (not
+ * copied first), and 32-bit colours are converted 4 bytes at a time. MNR_SURF_VERIFY=1 runs both and reports any
+ * difference. */
+static void surf_write_fast(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
+    uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
+    uint32_t *xo = malloc(4 * ((size_t)s->w * 2 + s->h)), *yo = xo + s->w, *xs = yo + s->h;
+    pix_tables(s, bpp, xo, yo);
+    uint8_t *g = gp(s->addr);
+    uint32_t ebytes = f == 0xB ? 2 : f == 0xC || f == 0xD ? 4 : 1;
+    uint32_t pb = s->depth ? (f == 1 ? 2 : 4) : (rgba8 ? 4 : bpp);   /* the texture's bytes per pixel */
+    for (uint32_t x = 0; x < s->w; x++) xs[x] = pb * (pw != s->w ? (uint32_t)((uint64_t)x * pw / s->w) : x);
+    int rev = f16rev() && ebytes < bpp;
+    for (uint32_t y = 0; y < (s->swizzled ? s->h : rows); y++) {
+        const uint8_t *row = (const uint8_t *)data + (size_t)(ph == s->h ? y : (uint32_t)((uint64_t)y * ph / s->h)) * row_pitch;
+        uint8_t *r = g + yo[y];
+        if (s->depth) {
+            if (f == 1) for (uint32_t x = 0; x < s->w; x++) { uint16_t v; memcpy(&v, row + xs[x], 2); v = __builtin_bswap16(v); memcpy(r + xo[x], &v, 2); }
+            else for (uint32_t x = 0; x < s->w; x++) { uint32_t v; memcpy(&v, row + xs[x], 4); v = __builtin_bswap32((v & 0xFFFFFF) << 8 | v >> 24); memcpy(r + xo[x], &v, 4); }
+            continue;
+        }
+        if (rgba8) {
+            if (f == 3) for (uint32_t x = 0; x < s->w; x++) {
+                const uint8_t *p = row + xs[x]; uint8_t *a = r + xo[x];
+                uint16_t c = (uint16_t)((uint32_t)(p[0] >> 3) << 11 | (uint32_t)(p[1] >> 2) << 5 | (p[2] >> 3)); a[0] = (uint8_t)(c >> 8); a[1] = (uint8_t)c;
+            }
+            else if (f >= 0xE) for (uint32_t x = 0; x < s->w; x++) { uint32_t v; memcpy(&v, row + xs[x], 4); v = __builtin_bswap32(v); memcpy(r + xo[x], &v, 4); }
+            else {   /* RGBA bytes -> A,R,G,B (alpha 0xFF for the formats without one) */
+                uint32_t opaque = f == 4 || f == 5 ? 0xFF : 0;
+                for (uint32_t x = 0; x < s->w; x++) { uint32_t v; memcpy(&v, row + xs[x], 4); v = (v << 8 | v >> 24) | opaque; memcpy(r + xo[x], &v, 4); }
+            }
+        } else {
+            for (uint32_t x = 0; x < s->w; x++) {
+                const uint8_t *p = row + xs[x]; uint8_t *a = r + xo[x];
+                for (uint32_t e = 0; e < bpp; e += ebytes) { uint32_t me = rev ? bpp - ebytes - e : e;
+                    for (uint32_t k = 0; k < ebytes; k++) a[me + k] = p[e + ebytes - 1 - k]; }
+            }
+        }
+    }
+    free(xo);
+}
+void rsxc_surf_write(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
+    static int verify = -1;
+    if (verify < 0) verify = getenv("MNR_SURF_VERIFY") != NULL;
+    if (!verify) { surf_write_fast(s, rows, data, row_pitch, pw, ph, rgba8); return; }
+    /* both into the same guest bytes, from the same starting contents: the span the surface's tables reach */
+    uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
+    uint32_t *xo = malloc(4 * (s->w + s->h)), *yo = xo + s->w, hi = 0;
+    pix_tables(s, bpp, xo, yo);
+    uint32_t mx = 0, my = 0;
+    for (uint32_t x = 0; x < s->w; x++) if (xo[x] > mx) mx = xo[x];
+    for (uint32_t y = 0; y < s->h; y++) if (yo[y] > my) my = yo[y];
+    hi = mx + my + bpp; free(xo);
+    uint8_t *before = malloc(hi), *ref = malloc(hi), *g = gp(s->addr);
+    memcpy(before, g, hi);
+    rsxc_surf_write_ref(s, rows, data, row_pitch, pw, ph, rgba8);
+    memcpy(ref, g, hi); memcpy(g, before, hi);
+    surf_write_fast(s, rows, data, row_pitch, pw, ph, rgba8);
+    static long calls, bad;
+    long n = PLAT_ATOMIC_INC(&calls);
+    if (memcmp(ref, g, hi)) {
+        uint32_t i = 0; while (i < hi && ref[i] == g[i]) i++;
+        if (PLAT_ATOMIC_INC(&bad) <= 20)
+            printf("[surf] MISMATCH: fmt %x depth %d rgba8 %d %ux%u (texture %ux%u) swizzled %d, first at +%u\n",
+                   f, s->depth, rgba8, s->w, s->h, pw, ph, s->swizzled, i);
+        memcpy(g, ref, hi);   /* keep the reference result */
+    }
+    if (n % 2000 == 0) printf("[surf] %ld writes checked, %ld mismatched\n", n, bad);
+    free(before); free(ref);
 }
 
 /* ------------------------------------------------------------------ render targets */
