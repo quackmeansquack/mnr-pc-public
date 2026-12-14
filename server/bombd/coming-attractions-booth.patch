@@ -1,11 +1,12 @@
 --- a/Bombd/Core/WebApiManager.cs
 +++ b/Bombd/Core/WebApiManager.cs
-@@ -102,6 +102,30 @@
+@@ -102,6 +102,33 @@
          return settings;
      }
  
 +    /// <summary>MNR PC: the Coming Attractions booth (the game's DLC Demo booth) races the server's daily track from
-+    /// {ApiURL}/mnrpc/booth ({"id", "name"}); without one it keeps the game's placeholder (Mod Circuit).</summary>
++    /// {ApiURL}/mnrpc/booth ({"id", "name", "line"}; line: the text the PC game shows on the booth's screen); without one
++    /// it keeps the game's placeholder (Mod Circuit).</summary>
 +    public static EventSettings GetComingAttractions()
 +    {
 +        var settings = new EventSettings(Platform.ModNation) { CareerEventIndex = CoiInfo.SPHERE_INDEX_DLC_DEMO };
@@ -19,6 +20,8 @@
 +            {
 +                settings.CreationId = creation;
 +                if (r.TryGetProperty("name", out var name) && name.GetString() is { Length: > 0 } n) settings.TrackName = n;
++                // The line the PC game shows on the booth's screen (TranslatedTrackName is otherwise unused for this booth)
++                if (r.TryGetProperty("line", out var line) && line.GetString() is { Length: > 0 } l) settings.TranslatedTrackName = l;
 +            }
 +        }
 +        catch (Exception)
@@ -31,7 +34,7 @@
      public static CoiInfo GetCircleOfInfluence()
      {
          var coi = new CoiInfo
-@@ -110,6 +134,10 @@
+@@ -110,6 +137,10 @@
              {
                  Event = GetHotSeat()
              },

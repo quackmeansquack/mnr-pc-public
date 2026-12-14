@@ -454,14 +454,23 @@ namespace GameServer.Controllers.MnrPc
 
         /// <summary>The collections the archive came in, with how many creations each has: GET /mnrpc/packs.</summary>
         /// <summary>Today's Coming Attractions booth track (MnrPcHotLapPick), for Bombd and the website:
-        /// {"id", "name", "kind"}; an empty object when there is none.</summary>
+        /// {"id", "name", "creator", "kind", "line"} (line: what the PC game shows on the booth's screen); an empty object
+        /// when there is none.</summary>
         [HttpGet]
         [Route("mnrpc/booth")]
         public IActionResult Booth()
         {
             var st = MnrPcHotLapPick.Read();
-            var c = st == null || st.Booth == 0 ? null : database.PlayerCreations.FirstOrDefault(p => p.PlayerCreationId == st.Booth);
-            return c == null ? Json(new { }) : Json(new { id = c.PlayerCreationId, name = c.Name, kind = st!.BoothKind });
+            var c = st == null || st.Booth == 0 ? null : database.PlayerCreations.Where(p => p.PlayerCreationId == st.Booth)
+                .Select(p => new { p.PlayerCreationId, p.Name, By = p.Author.Username }).FirstOrDefault();
+            if (c == null) return Json(new { });
+            string by = c.By ?? "";
+            string from = st!.BoothKind.StartsWith("archive") ? "from the archive's Top Tracks" : "uploaded to this server";
+            // The line the game shows on the booth's screen (in place of the advert's text, which holds about 80 characters)
+            string line = $"Today: {c.Name}" + (by.Length > 0 ? $", by {by}" : "") + $". A track {from}.";
+            if (line.Length > 80) line = $"Today: {c.Name}" + (by.Length > 0 ? $", by {by}" : "");
+            if (line.Length > 80) line = line[..80];
+            return Json(new { id = c.PlayerCreationId, name = c.Name, creator = by, kind = st.BoothKind, line });
         }
 
         [HttpGet]
