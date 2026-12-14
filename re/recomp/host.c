@@ -6802,6 +6802,56 @@ void prehook_game_printf(ctx_t *c) {
     printf("[game] %s%s", out, o && out[o - 1] == '\n' ? "" : "\n");
 }
 
+/* Community Hot Lap screen: the Modspot's Coming Attractions booth (the game's DLC Demo booth, COI 3) was a store
+ * advert: its screen (KartParkDemoDome.gfx) shows the texts $KARTPARK_DLC_DEMO (title) and $OFFLINE_MESSAGE_DEMO_DOME
+ * (body), and no button. The private server gives the booth a daily track: an archive Top Track or a track uploaded to
+ * the server, every other day; Bombd sends it as COI 3's event, its TranslatedTrackName (+0xCC, 128 bytes, otherwise
+ * unused for this booth) carrying the line to show. When that event arrives (it does before the booth and its screen
+ * load), the two texts become "Community Hot Lap" and that line. The texts live in the game's dictionary: 0x14-byte
+ * entries (+0xC key hash, +0x10 the text) that the loader (0x254ECC) inserts with 0x1D9A90; the key hash is 0x1DA4D0's
+ * case-folded CRC-32 (table at 0xEFD8A0, start ~0). The texts are rewritten in place, as long as the game's own
+ * (English: the body fits about 80 characters). Without a line (another server, or offline) nothing changes. */
+static uint32_t loc_title_entry, loc_body_entry;
+static uint32_t loc_hash(const char *k) {
+    uint32_t h = 0xFFFFFFFFu;
+    for (; *k; k++) {
+        int ch = (signed char)*k;
+        if (ch >= 'a' && ch <= 'z') ch -= 0x20;
+        h = (h << 8) ^ ld_u32(0xEFD8A0u + (((h >> 24) ^ (uint32_t)ch) & 0xFF) * 4);
+    }
+    return h;
+}
+void prehook_loc_insert(ctx_t *c) {   /* tree insert (tree, entry): only the dictionary loader's call */
+    if ((uint32_t)c->lr != 0x255158u || !ARG32(1)) return;
+    static uint32_t title, body;
+    if (!title) { title = loc_hash("KARTPARK_DLC_DEMO"); body = loc_hash("OFFLINE_MESSAGE_DEMO_DOME"); }
+    uint32_t h = ld_u32(ARG32(1) + 0xC);
+    if (h == title) loc_title_entry = ARG32(1);
+    else if (h == body) loc_body_entry = ARG32(1);
+}
+static void loc_set(uint32_t entry, const char *text) {   /* in place (the game owns the buffer), cut to its length */
+    uint32_t a = ld_u32(entry + 0x10); if (!a) return;
+    size_t room = 0; while (room < 1024 && ld_u8(a + (uint32_t)room)) room++;
+    size_t n = strlen(text); if (n > room) n = room;
+    while (n && ((unsigned char)text[n] & 0xC0) == 0x80) n--;   /* not inside a UTF-8 character */
+    for (size_t i = 0; i < n; i++) st_u8(a + (uint32_t)i, (uint8_t)text[i]);
+    st_u8(a + (uint32_t)n, 0);
+}
+void prehook_coi_event(ctx_t *c) {   /* CircleOfInfluenceGameDescription (node, event settings 0x14C bytes) */
+    uint32_t ev = ARG32(1);
+    if (!ev || (int32_t)ld_u32(ev + 0x70) != 3) return;
+    char line[129]; unsigned n = 0;
+    for (; n < 128 && ld_u8(ev + 0xCC + n); n++) line[n] = (char)ld_u8(ev + 0xCC + n);
+    line[n] = 0;
+    if (!n || !loc_title_entry || !loc_body_entry) return;
+    static char last[129];
+    if (!strcmp(last, line)) return;
+    memcpy(last, line, sizeof last);
+    loc_set(loc_title_entry, "Community Hot Lap");
+    loc_set(loc_body_entry, line);
+    printf("[booth] Coming Attractions screen: Community Hot Lap - %s\n", line);
+}
+
 /* Voice chat (debug, MNR_VOICE_LOG=1): each step of the game's NetCodeVoipPlayer setup that ends in cellVoiceInit */
 static void voice_trace(ctx_t *c, const char *what) {
     static int on = -1; if (on < 0) on = getenv("MNR_VOICE_LOG") != NULL;

@@ -118,3 +118,7 @@ a59e0c prehook_game_printf pre
 78add0 hook_tt_leaderboard native
 # Thug Race: thugs go after the player whose PC runs them
 2a1240 hook_ai_friend native
+
+# Community Hot Lap screen (host.c): the dictionary loader's inserts (finds two texts) and the Modspot booth events
+1d9a90 prehook_loc_insert pre
+49a45c prehook_coi_event pre
