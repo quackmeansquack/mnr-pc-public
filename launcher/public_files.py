@@ -14,6 +14,7 @@ def runtime_files():
     out = []
     for pat in ('*.c', '*.h', '*.py'):
         out += [os.path.relpath(p, ROOT).replace('\\', '/') for p in sorted(glob.glob(os.path.join(rec, pat)))]
+    out += [os.path.relpath(p, ROOT).replace('\\', '/') for p in sorted(glob.glob(os.path.join(rec, 'assets', '*.dxt1')))]   # art host.c embeds (build.py's HOST_FILES)
     out += ['re/recomp/hooks_v111.txt', 're/functions_v111.tsv', 're/mnr_race.profdata', 'patches/patches_v111.txt']
     for p in out:
         if not os.path.isfile(os.path.join(ROOT, p)):

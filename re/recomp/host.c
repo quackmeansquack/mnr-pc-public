@@ -5295,7 +5295,60 @@ static void composites_reset_once(void) {
     FILE *m = fopen(mark, "w"); if (m) { fputs("paint jobs composed with the 2026-11-01 shader fix\n", m); fclose(m); }
     printf("[composites] %d cached paint jobs cleared (composed again with the shader fix)\n", n);
 }
-typedef struct { FILE *f; fs_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; } fsh_t;
+typedef struct { FILE *f; fs_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; int patch; } fsh_t;
+
+/* Texture patches: our own art in place of one texture of a game texture pack, as the pack is read (nothing on disk
+ * changes). A patch applies only if the pack's record for that texture is the one we know (name, size, format, data
+ * length and where its pixels are), so another version of the data is left alone. MNR_TEX_PATCHES=0 turns them off.
+ * - The ModSpot's Coming Attractions booth sign (AI_COI_COMINGATTRACTIONS_D, 512x512 DXT1, mipmaps down to 2x2,
+ *   0x2AAB0 bytes) becomes "COMMUNITY HOT LAPS" (assets/make_sign.py draws it, assets/dxt1_encode.py encodes it).
+ *   English only: the French and Spanish packs keep their own translated sign.
+ * A texture's pixels follow its 0x100-byte TextureData header in the pack; the header must stay as it is (the game
+ * finds the texture by the id in it), so only the pixels are replaced. */
+static const unsigned char tex_sign_community_hot_laps[] = {
+#embed "sign_community_hot_laps.dxt1"
+};
+typedef struct { const char *file; uint64_t rec; const char *name; uint16_t w, h; uint8_t fmt; uint64_t data;
+                 const unsigned char *bytes; uint32_t len; } tex_patch_t;
+static const tex_patch_t tex_patches[] = {
+    {"THEME99TEXTUREPACK.PERM.BIN", 0x026C2000u, "AI_COI_COMINGATTRACTIONS_D", 512, 512, 8, 0x02697500u,
+     tex_sign_community_hot_laps, sizeof tex_sign_community_hot_laps},
+};
+#define TEX_PATCHES (sizeof tex_patches / sizeof tex_patches[0])
+static int tex_patch_state[TEX_PATCHES];   /* 0 not checked yet, 1 applies, -1 doesn't */
+static int tex_patch_for(const char *g, FILE *f) {   /* the patch (1-based) for a pack being opened for reading, or 0 */
+    static int off = -1; if (off < 0) { const char *e = getenv("MNR_TEX_PATCHES"); off = e && *e == '0'; }
+    if (off) return 0;
+    const char *base = strrchr(g, '/'); base = base ? base + 1 : g;
+    for (unsigned i = 0; i < TEX_PATCHES; i++) {
+        const tex_patch_t *p = &tex_patches[i];
+        if (plat_stricmp(base, p->file)) continue;
+        if (!tex_patch_state[i]) {   /* check the record once: magic, name, size, format, data length, header */
+            unsigned char r[0x80], blk[0x100]; int ok = 0;
+            int64_t at = plat_ftell64(f);
+            if (!plat_fseek64(f, (int64_t)p->rec, SEEK_SET) && fread(r, 1, sizeof r, f) == sizeof r &&
+                !plat_fseek64(f, (int64_t)p->data - 0x100, SEEK_SET) && fread(blk, 1, sizeof blk, f) == sizeof blk) {
+                uint32_t len = (uint32_t)r[0x7c] << 24 | (uint32_t)r[0x7d] << 16 | (uint32_t)r[0x7e] << 8 | r[0x7f];
+                ok = r[0] == 0xCD && r[1] == 0xBF && r[2] == 0xA0 && r[3] == 0x90 &&
+                     !strncmp((const char *)r + 0x2c, p->name, 0x28) &&
+                     ((r[0x5c] << 8) | r[0x5d]) == p->w && ((r[0x5e] << 8) | r[0x5f]) == p->h && r[0x60] == p->fmt &&
+                     len == p->len && blk[0] == 0x5E && blk[1] == 0x73 && blk[2] == 0xCD && blk[3] == 0xD7 && blk[15] == 0x70 &&
+                     !memcmp(blk + 0x8c, r + 0x74, 4);   /* the header's TextureData id is the record's */
+            }
+            plat_fseek64(f, at, SEEK_SET);
+            tex_patch_state[i] = ok ? 1 : -1;
+            printf("[texpatch] %s %s: %s\n", p->file, p->name, ok ? "replaced with our own" : "not the expected data, left alone");
+        }
+        if (tex_patch_state[i] > 0) return (int)i + 1;
+    }
+    return 0;
+}
+static void tex_patch_apply(int patch, int64_t pos, unsigned char *dst, size_t n) {   /* bytes [pos, pos+n) were read */
+    const tex_patch_t *p = &tex_patches[patch - 1];
+    int64_t lo = pos > (int64_t)p->data ? pos : (int64_t)p->data;
+    int64_t hi = pos + (int64_t)n < (int64_t)(p->data + p->len) ? pos + (int64_t)n : (int64_t)(p->data + p->len);
+    if (lo < hi) memcpy(dst + (lo - pos), p->bytes + (lo - (int64_t)p->data), (size_t)(hi - lo));
+}
 static fsh_t *fs_handles[256];
 static plat_rwlock_t fs_lock = PLAT_RWLOCK_INIT;
 
@@ -5496,6 +5549,7 @@ static void cell_fs_open(ctx_t *c) {   /* (path, flags, *fd, arg, size) */
         }
     }
     {   size_t L = strlen(g); if (L > 4 && !plat_stricmp(g + L - 4, ".TRK")) race_track_opened = 1; }   /* MNR_AI_PLAYER=2 */
+    if (reading) h->patch = tex_patch_for(g, f);
     int fd = fs_alloc(h);
     if (fd < 0) { fclose(f); free(h); fprintf(stderr, "[fs] open %s: no free handles (256 in use)\n", g); RET(CELL_FS_EMFILE); return; }
     st_u32(ARG32(2), (uint32_t)fd);
@@ -5509,7 +5563,9 @@ static void cell_fs_read(ctx_t *c) {   /* (fd, buf, nbytes, *nread) */
     if (!h || !h->f) { RET(CELL_FS_EBADF); return; }
     size_t want = (size_t)ARG(2);
     plat_ww_external_begin(gp(ARG32(1)), want);
+    int64_t pos = h->patch ? plat_ftell64(h->f) : 0;
     size_t n = fread(gp(ARG32(1)), 1, want, h->f);
+    if (h->patch && n) tex_patch_apply(h->patch, pos, gp(ARG32(1)), n);
     if (n == 0 && want) {   /* the game only says "failed"; name the file and the reason */
         const char *bn = fs_last_sep(h->path); bn = bn ? bn + 1 : h->path;
 #ifdef _WIN32

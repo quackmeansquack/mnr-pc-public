@@ -1,0 +1,3 @@
+# art: never convert line endings
+*.dxt1 binary
+*.png binary
