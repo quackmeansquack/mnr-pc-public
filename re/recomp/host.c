@@ -2731,15 +2731,60 @@ static void osk_abort(ctx_t *c) { osk_finish(1); RET(0); }
  * profiles > Import PS3 save): its game files are still encrypted as the console wrote them (protected files), with their
  * keys in PARAM.PFD, which the launcher puts in <save>/PS3IMPORT/. On a PS3 the system decrypts protected files with the
  * secure file ID the game passes in each file operation; here the first operation that carries it decrypts every file
- * PARAM.PFD lists, in place, once. Each entry's key (64 bytes) is AES-128-CBC encrypted with the secure file ID (IV 0);
- * the file is AES-128 per 16-byte block i: plain = AES_dec(key, block) ^ AES_enc(key, counter i), the counter's first 8
- * bytes being i big endian. A file's last block is padded with zeros past its size (PARAM.PFD has the size): every
- * file's padding must come out zero, or nothing is changed (a wrong key). The encrypted originals and PARAM.PFD are
- * kept in PS3IMPORT (renamed PARAM.PFD.used): the folder is not listed to the game. */
+ * PARAM.PFD lists, in place, once. The scheme (as public save tools such as Apollo and pfdtool do it):
+ *  - hash key: the secure file ID with the bytes 11, 15, 14, 10 inserted at 1, 2, 5 and 8 (20 bytes);
+ *  - each file's entry holds HMAC-SHA1(hash key, the encrypted file): checked first, so a wrong ID or a damaged file
+ *    changes nothing;
+ *  - the entry's key (64 bytes) is AES-128-CBC encrypted with the PS3's public "syscon manager" key, the IV being the
+ *    hash key's first 16 bytes; the file key is its first 16 bytes;
+ *  - the file is AES-128 per 16-byte block i: plain = AES_dec(key, block) ^ AES_enc(key, counter), the counter being
+ *    i big endian then 8 zero bytes; PARAM.PFD has the real size (the last block is padded, not with zeros).
+ * The encrypted originals and PARAM.PFD are kept in PS3IMPORT (renamed PARAM.PFD.used): the folder is not listed to
+ * the game. */
 #include "fwaes.h"
 #define PS3_IMPORT_DIR "PS3IMPORT"
+static const uint8_t pfd_syscon_key[16] = { 0xd4, 0x13, 0xb8, 0x96, 0x63, 0xe1, 0xfe, 0x9f, 0x75, 0x14, 0x3d, 0x3b, 0xb4, 0x56, 0x52, 0x74 };   /* public PS3 key (Apollo / pfdtool) */
 static uint64_t be64p(const uint8_t *p) { uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | p[i]; return v; }
-typedef struct { char name[66]; uint8_t key[64]; uint64_t size; } pfd_entry_t;
+
+/* SHA-1 (FIPS 180-4) and HMAC-SHA1, only for checking imported files */
+typedef struct { uint32_t h[5]; uint64_t n; uint8_t b[64]; } sha1_t;
+static uint32_t rol32(uint32_t x, int s) { return x << s | x >> (32 - s); }
+static void sha1_block(sha1_t *s, const uint8_t *p) {
+    uint32_t w[80], a = s->h[0], b = s->h[1], c = s->h[2], d = s->h[3], e = s->h[4];
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | p[4 * i + 1] << 16 | p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 80; i++) w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+    for (int i = 0; i < 80; i++) {
+        uint32_t f, k;
+        if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
+        else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
+        else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }
+        else { f = b ^ c ^ d; k = 0xCA62C1D6; }
+        uint32_t t = rol32(a, 5) + f + e + k + w[i];
+        e = d; d = c; c = rol32(b, 30); b = a; a = t;
+    }
+    s->h[0] += a; s->h[1] += b; s->h[2] += c; s->h[3] += d; s->h[4] += e;
+}
+static void sha1_init(sha1_t *s) { static const uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0}; memcpy(s->h, h, sizeof h); s->n = 0; }
+static void sha1_add(sha1_t *s, const uint8_t *p, size_t len) {
+    while (len--) { s->b[s->n++ % 64] = *p++; if (s->n % 64 == 0) sha1_block(s, s->b); }
+}
+static void sha1_end(sha1_t *s, uint8_t out[20]) {
+    uint64_t bits = s->n * 8; uint8_t pad = 0x80, z = 0, l[8];
+    sha1_add(s, &pad, 1);
+    while (s->n % 64 != 56) sha1_add(s, &z, 1);
+    for (int i = 0; i < 8; i++) l[i] = (uint8_t)(bits >> (56 - 8 * i));
+    sha1_add(s, l, 8);
+    for (int i = 0; i < 20; i++) out[i] = (uint8_t)(s->h[i / 4] >> (24 - 8 * (i % 4)));
+}
+static void hmac_sha1(const uint8_t *key, size_t klen, const uint8_t *d, size_t len, uint8_t out[20]) {
+    uint8_t k[64] = {0}, ipad[64], opad[64], in[20]; sha1_t s;
+    if (klen > 64) { sha1_init(&s); sha1_add(&s, key, klen); sha1_end(&s, k); } else memcpy(k, key, klen);
+    for (int i = 0; i < 64; i++) { ipad[i] = k[i] ^ 0x36; opad[i] = k[i] ^ 0x5c; }
+    sha1_init(&s); sha1_add(&s, ipad, 64); sha1_add(&s, d, len); sha1_end(&s, in);
+    sha1_init(&s); sha1_add(&s, opad, 64); sha1_add(&s, in, 20); sha1_end(&s, out);
+}
+
+typedef struct { char name[66]; uint8_t key[64]; uint8_t hash[20]; uint64_t size; } pfd_entry_t;
 /* the protected files PARAM.PFD lists (PARAM.SFO left out); -1 when there is no pending import or it is damaged */
 static int ps3_pfd_read(const char *hdir, pfd_entry_t *out, int max) {
     char p[PLAT_PATH_MAX];
@@ -2759,7 +2804,8 @@ static int ps3_pfd_read(const char *hdir, pfd_entry_t *out, int max) {
             char name[66]; memcpy(name, e + 8, 65); name[65] = 0;
             if (!name[0] || !strcmp(name, "PARAM.SFO")) continue;
             if (strchr(name, '/') || strchr(name, '\\') || strstr(name, "..") || cnt >= max) return -1;
-            memcpy(out[cnt].name, name, sizeof name); memcpy(out[cnt].key, e + 80, 64); out[cnt].size = be64p(e + 264);
+            memcpy(out[cnt].name, name, sizeof name); memcpy(out[cnt].key, e + 80, 64); memcpy(out[cnt].hash, e + 144, 20);
+            out[cnt].size = be64p(e + 264);
             if (out[cnt].size > (16u << 20)) return -1;
             cnt++;
         }
@@ -2771,11 +2817,11 @@ static int ps3_pending_size(const char *hdir, const char *name, uint64_t *size) 
     for (int i = 0; i < n; i++) if (!plat_stricmp(e[i].name, name)) { *size = e[i].size; return 1; }
     return 0;
 }
-static void ps3_decrypt(const uint8_t key[16], int ctr_at, uint8_t *d, size_t len) {
+static void ps3_decrypt(const uint8_t key[16], uint8_t *d, size_t len) {
     fw_aes_t a; fw_aes_setkey(&a, key, 128);
     for (size_t i = 0; i < len / 16; i++) {
         uint8_t ctr[16] = {0}, k[16];
-        for (int j = 0; j < 8; j++) ctr[ctr_at + j] = (uint8_t)((uint64_t)i >> (56 - 8 * j));
+        for (int j = 0; j < 8; j++) ctr[j] = (uint8_t)((uint64_t)i >> (56 - 8 * j));
         fw_aes_encrypt_block(&a, ctr, k);
         fw_aes_decrypt_block(&a, d + i * 16, d + i * 16);
         for (int j = 0; j < 16; j++) d[i * 16 + j] ^= k[j];
@@ -2783,13 +2829,16 @@ static void ps3_decrypt(const uint8_t key[16], int ctr_at, uint8_t *d, size_t le
 }
 /* 1 decrypted now, 0 nothing to do, -1 failed (left as it was) */
 static int ps3_import(const char *hdir, const uint8_t sfid[16], int log) {
+    (void)log;
     pfd_entry_t e[32]; int n = ps3_pfd_read(hdir, e, 32);
     if (n <= 0) return 0;
     static const uint8_t zero[16];
     if (!memcmp(sfid, zero, 16)) { printf("[savedata] imported PS3 save: the game gave no secure file ID, can't decrypt it\n"); return -1; }
+    uint8_t hk[20];
+    for (int i = 0, j = 0; i < 20; i++) hk[i] = i == 1 ? 11 : i == 2 ? 15 : i == 5 ? 14 : i == 8 ? 10 : sfid[j++];
     uint8_t *data[32] = {0}; size_t len[32] = {0}; int ok = 1;
     char p[PLAT_PATH_MAX];
-    for (int i = 0; i < n && ok; i++) {   /* read them all first */
+    for (int i = 0; i < n && ok; i++) {   /* read and check them all first */
         snprintf(p, sizeof p, "%s" PSEP "%s", hdir, e[i].name); fs_ci_resolve(p, sizeof p);
         FILE *f = fopen(p, "rb");
         if (!f) { printf("[savedata] imported PS3 save: %s is missing\n", e[i].name); ok = 0; break; }
@@ -2798,47 +2847,41 @@ static int ps3_import(const char *hdir, const uint8_t sfid[16], int log) {
         len[i] = (size_t)sz; data[i] = malloc(len[i]);
         if (!data[i] || fread(data[i], 1, len[i], f) != len[i]) ok = 0;
         fclose(f);
+        uint8_t h[20];
+        if (ok) { hmac_sha1(hk, 20, data[i], len[i], h); if (memcmp(h, e[i].hash, 20)) { printf("[savedata] imported PS3 save: %s doesn't match PARAM.PFD (another game's save, or damaged)\n", e[i].name); ok = 0; } }
     }
     int done = 0;
-    /* the layout above first; the other key slices and counter placements only if it fails (they cost nothing) */
-    for (int v = 0; ok && v < 8 && !done; v++) {
-        int slice = (v >> 1) * 16, ctr_at = v & 1 ? 8 : 0, good = 1;
-        uint8_t *plain[32] = {0};
-        for (int i = 0; i < n && good; i++) {
+    if (ok) {
+        char orig[PLAT_PATH_MAX], tmp[PLAT_PATH_MAX];
+        done = 1;
+        for (int i = 0; i < n; i++) {
             uint8_t ek[64]; memcpy(ek, e[i].key, 64);
-            static const uint8_t iv[16];
-            fw_aes_cbc_decrypt(sfid, 128, iv, ek, 64);
-            plain[i] = malloc(len[i]); if (!plain[i]) { good = 0; break; }
-            memcpy(plain[i], data[i], len[i]);
-            ps3_decrypt(ek + slice, ctr_at, plain[i], len[i]);
-            for (size_t k = e[i].size; k < len[i]; k++) if (plain[i][k]) { good = 0; break; }
+            fw_aes_cbc_decrypt(pfd_syscon_key, 128, hk, ek, 64);
+            ps3_decrypt(ek, data[i], len[i]);
+            snprintf(p, sizeof p, "%s" PSEP "%s", hdir, e[i].name); fs_ci_resolve(p, sizeof p);
+            snprintf(tmp, sizeof tmp, "%s.dec", p);
+            snprintf(orig, sizeof orig, "%s" PSEP PS3_IMPORT_DIR PSEP "%s", hdir, e[i].name);
+            FILE *f = fopen(tmp, "wb"); fs_ci_changed(tmp);
+            if (!f || fwrite(data[i], 1, (size_t)e[i].size, f) != (size_t)e[i].size) { if (f) fclose(f); printf("[savedata] imported PS3 save: can't write %s\n", tmp); done = 0; break; }
+            fclose(f);
         }
-        if (good) {
-            char orig[PLAT_PATH_MAX], tmp[PLAT_PATH_MAX];
-            for (int i = 0; i < n; i++) {
-                snprintf(p, sizeof p, "%s" PSEP "%s", hdir, e[i].name); fs_ci_resolve(p, sizeof p);
-                snprintf(tmp, sizeof tmp, "%s.dec", p);
-                snprintf(orig, sizeof orig, "%s" PSEP PS3_IMPORT_DIR PSEP "%s", hdir, e[i].name);
-                FILE *f = fopen(tmp, "wb"); fs_ci_changed(tmp);
-                if (!f || fwrite(plain[i], 1, (size_t)e[i].size, f) != (size_t)e[i].size) { if (f) fclose(f); printf("[savedata] imported PS3 save: can't write %s\n", tmp); good = 0; break; }
-                fclose(f);
-                fsx_rename(p, orig);   /* keep the encrypted original */
-                fsx_rename(tmp, p);
-            }
-            if (good) {
-                char pfd[PLAT_PATH_MAX], used[PLAT_PATH_MAX];
-                snprintf(pfd, sizeof pfd, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD", hdir); fs_ci_resolve(pfd, sizeof pfd);
-                snprintf(used, sizeof used, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD.used", hdir);
-                fsx_rename(pfd, used);
-                printf("[savedata] imported PS3 save: decrypted %d files (variant %d)\n", n, v);
-                done = 1;
-            }
+        for (int i = 0; i < n; i++) {   /* all written: swap them in (or take the .dec files away again) */
+            snprintf(p, sizeof p, "%s" PSEP "%s", hdir, e[i].name); fs_ci_resolve(p, sizeof p);
+            snprintf(tmp, sizeof tmp, "%s.dec", p);
+            snprintf(orig, sizeof orig, "%s" PSEP PS3_IMPORT_DIR PSEP "%s", hdir, e[i].name);
+            if (!done) { remove(tmp); fs_ci_changed(tmp); continue; }
+            fsx_rename(p, orig);   /* keep the encrypted original */
+            fsx_rename(tmp, p);
         }
-        for (int i = 0; i < n; i++) free(plain[i]);
-        if (!good && v == 0 && log) printf("[savedata] imported PS3 save: the usual layout didn't fit, trying the others\n");
+        if (done) {
+            char pfd[PLAT_PATH_MAX], used[PLAT_PATH_MAX];
+            snprintf(pfd, sizeof pfd, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD", hdir); fs_ci_resolve(pfd, sizeof pfd);
+            snprintf(used, sizeof used, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD.used", hdir);
+            fsx_rename(pfd, used);
+            printf("[savedata] imported PS3 save: decrypted %d files\n", n);
+        }
     }
     for (int i = 0; i < n; i++) free(data[i]);
-    if (!done && ok) printf("[savedata] imported PS3 save: the game's key doesn't open it (left encrypted)\n");
     return done ? 1 : -1;
 }
 

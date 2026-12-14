@@ -38,9 +38,9 @@ public static class SaveImport
 {
     /// <summary>The save directory of the US game (the default when no disc is installed).</summary>
     public const string GameDir = "BCUS98167";
-    /// <summary>ModNation Racers' editions: their saves are all the same program's (the 1.11 executables are one program,
-    /// see GameSetup.Edition), so any of them can be imported.</summary>
-    public static readonly string[] MnrTitles = { "BCUS98167", "BCES00701", "BCES00764", "BCAS20112", "BCJS30040" };
+    /// <summary>ModNation Racers' disc and download editions (demos and betas left out): their saves share one secure file
+    /// ID (the game decrypts them, see host.c ps3_import) and the same files, so any of them can be imported.</summary>
+    public static readonly string[] MnrTitles = { "BCUS98167", "BCES00764", "BCES00701", "BCAS20105", "BCAS20112", "BCJS30041", "BCJS30040", "NPUA80535", "NPEA00291", "NPEK00184" };
     /// <summary>The save directory the installed game uses: its title id (BCUS98167 or BCES00764).</summary>
     public static string InstalledDir => GameSetup.DiscEdition?.TitleId ?? GameDir;
     /// <summary>The folder inside the save that holds PARAM.PFD until the game has decrypted the save.</summary>
