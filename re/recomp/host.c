@@ -5341,7 +5341,7 @@ void prehook_debugcam_input(ctx_t *c) {
     float yaw = (float)((fc_key("cam_turn_left", 'F') || (s & FC_YL)) - (fc_key("cam_turn_right", 'H') || (s & FC_YR)));
     float pitch = (float)((fc_key("cam_tilt_up", 'R') || (s & FC_PU)) - (fc_key("cam_tilt_down", 'V') || (s & FC_PD)));
     uint32_t mv = (uint32_t)c->r[5], tn = (uint32_t)c->r[7];
-    st_f32(mv + 0, ld_f32(mv + 0) + mx * speed * dt);
+    st_f32(mv + 0, ld_f32(mv + 0) - mx * speed * dt);   /* the camera's +x is left */
     st_f32(mv + 4, ld_f32(mv + 4) - my * speed * dt);   /* the camera's +y is down */
     st_f32(mv + 8, ld_f32(mv + 8) + mz * speed * dt);
     float dyaw = yaw * turn * dt, dpitch = pitch * turn * dt;
@@ -5356,7 +5356,7 @@ void prehook_debugcam_input(ctx_t *c) {
     }
 #endif
     st_f32(tn + 0, ld_f32(tn + 0) - dpitch);   /* and its pitch is positive looking down */
-    st_f32(tn + 4, ld_f32(tn + 4) + dyaw);
+    st_f32(tn + 4, ld_f32(tn + 4) - dyaw);   /* and its yaw is positive turning right (keys and mouse) */
 }
 static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp, const input_state_t *jsp);
 static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 button[64]}) */
