@@ -176,6 +176,29 @@ namespace GameServer.Controllers.MnrPc
             }
         }
 
+        /// <summary>An uploaded track became the Community Hot Lap: a mail in the creator's in-game inbox, from the server's
+        /// own account (ufg, user 1).</summary>
+        static void TellCreator(Database db, int track)
+        {
+            try
+            {
+                var c = db.PlayerCreations.Where(p => p.PlayerCreationId == track)
+                    .Select(p => new { p.PlayerId, p.Name, By = p.Author.Username }).FirstOrDefault();
+                int from = db.Users.Where(u => u.Username == "ufg").Select(u => u.UserId).FirstOrDefault();
+                if (c == null || from == 0 || c.PlayerId == from) return;
+                string body = $"Your track {c.Name} is today's Community Hot Lap! Players are racing it at the Community Hot Laps booth in the Modspot.";
+                db.MailMessages.Add(new MailMessageData
+                {
+                    Subject = "Community Hot Lap!", Body = body.Length > 250 ? body[..250] : body, RecipientList = c.By ?? "",
+                    Type = MailMessageType.WEBSITE, RecipientId = c.PlayerId, SenderId = from,
+                    CreatedAt = TimeUtils.Now, UpdatedAt = TimeUtils.Now
+                });
+                db.SaveChanges();
+                Console.WriteLine($"[mnrpc hotlap] told {c.By} their track is the Community Hot Lap");
+            }
+            catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] couldn't mail the creator: {e.Message}"); }
+        }
+
         static void Check()
         {
             var st = File.Exists(StateFile) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StateFile)) ?? new() : null;
@@ -227,6 +250,7 @@ namespace GameServer.Controllers.MnrPc
                     st.BoothKind = community.Contains(st.Booth) ? "uploaded here" : "archive Top Tracks";
                     st.RecentBooth.Add(st.Booth); if (st.RecentBooth.Count > 60) st.RecentBooth.RemoveRange(0, st.RecentBooth.Count - 60);
                     Console.WriteLine($"[mnrpc hotlap] today's Coming Attractions track: {st.Booth} ({st.BoothKind})");
+                    if (st.BoothKind == "uploaded here") TellCreator(db, st.Booth);
                 }
                 else Console.WriteLine("[mnrpc hotlap] no track for the Coming Attractions booth");
             }
