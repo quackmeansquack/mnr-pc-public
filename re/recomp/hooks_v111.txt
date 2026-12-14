@@ -122,3 +122,6 @@ a59e0c prehook_game_printf pre
 # Community Hot Lap screen (host.c): the dictionary loader's inserts (finds two texts) and the Modspot booth events
 1d9a90 prehook_loc_insert pre
 49a45c prehook_coi_event pre
+# ... and its picture: the day's track's preview (host.c, booth_fetch / booth_show)
+70b128 hook_demodome_open native
+70b4cc prehook_demodome_msg pre

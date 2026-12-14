@@ -6812,6 +6812,7 @@ void prehook_game_printf(ctx_t *c) {
  * case-folded CRC-32 (table at 0xEFD8A0, start ~0). The texts are rewritten in place, as long as the game's own
  * (English: the body fits about 80 characters). Without a line (another server, or offline) nothing changes. */
 static uint32_t loc_title_entry, loc_body_entry;
+static uint32_t booth_cid;   /* today's Community Hot Lap track, from COI 3's event; 0 if none (the picture, below) */
 static uint32_t loc_hash(const char *k) {
     uint32_t h = 0xFFFFFFFFu;
     for (; *k; k++) {
@@ -6843,13 +6844,89 @@ void prehook_coi_event(ctx_t *c) {   /* CircleOfInfluenceGameDescription (node, 
     char line[129]; unsigned n = 0;
     for (; n < 128 && ld_u8(ev + 0xCC + n); n++) line[n] = (char)ld_u8(ev + 0xCC + n);
     line[n] = 0;
-    if (!n || !loc_title_entry || !loc_body_entry) return;
+    if (!n) return;
+    booth_cid = ld_u32(ev + 0x40);   /* the track, for the screen's picture (CreationId) */
+    if (!loc_title_entry || !loc_body_entry) return;
     static char last[129];
     if (!strcmp(last, line)) return;
     memcpy(last, line, sizeof last);
-    loc_set(loc_title_entry, "Community Hot Lap");
+    loc_set(loc_title_entry, "Community Hot Laps");
     loc_set(loc_body_entry, line);
-    printf("[booth] Coming Attractions screen: Community Hot Lap - %s\n", line);
+    printf("[booth] Coming Attractions screen: Community Hot Laps - %s\n", line);
+}
+
+/* The screen's picture: its clips onlineImage and offlineImage draw the 256x256 external image
+ * JumboTron_ComingAttract_Offline (the store advert). It becomes the day's track's preview, the way the Hot Lap screen
+ * (UIScreenHotSeat::showOnline, 0x70BC8C, and its handleMessage, 0x70CABC) shows its track:
+ * - a thumbnail downloader: 8 bytes, vtable 0x141F138 and the texture at +4; 0x65D7C8 makes a 256x256 texture,
+ *   0x65D820 gives what the download writes to;
+ * - a download request (0x14 bytes, 0x668620: texture, creation id, 1) and a message for the screen (0x50 bytes,
+ *   0x668650: screen, screen name, request, 0x654264(id)), queued with 0x66D150 on [[0x137F3E0] + 0x14];
+ * - when it's done the screen gets message [0x14F9AF0] (failed: [0x14F9AF4]), and 0x7D6990 (the screen's movie
+ *   holder from vtable slot 0x1C, the image's name, the texture) swaps the image.
+ * The Coming Attractions screen (UIScreenDemoDome, vtable 0x14235C8) opens with 0x70B128 (it loads the movie
+ * FX_COI_DemoDome_D and sets +0x29 when the booth is on) and takes messages in 0x70B4CC. The texture is kept for the
+ * session and put on the screen each time it opens; a new day's track downloads again. No track (another server, or
+ * offline): nothing changes. */
+static uint32_t booth_dl, booth_dl_cid;     /* our downloader (guest), and the track it holds or is fetching */
+static int booth_dl_done;
+static uint32_t booth_call(ctx_t *c, uint32_t fn, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f) {
+    c->r[3] = a; c->r[4] = b; c->r[5] = d; c->r[6] = e; c->r[7] = f;
+    call_guest(c, fn);
+    return (uint32_t)c->r[3];
+}
+static void booth_show(ctx_t *c, uint32_t screen) {   /* put the downloaded preview on the screen's picture */
+    static uint32_t str, name;
+    uint32_t tex = ld_u32(booth_dl + 4);
+    if (!tex) return;
+    uint32_t holder = booth_call(c, ld_u32(ld_u32(ld_u32(screen) + 0x1C)), screen, 0, 0, 0, 0);
+    if (!holder) return;
+    if (!str) { str = gmalloc(0x20); name = gstrdup("JumboTron_ComingAttract_Offline", 31); }
+    booth_call(c, 0x001D959Cu, str, name, 0, 0, 0);          /* String(name) */
+    booth_call(c, 0x007D6990u, holder, str, tex, 0, 0);
+    booth_call(c, 0x001D4BE4u, str, 0, 0, 0, 0);             /* ~String */
+    printf("[booth] Coming Attractions screen: the preview of track %u\n", booth_dl_cid);
+}
+static void booth_fetch(ctx_t *c, uint32_t screen) {   /* as UIScreenHotSeat::showOnline */
+    static uint32_t tag, sname, str;
+    if (!booth_dl) { booth_dl = gmalloc(8); st_u32(booth_dl, 0x0141F138u); st_u32(booth_dl + 4, 0); }
+    if (!tag) {
+        tag = gstrdup("UIScreenDemoDome::preview", 25); sname = gstrdup("UIScreenDemoDome", 16); str = gmalloc(0x20);
+    }
+    booth_call(c, 0x0065D7C8u, booth_dl, 0, 0, 0, 0);
+    uint32_t req = booth_call(c, 0x001D7F80u, 0x14, tag, 0, 0, 0);
+    if (req) {
+        uint32_t into = booth_call(c, 0x0065D820u, booth_dl, 0, 0, 0, 0);
+        booth_call(c, 0x00668620u, req, into, booth_cid, 1, 0);
+    }
+    uint32_t flag = booth_call(c, 0x00654264u, booth_cid, 0, 0, 0, 0) & 0xFF;
+    uint32_t msg = booth_call(c, 0x001D7F80u, 0x50, tag, 0, 0, 0);
+    if (!msg) { printf("[booth] Coming Attractions screen: no memory for the preview download\n"); return; }
+    booth_call(c, 0x001D959Cu, str, sname, 0, 0, 0);
+    booth_call(c, 0x00668650u, msg, screen, str, req, flag);
+    booth_call(c, 0x001D4BE4u, str, 0, 0, 0, 0);
+    booth_call(c, 0x0066D150u, ld_u32(ld_u32(0x0137F3E0u) + 0x14), msg, 0, 0, 0);
+    printf("[booth] Coming Attractions screen: downloading the preview of track %u\n", booth_cid);
+}
+void f_0070b128_orig(ctx_t *restrict c);
+void hook_demodome_open(ctx_t *c) {   /* UIScreenDemoDome open (screen, node) */
+    uint32_t screen = (uint32_t)c->r[3];
+    f_0070b128_orig(c);
+    if (!booth_cid || !screen || !ld_u8(screen + 0x29)) return;
+    ctx_t sv = *c;
+    if (booth_dl_done && booth_dl_cid == booth_cid) booth_show(c, screen);
+    else { booth_dl_cid = booth_cid; booth_dl_done = 0; booth_fetch(c, screen); }
+    *c = sv;
+}
+void prehook_demodome_msg(ctx_t *c) {   /* UIScreenDemoDome::handleMessage (screen, message, ...) */
+    if (!booth_dl || booth_dl_done) return;
+    uint32_t m = (uint32_t)c->r[4];
+    if (m == ld_u32(0x014F9AF4u)) { printf("[booth] Coming Attractions screen: the preview download failed\n"); return; }
+    if (m != ld_u32(0x014F9AF0u)) return;
+    ctx_t sv = *c;
+    booth_dl_done = 1;
+    booth_show(c, (uint32_t)c->r[3]);
+    *c = sv;
 }
 
 /* Voice chat (debug, MNR_VOICE_LOG=1): each step of the game's NetCodeVoipPlayer setup that ends in cellVoiceInit */
