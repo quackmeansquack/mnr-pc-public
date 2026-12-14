@@ -81,6 +81,8 @@ namespace GameServer.Controllers.MnrPc
             {
                 try { Tidy(); }
                 catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] {e.Message}"); }
+                try { CheckBooth(); }
+                catch (Exception e) { Console.WriteLine($"[mnrpc booth] {e.Message}"); }
                 try { await Task.Delay(TimeSpan.FromSeconds(30), stop); } catch (TaskCanceledException) { }
             }
         }
@@ -108,12 +110,47 @@ namespace GameServer.Controllers.MnrPc
             db.SaveChanges();
             Console.WriteLine($"[mnrpc hotlap] moved {stray.Count} Hot Lap time(s) off the daily board (today's track is {hot.TrackId})");
         }
+
+        /// <summary>The Coming Attractions track's best lap: its Time Trial board (703), where its Hot Lap times end up, or
+        /// the daily board (700) for the 30 seconds before Tidy moves one. (seconds, player) or null.</summary>
+        public static (float time, string who)? BoothBest(Database db, int track)
+        {
+            var s = db.Scores.Where(x => x.IsMNR && (x.SubGroupId == 703 || x.SubGroupId == 700) && x.SubKeyId == track && x.BestLapTime > 0)
+                .OrderBy(x => x.BestLapTime).FirstOrDefault();
+            if (s == null) return null;
+            return (s.BestLapTime, db.Users.Where(u => u.UserId == s.PlayerId).Select(u => u.Username).FirstOrDefault() ?? "");
+        }
+
+        /// <summary>A lap time as the game shows it: 1:27.07.</summary>
+        public static string LapTime(float t)
+        {
+            int cs = (int)Math.Round(t * 100);
+            return $"{cs / 6000}:{cs % 6000 / 100:00}.{cs % 100:00}";
+        }
+
+        static string? boothSeen;   // the booth's track and best lap at the last check (null: not checked yet)
+
+        /// <summary>Bombd reads the booth's line (with the best lap) only when told to: tell it when the best lap changes.</summary>
+        static void CheckBooth()
+        {
+            var st = MnrPcHotLapPick.Read();
+            if (st == null || st.Booth == 0) return;
+            using var db = new Database();
+            var b = BoothBest(db, st.Booth);
+            string now = $"{st.Booth}:" + (b == null ? "" : $"{LapTime(b.Value.time)} {b.Value.who}");
+            bool changed = boothSeen != null && now != boothSeen && boothSeen.StartsWith($"{st.Booth}:");   // (a new day's track is announced by the pick)
+            boothSeen = now;
+            if (!changed) return;
+            GameServer.Implementation.Common.ServerCommunication.NotifyHotSeatPlaylistReset();
+            Console.WriteLine($"[mnrpc booth] best lap now {(b == null ? "none" : $"{LapTime(b.Value.time)} by {b.Value.who}")}: told the game servers");
+        }
     }
 
     /// <summary>The daily tracks of two Modspot booths. The Hot Lap booth: an official track (PLGarage picks only tracks
     /// with the track editor's "Auto Reset" setting; ours takes the official ones and doesn't repeat the last 60). The
     /// Coming Attractions booth (the game's DLC Demo booth, unused since the original servers): a track from the archive's
-    /// "Top Tracks" pack and one uploaded to this server, every other day (Top Tracks while nobody has uploaded one); Bombd
+    /// "Top Tracks" pack and one uploaded to this server by turns, day by day (an upload from the last 30 days first; Top
+    /// Tracks again while nobody has uploaded one); Bombd
     /// reads it from mnrpc/booth. Picked shortly after PLGarage's own midnight pick, which this replaces. The first start
     /// picks at once. State: mnrpc.hotlap.json beside the app.</summary>
     public sealed class MnrPcHotLapPick : Microsoft.Extensions.Hosting.BackgroundService
@@ -154,7 +191,7 @@ namespace GameServer.Controllers.MnrPc
             var ok = db.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3
                     && c.ModerationStatus != ModerationStatus.BANNED && c.ModerationStatus != ModerationStatus.ILLEGAL
                     && (c.Type == PlayerCreationType.TRACK || c.Type == PlayerCreationType.STORY))
-                .Select(c => new { c.PlayerCreationId, c.Type, c.AutoReset }).ToList();
+                .Select(c => new { c.PlayerCreationId, c.Type, c.AutoReset, c.CreatedAt }).ToList();
             List<int> Fresh(IEnumerable<int> ids, List<int> recent) { var l = ids.ToList(); var f = l.Where(i => !recent.Contains(i)).ToList(); return f.Count > 0 ? f : l; }
             var official = ok.Where(c => c.Type == PlayerCreationType.STORY && c.AutoReset).Select(c => c.PlayerCreationId).ToList();
             var archive = ok.Where(c => c.Type == PlayerCreationType.TRACK && top.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
@@ -176,9 +213,13 @@ namespace GameServer.Controllers.MnrPc
                 }
                 else Console.WriteLine("[mnrpc hotlap] no official track to pick");
             }
-            {   // the Coming Attractions booth: Top Tracks and uploads every other day
-                bool uploads = (int)(now.Date - new DateTime(2026, 1, 1)).TotalDays % 2 == 1 && community.Count > 0;
-                var pool = Fresh(uploads ? community : archive, st.RecentBooth);
+            {   // the Coming Attractions booth: the archive's Top Tracks and uploads by turns, whichever the last day didn't
+                // have (so a day without uploads to pick from doesn't break the turns); uploads: the newest 30 days' first
+                bool uploads = st.BoothKind != "uploaded here" && community.Count > 0;
+                var uploaded = new HashSet<int>(community);
+                var newest = ok.Where(c => uploaded.Contains(c.PlayerCreationId) && c.CreatedAt > now.AddDays(-30))
+                    .Select(c => c.PlayerCreationId).Where(i => !st.RecentBooth.Contains(i)).ToList();
+                var pool = uploads && newest.Count > 0 ? newest : Fresh(uploads ? community : archive, st.RecentBooth);
                 if (pool.Count == 0) pool = Fresh(archive.Concat(community), st.RecentBooth);
                 if (pool.Count > 0)
                 {
@@ -466,11 +507,25 @@ namespace GameServer.Controllers.MnrPc
             if (c == null) return Json(new { });
             string by = c.By ?? "";
             // The line the game shows on the booth's screen (in place of the advert's text, which holds about 80 characters)
+            // With a best lap: "Battlefield, by statickey_660. Best lap: 1:27.07 by QuackMeansQuack" (the screen's title
+            // already says Community Hot Laps)
             string track = c.Name + (by.Length > 0 ? $", by {by}" : "");
-            string line = $"Community Hot Lap of the day: {track}.";
-            if (line.Length > 80) line = $"Community Hot Lap: {track}";
+            var best = MnrPcHotLapBoard.BoothBest(database, c.PlayerCreationId);
+            string line;
+            if (best != null)
+            {
+                string lap = $"Best lap: {MnrPcHotLapBoard.LapTime(best.Value.time)}" + (best.Value.who.Length > 0 ? $" by {best.Value.who}" : "");
+                line = $"{track}. {lap}";
+                if (line.Length > 80) line = $"{c.Name}. {lap}";
+            }
+            else
+            {
+                line = $"Community Hot Lap of the day: {track}.";
+                if (line.Length > 80) line = $"Community Hot Lap: {track}";
+            }
             if (line.Length > 80) line = line[..80];
-            return Json(new { id = c.PlayerCreationId, name = c.Name, creator = by, kind = st!.BoothKind, line });
+            return Json(new { id = c.PlayerCreationId, name = c.Name, creator = by, kind = st!.BoothKind, line,
+                              best = best == null ? null : MnrPcHotLapBoard.LapTime(best.Value.time), best_by = best?.who });
         }
 
         [HttpGet]
