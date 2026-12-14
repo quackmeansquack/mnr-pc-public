@@ -20,6 +20,15 @@
         <StackPanel DockPanel.Dock="Top">
             <TextBlock Text="Controls" Classes="h1"/>
             <TextBlock Classes="sub" Text="Keyboard, wheels, pedals, sticks and button boxes. Click Bind next to a control, then press the key, or move or press what you want for it: for the steering turn the wheel to the RIGHT; for a pedal press it all the way down. Several devices can be used together (e.g. a wheel with separate pedals). Xbox controllers work without setup."/>
+            <!-- split screen: each player's controller and their own bindings -->
+            <StackPanel Orientation="Horizontal" Margin="0,12,0,0" Spacing="8">
+                <TextBlock Text="Set up" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                <ComboBox x:Name="PlayerPick" Width="110" SelectionChanged="Player_Changed"/>
+                <TextBlock Text="uses" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                <ComboBox x:Name="SourcePick" Width="320" SelectionChanged="Source_Changed"/>
+                <TextBlock x:Name="SourceSaved" Classes="sub" VerticalAlignment="Center"/>
+            </StackPanel>
+            <TextBlock x:Name="PlayerHint" Classes="sub" Margin="0,4,0,0"/>
         </StackPanel>
         <Grid Margin="0,14,0,0" ColumnDefinitions="300,20,*">
             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -70,13 +79,13 @@
                     <StackPanel Margin="0,0,8,16">
                         <DockPanel Margin="0,0,0,4">
                             <Button DockPanel.Dock="Right" Content="Reset keys" Click="ResetKeys_Click" Margin="0"/>
-                            <TextBlock Text="KEYBOARD" Classes="h2" Margin="0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="KeysTitle" Text="KEYBOARD" Classes="h2" Margin="0" VerticalAlignment="Center"/>
                         </DockPanel>
-                        <TextBlock Classes="sub" Margin="0,0,0,8" Text="Click Bind, then press the key. The game window keeps F8, F9, F11, - and = for itself, and T for push to talk."/>
+                        <TextBlock Classes="sub" Margin="0,0,0,8" Text="Click Bind, then press the key. The game window keeps F8, F9, F11, - and = for itself, and T for push to talk. A key belongs to one player."/>
                         <ItemsControl x:Name="KeyRows" ItemTemplate="{StaticResource BindRow}"/>
                         <DockPanel Margin="0,14,0,6">
                             <Button DockPanel.Dock="Right" Content="Clear all" Click="ClearAll_Click" Margin="0"/>
-                            <TextBlock Text="WHEELS, PEDALS AND OTHER CONTROLLERS" Classes="h2" Margin="0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="DevicesTitle" Text="WHEELS, PEDALS AND OTHER CONTROLLERS" Classes="h2" Margin="0" VerticalAlignment="Center"/>
                         </DockPanel>
                         <ItemsControl x:Name="Rows" ItemTemplate="{StaticResource BindRow}"/>
                     </StackPanel>

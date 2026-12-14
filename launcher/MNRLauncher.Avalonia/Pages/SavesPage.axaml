@@ -16,6 +16,7 @@
             <StackPanel Orientation="Horizontal" Margin="0,14,0,14">
                 <Button Content="New empty profile…" Click="New_Click"/>
                 <Button Content="Duplicate selected…" Click="Duplicate_Click"/>
+                <Button Content="Import PS3 save…" Click="ImportPs3_Click" ToolTip.Tip="A save copied off a PlayStation 3 (the BCUS98167 folder, or a zip of it): it becomes a new profile"/>
                 <Button Content="Back up now" Click="Backup_Click"/>
                 <Button Content="Open backups" Click="OpenBackups_Click"/>
             </StackPanel>

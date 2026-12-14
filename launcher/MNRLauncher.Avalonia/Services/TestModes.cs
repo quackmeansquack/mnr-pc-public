@@ -19,6 +19,7 @@ namespace MNRLauncher;
 ///   --unself &lt;EBOOT.BIN&gt; &lt;out.elf&gt;              decrypt the game's executable
 ///   --rpcn-friends &lt;out.txt&gt; [npid...]           the saved account's RPCN friends, after sending a friend request to each npid
 ///   --selftest &lt;out.txt&gt;                         creation check, bug report, save backup, crash check, installed release, voice codec
+///   --import-save &lt;out.txt&gt; &lt;zip|folder&gt; &lt;name&gt;  import a PS3 save into a new save profile &lt;name&gt; (not switched to)
 ///   --shot &lt;folder&gt; [theme]                      (UI) every page drawn to PNG files; no theme: every theme, one sub-folder each</summary>
 public static class TestModes
 {
@@ -65,6 +66,20 @@ public static class TestModes
             }
             if (a.Length >= 2 && a[0] == "--rpcn-friends") return RpcnFriends(a);
             if (a.Length >= 2 && a[0] == "--selftest") return SelfTest(a);
+            if (a.Length == 4 && a[0] == "--import-save")   // the Save profiles page's Import PS3 save, into a new profile (not switched to)
+            {
+                var o = new StringWriter();
+                try
+                {
+                    var save = SaveImport.Read(a[2]);
+                    var dir = Profiles.Create(a[3], null);
+                    o.WriteLine($"{save.Title} / {save.Detail}: {save.Files.Count} files, protected {string.Join(" ", save.Protected)}");
+                    o.WriteLine("installed " + SaveImport.Install(save, dir));
+                }
+                catch (Exception ex) { o.WriteLine("ERROR " + ex.Message); }
+                File.WriteAllText(a[1], o.ToString());
+                return 0;
+            }
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
         return null;   // --shot, or a normal start

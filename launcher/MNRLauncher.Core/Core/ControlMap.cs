@@ -7,8 +7,9 @@ namespace MNRLauncher.Core;
 /// <summary>One PS3 control bound to a controller's axis, button or hat direction.</summary>
 public class Binding
 {
+    public int Player { get; set; } = 1;          // split screen: 1-4 (written "p2:cross" in controls.cfg for players 2-4)
     public string Control { get; set; } = "";
-    public string Device { get; set; } = "";      // "046D:C262" (USB vendor:product)
+    public string Device { get; set; } = "";      // "046D:C262" (USB vendor:product); "054C:09CC/2": the second connected one of that model
     public string Kind { get; set; } = "axis";    // axis, button, pov; key (the keyboard: Index is the Windows virtual key code, on every OS)
     public bool IsKey => Kind == "key";
     public int Index { get; set; }
@@ -24,8 +25,9 @@ public class Binding
     {
         if (IsKey) return ControlMap.KeyName(Index);
         axisName ??= Plat.Current.Joysticks.AxisName;
-        var dev = devices.FirstOrDefault(d => d.Key.Equals(Device, StringComparison.OrdinalIgnoreCase));
-        var name = dev?.Name ?? Device + " (not connected)";
+        var dev = ControlMap.DeviceFor(Device, devices);
+        var (_, nth) = ControlMap.SplitDevice(Device);
+        var name = dev == null ? Device + " (not connected)" : nth > 1 ? $"{dev.Name} #{nth}" : dev.Name;
         var src = Kind switch
         {
             "axis" => $"axis {axisName(Math.Max(Index, 0))}" + (Low > High ? " (reversed)" : "") + (Invert ? " inverted" : ""),
@@ -111,9 +113,50 @@ public static class ControlMap
         ("photo_shot", "Save a full-resolution picture (PNG, photos folder)", new[] { 0x7B }),
     };
 
-    /// <summary>The keyboard bindings a new setup starts with.</summary>
+    /// <summary>The keyboard bindings a new setup starts with (player 1's; players 2-4 start with no keys).</summary>
     public static List<Binding> DefaultKeys() =>
         KeyControls.SelectMany(c => c.Keys.Select(k => new Binding { Control = c.Id, Device = "keyboard", Kind = "key", Index = k })).ToList();
+
+    /// <summary>Split screen players.</summary>
+    public const int Players = 4;
+
+    /// <summary>The keyboard controls players 2-4 can have (the pad's; the free camera and photo keys are player 1's).</summary>
+    public static IEnumerable<(string Id, string Name, int[] Keys)> KeyControlsFor(int player) =>
+        player <= 1 ? KeyControls : KeyControls.Where(c => !c.Id.StartsWith("cam_") && !c.Id.StartsWith("photo_"));
+
+    /// <summary>Where a player's pad comes from (option player&lt;n&gt;, read by re/recomp/input.c): "auto" (the next free Xbox
+    /// controller), "xpad1".."xpad4" (that one), "own" (only the keys and controllers bound to that player), "off".</summary>
+    public static readonly (string Id, string Name)[] Sources =
+    {
+        ("auto", "Automatic (next free Xbox controller)"),
+        ("xpad1", "Xbox controller 1"), ("xpad2", "Xbox controller 2"), ("xpad3", "Xbox controller 3"), ("xpad4", "Xbox controller 4"),
+        ("own", "Only the keys and controllers bound below"),
+        ("off", "Nobody (off)"),
+    };
+
+    /// <summary>"054C:09CC/2" -> ("054C:09CC", 2); without "/n" the ordinal is 1.</summary>
+    public static (string Key, int Nth) SplitDevice(string device)
+    {
+        int i = device.IndexOf('/');
+        if (i < 0) return (device, 1);
+        return (device[..i], int.TryParse(device[(i + 1)..], out var n) && n > 0 ? n : 1);
+    }
+
+    /// <summary>The connected device a binding's Device names: the nth one of that VID:PID, in the order the devices are
+    /// listed (the game counts them the same way).</summary>
+    public static JoystickInfo? DeviceFor(string device, IEnumerable<JoystickInfo> devices)
+    {
+        var (key, nth) = SplitDevice(device);
+        return devices.Where(d => d.Key.Equals(key, StringComparison.OrdinalIgnoreCase)).OrderBy(d => d.Index).Skip(nth - 1).FirstOrDefault();
+    }
+
+    /// <summary>What a binding stores for a device: its VID:PID, with "/n" when another connected device has the same one.</summary>
+    public static string DeviceKey(JoystickInfo d, IEnumerable<JoystickInfo> devices)
+    {
+        var same = devices.Where(x => x.Key.Equals(d.Key, StringComparison.OrdinalIgnoreCase)).OrderBy(x => x.Index).ToList();
+        int nth = same.FindIndex(x => x.Index == d.Index) + 1;
+        return nth > 1 ? $"{d.Key}/{nth}" : d.Key;
+    }
 
     /// <summary>A key's name from its Windows virtual key code (VirtualKeys.Name).</summary>
     public static string KeyName(int vk) => VirtualKeys.Name(vk);
@@ -133,6 +176,8 @@ public static class ControlMap
         public bool ForceFeedback { get; set; }
         public double Spring { get; set; } = 35;          // centring spring 0-100
         public double Damper { get; set; } = 20;          // damper 0-100
+        /// <summary>Each player's pad source (Sources ids), players 1-4.</summary>
+        public string[] PlayerSource { get; set; } = { "auto", "auto", "auto", "auto" };
     }
 
     /// <summary>
@@ -146,6 +191,8 @@ public static class ControlMap
         foreach (var raw in System.IO.File.ReadAllLines(File))
         {
             var f = raw.Split('#')[0].Split('|').Select(x => x.Trim()).ToArray();
+            if (f.Length >= 3 && f[0] == "option" && f[1].Length == 7 && f[1].StartsWith("player") && f[1][6] is >= '1' and <= '4')
+            { if (Sources.Any(s => s.Id == f[2])) o.PlayerSource[f[1][6] - '1'] = f[2]; continue; }
             if (f.Length < 3 || f[0] != "option" || !double.TryParse(f[2], NumberStyles.Float, CultureInfo.InvariantCulture, out var v)) continue;
             switch (f[1])
             {
@@ -176,16 +223,18 @@ public static class ControlMap
             if (f.Length >= 3 && f[0] == "option" && f[1] == "keys") keys = f[2] != "0";
             if (f.Length < 4 || f[0] == "option") continue;
             double D(int i, double def) => f.Length > i && double.TryParse(f[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : def;
+            int player = 1; var control = f[0];
+            if (control.Length > 3 && control[0] == 'p' && control[1] is >= '1' and <= '4' && control[2] == ':') { player = control[1] - '0'; control = control[3..]; }
             list.Add(new Binding
             {
-                Control = f[0], Device = f[1], Kind = f[2], Index = int.TryParse(f[3], out var ix) ? ix : 0,
+                Player = player, Control = control, Device = f[1], Kind = f[2], Index = int.TryParse(f[3], out var ix) ? ix : 0,
                 Invert = f.Length > 4 && f[4] == "1", Deadzone = D(5, 0), Low = D(6, 0), High = D(7, 65535),
             });
         }
-        if (!keys) { list.RemoveAll(b => b.IsKey); list.AddRange(DefaultKeys()); }
+        if (!keys) { list.RemoveAll(b => b.IsKey && b.Player == 1); list.AddRange(DefaultKeys()); }
         else foreach (var group in new[] { "cam_", "photo_" })   // saved before the free camera / photo keys existed: their defaults
-            if (!list.Any(b => b.IsKey && b.Control.StartsWith(group)))
-                list.AddRange(DefaultKeys().Where(b => b.Control.StartsWith(group) && !list.Any(x => x.IsKey && x.Index == b.Index)));
+            if (!list.Any(b => b.IsKey && b.Player == 1 && b.Control.StartsWith(group)))
+                list.AddRange(DefaultKeys().Where(b => b.Control.StartsWith(group) && !list.Any(x => x.IsKey && x.Player == 1 && x.Index == b.Index)));
         return list;
     }
 
@@ -199,7 +248,7 @@ public static class ControlMap
     {
         Directory.CreateDirectory(Paths.LauncherData);
         var lines = new List<string> { "# control | device | kind | index | invert | deadzone | low | high   (written by the launcher; see re/recomp/input.c)" };
-        lines.AddRange(list.Select(b => string.Join(" | ", b.Control, b.Device, b.Kind, b.Index, b.Invert ? 1 : 0,
+        lines.AddRange(list.OrderBy(b => b.Player).Select(b => string.Join(" | ", b.Player > 1 ? $"p{b.Player}:{b.Control}" : b.Control, b.Device, b.Kind, b.Index, b.Invert ? 1 : 0,
             b.Deadzone.ToString("0.###", CultureInfo.InvariantCulture), b.Low.ToString("0", CultureInfo.InvariantCulture), b.High.ToString("0", CultureInfo.InvariantCulture))));
         string N(double v) => v.ToString("0.##", CultureInfo.InvariantCulture);
         lines.Add("option | keys | 1");   // the keyboard layout is this file's "keyboard | key" lines (Windows virtual key codes, on every OS)
@@ -209,6 +258,8 @@ public static class ControlMap
         lines.Add($"option | ffb | {(o.ForceFeedback ? 1 : 0)}");
         lines.Add($"option | ffb_spring | {N(o.Spring)}");
         lines.Add($"option | ffb_damper | {N(o.Damper)}");
+        for (int p = 0; p < Players; p++)   // split screen: where each player's pad comes from
+            lines.Add($"option | player{p + 1} | {(p < o.PlayerSource.Length && Sources.Any(s => s.Id == o.PlayerSource[p]) ? o.PlayerSource[p] : "auto")}");
         System.IO.File.WriteAllLines(File, lines);
     }
 }

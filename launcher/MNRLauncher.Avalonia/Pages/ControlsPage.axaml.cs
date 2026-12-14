@@ -34,6 +34,11 @@ public partial class ControlsPage : UserControl, IRefresh
     readonly JoystickState state = new();   // (reused by every read: the page polls at 30 Hz)
     DispatcherTimer? hideTimer;
 
+    // split screen: the player whose controls are shown (1-4)
+    int player = 1;
+    bool filling;   // (the pickers are being filled: their change events are ours)
+    List<(string Id, string Name)> sources = new();
+
     // listening for a binding
     ControlRow? listening;
     DateTime listenStart;
@@ -85,24 +90,65 @@ public partial class ControlsPage : UserControl, IRefresh
         DeviceProblem.Text = Joy.Available ? "" : Joy.Problem ?? "Game controllers can't be read on this system.";
         DeviceProblem.IsVisible = DeviceProblem.Text.Length > 0;
         binds = ControlMap.Load();
-        ShowRows();
+        ShowPlayer();
         var o = ControlMap.LoadOptions();
         WheelDeg.Text = o.WheelDegrees.ToString("0"); SteerLock.Text = o.SteerLock.ToString("0");
         Ffb.IsChecked = o.ForceFeedback; Boost.Value = o.SteerBoost; Spring.Value = o.Spring; Damper.Value = o.Damper; WheelSaved.Text = "";
         Ffb_ValueChanged(null, null!);
     }
 
-    /// <summary>Populates the UI rows with control definitions and their current bindings.</summary>
+    /// <summary>Fills the player and source pickers for the player shown, then the rows.</summary>
+    void ShowPlayer()
+    {
+        filling = true;
+        try
+        {
+            if (PlayerPick.ItemCount == 0) PlayerPick.ItemsSource = Enumerable.Range(1, ControlMap.Players).Select(p => $"Player {p}").ToList();
+            PlayerPick.SelectedIndex = player - 1;
+            sources = ControlMap.Sources.Where(s => player > 1 || s.Id != "off").ToList();   // player 1 is always connected
+            SourcePick.ItemsSource = sources.Select(s => s.Name).ToList();
+            var cur = ControlMap.LoadOptions().PlayerSource[player - 1];
+            SourcePick.SelectedIndex = Math.Max(0, sources.FindIndex(s => s.Id == cur));
+            SourceSaved.Text = "";
+        }
+        finally { filling = false; }
+        PlayerHint.Text = player == 1
+            ? "Player 1 also has the keyboard keys below. With Automatic, Xbox controllers go to the players in order: the first to player 1 (or to player 2 when player 1 has a wheel or another controller bound below), the next to the next player."
+            : $"Player {player} plays split screen when their controller is connected. Bind keys or a controller (a PlayStation pad, a wheel) below for player {player} only; two identical controllers are told apart by the order they are listed in.";
+        KeysTitle.Text = player == 1 ? "KEYBOARD" : $"KEYBOARD (PLAYER {player})";
+        DevicesTitle.Text = player == 1 ? "WHEELS, PEDALS AND OTHER CONTROLLERS" : $"WHEELS, PEDALS AND OTHER CONTROLLERS (PLAYER {player})";
+        ShowRows();
+    }
+
+    void Player_Changed(object? sender, SelectionChangedEventArgs e)
+    {
+        if (filling || PlayerPick.SelectedIndex < 0) return;
+        StopListening(null);
+        player = PlayerPick.SelectedIndex + 1;
+        ShowPlayer();
+    }
+
+    /// <summary>Saves where the shown player's pad comes from (used the next time the game starts).</summary>
+    void Source_Changed(object? sender, SelectionChangedEventArgs e)
+    {
+        if (filling || SourcePick.SelectedIndex < 0) return;
+        var o = ControlMap.LoadOptions();
+        o.PlayerSource[player - 1] = sources[SourcePick.SelectedIndex].Id;
+        ControlMap.Save(binds, o);
+        SourceSaved.Text = "Saved: used the next time the game starts.";
+    }
+
+    /// <summary>Populates the UI rows with control definitions and the shown player's bindings.</summary>
     void ShowRows()
     {
         Rows.ItemsSource = ControlMap.Controls.Select(d =>
         {
-            var b = binds.Where(x => !x.IsKey && (x.Control == d.Id || x.Control.StartsWith(d.Id + "-") || x.Control.StartsWith(d.Id + "+"))).ToList();
+            var b = binds.Where(x => !x.IsKey && x.Player == player && (x.Control == d.Id || x.Control.StartsWith(d.Id + "-") || x.Control.StartsWith(d.Id + "+"))).ToList();
             return new ControlRow { Def = d, Text = b.Count == 0 ? "not bound" : string.Join("   +   ", b.Select(x => x.Describe(devices))) };
         }).ToList();
-        KeyRows.ItemsSource = ControlMap.KeyControls.Select(c =>
+        KeyRows.ItemsSource = ControlMap.KeyControlsFor(player).Select(c =>
         {
-            var b = binds.Where(x => x.IsKey && x.Control == c.Id).ToList();
+            var b = binds.Where(x => x.IsKey && x.Player == player && x.Control == c.Id).ToList();
             return new ControlRow { Def = new ControlDef(c.Id, c.Name, false, "Keyboard"), Key = true, Text = b.Count == 0 ? "not bound" : string.Join(" / ", b.Select(x => x.Describe(devices))) };
         }).ToList();
     }
@@ -115,8 +161,8 @@ public partial class ControlsPage : UserControl, IRefresh
         if (VirtualKeys.Reserved.Contains(vk))   // F8 F9 F11 - = numpad - +
         { StopListening($"{ControlMap.KeyName(vk)} is used by the game window; pick another key."); return; }
         var r = listening!;
-        binds.RemoveAll(x => x.IsKey && (x.Control == r.Def.Id || x.Index == vk));
-        binds.Add(new Core.Binding { Control = r.Def.Id, Device = "keyboard", Kind = "key", Index = vk });
+        binds.RemoveAll(x => x.IsKey && ((x.Player == player && x.Control == r.Def.Id) || x.Index == vk));   // (a key belongs to one control of one player)
+        binds.Add(new Core.Binding { Player = player, Control = r.Def.Id, Device = "keyboard", Kind = "key", Index = vk });
         ControlMap.Save(binds);
         StopListening(null);
         ShowRows();
@@ -125,9 +171,11 @@ public partial class ControlsPage : UserControl, IRefresh
     /// <summary>Puts the keyboard back to the layout the game starts with.</summary>
     async void ResetKeys_Click(object? sender, RoutedEventArgs e)
     {
-        if (!await Dialogs.Confirm("Put the keyboard back to its default keys?", "Controls")) return;
+        if (!await Dialogs.Confirm(player == 1 ? "Put the keyboard back to its default keys?" : $"Remove player {player}'s keys?", "Controls")) return;
         StopListening(null);
-        binds.RemoveAll(x => x.IsKey); binds.AddRange(ControlMap.DefaultKeys());
+        binds.RemoveAll(x => x.IsKey && x.Player == player);
+        if (player == 1)   // the defaults, except keys another player has taken
+            binds.AddRange(ControlMap.DefaultKeys().Where(d => !binds.Any(x => x.IsKey && x.Index == d.Index)));
         ControlMap.Save(binds); ShowRows();
     }
 
@@ -145,7 +193,8 @@ public partial class ControlsPage : UserControl, IRefresh
     {
         if (!double.TryParse(WheelDeg.Text, out var deg) || deg < 0 || deg > 3600 || !double.TryParse(SteerLock.Text, out var lk) || lk < 0 || lk > 3600)
         { WheelSaved.Text = "  Enter degrees as numbers (0 to 3600)."; return; }
-        ControlMap.Save(binds, new ControlMap.WheelOptions { WheelDegrees = deg, SteerLock = lk, ForceFeedback = Ffb.IsChecked == true, SteerBoost = Math.Round(Boost.Value), Spring = Math.Round(Spring.Value), Damper = Math.Round(Damper.Value) });
+        ControlMap.Save(binds, new ControlMap.WheelOptions { WheelDegrees = deg, SteerLock = lk, ForceFeedback = Ffb.IsChecked == true, SteerBoost = Math.Round(Boost.Value), Spring = Math.Round(Spring.Value), Damper = Math.Round(Damper.Value),
+                                                             PlayerSource = ControlMap.LoadOptions().PlayerSource });
         WheelSaved.Text = "  Saved: used the next time the game starts.";
     }
 
@@ -215,13 +264,13 @@ public partial class ControlsPage : UserControl, IRefresh
             if (newly != 0 && moving == null)
             {
                 int bit = System.Numerics.BitOperations.TrailingZeroCount(newly);
-                Add(new Core.Binding { Control = r.Def.Id, Device = d.Key, Kind = "button", Index = bit });
+                Add(new Core.Binding { Control = r.Def.Id, Device = ControlMap.DeviceKey(d, devices), Kind = "button", Index = bit });
                 return;
             }
             if (st.Pov != 0xFFFF && b.Pov == 0xFFFF && moving == null)
             {
                 int dir = (int)Math.Round(st.Pov / 9000.0) % 4;
-                Add(new Core.Binding { Control = r.Def.Id, Device = d.Key, Kind = "pov", Index = dir });
+                Add(new Core.Binding { Control = r.Def.Id, Device = ControlMap.DeviceKey(d, devices), Kind = "pov", Index = dir });
                 return;
             }
             // an axis: follow it while it moves, bind when it comes back (or after 6 s)
@@ -244,7 +293,7 @@ public partial class ControlsPage : UserControl, IRefresh
     {
         var r = listening!;
         bool full = r.Def.Axis && r.Def.Id is "lx" or "ly" or "rx" or "ry";
-        var b = new Core.Binding { Control = r.Def.Id, Device = d.Key, Kind = "axis", Index = axis };
+        var b = new Core.Binding { Control = r.Def.Id, Device = ControlMap.DeviceKey(d, devices), Kind = "axis", Index = axis };
         if (full) { b.Low = 0; b.High = 65535; b.Invert = extreme < rest; b.Deadzone = 0.04; }   // moved right/down: should rise
         else { b.Low = rest; b.High = extreme; b.Deadzone = 0.05; }                            // pedal: rest -> fully pressed
         Add(b);
@@ -253,7 +302,8 @@ public partial class ControlsPage : UserControl, IRefresh
     /// <summary>Adds a binding to the list, saves it, and refreshes the UI rows.</summary>
     void Add(Core.Binding b)
     {
-        binds.RemoveAll(x => !x.IsKey && x.Control == b.Control);
+        b.Player = player;
+        binds.RemoveAll(x => !x.IsKey && x.Player == player && x.Control == b.Control);
         binds.Add(b);
         ControlMap.Save(binds);
         StopListening(null);
@@ -276,15 +326,16 @@ public partial class ControlsPage : UserControl, IRefresh
     void Clear_Click(object? sender, RoutedEventArgs e)
     {
         if (RowOf(sender) is not { } r) return;
-        if (r.Key) binds.RemoveAll(x => x.IsKey && x.Control == r.Def.Id);
-        else binds.RemoveAll(x => !x.IsKey && (x.Control == r.Def.Id || x.Control.StartsWith(r.Def.Id + "-") || x.Control.StartsWith(r.Def.Id + "+")));
+        if (r.Key) binds.RemoveAll(x => x.IsKey && x.Player == player && x.Control == r.Def.Id);
+        else binds.RemoveAll(x => !x.IsKey && x.Player == player && (x.Control == r.Def.Id || x.Control.StartsWith(r.Def.Id + "-") || x.Control.StartsWith(r.Def.Id + "+")));
         ControlMap.Save(binds); ShowRows();
     }
 
-    /// <summary>Clears all control bindings after user confirmation.</summary>
+    /// <summary>Clears all the shown player's controller bindings after user confirmation.</summary>
     async void ClearAll_Click(object? sender, RoutedEventArgs e)
     {
-        if (binds.All(x => x.IsKey) || !await Dialogs.Confirm("Remove all wheel, pedal and controller bindings? (The keyboard keeps its keys.)", "Controls")) return;
-        binds.RemoveAll(x => !x.IsKey); ControlMap.Save(binds); ShowRows();
+        var who = player == 1 ? "" : $" of player {player}";
+        if (!binds.Any(x => !x.IsKey && x.Player == player) || !await Dialogs.Confirm($"Remove all wheel, pedal and controller bindings{who}? (The keyboard keeps its keys.)", "Controls")) return;
+        binds.RemoveAll(x => !x.IsKey && x.Player == player); ControlMap.Save(binds); ShowRows();
     }
 }

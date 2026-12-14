@@ -70,6 +70,7 @@ sealed class CoreTests(string tmp)
             SettingsTests(); Reset();
             PcSettingsTests(); Reset();
             ControlMapTests(); Reset();
+            SaveImportTests(); Reset();
             GameRunnerTests(); Reset();
             GameSetupTests(); Reset();
             BuildOutdatedTests(); Reset();
@@ -328,6 +329,138 @@ sealed class CoreTests(string tmp)
         Eq(new Binding { Device = "1234:5678", Kind = "button", Index = 0 }.Describe(devs), "button 1  ·  1234:5678 (not connected)", "controlmap: device not connected");
         Check(new Binding { Device = "046D:C262", Kind = "axis", Index = 9 }.Describe(devs, i => $"#{i}").Contains("#9"), "controlmap: axis numbers beyond 5 aren't clamped");
         Eq(ControlMap.KeyName(0x41), "A", "controlmap: key name"); Eq(ControlMap.KeyName(0x70), "F1", "controlmap: F1 (was a WPF Key name)");
+
+        // split screen: bindings and pad sources per player, two identical controllers
+        Reset();
+        File.WriteAllText(Mk(ControlMap.File), string.Join("\n",
+            "cross | 054C:09CC | button | 1", "p2:cross | 054C:09CC/2 | button | 1", "p3:left | keyboard | key | 65", "p4:r2 | 046D:C262 | axis | 1 | 0 | 0.05 | 30000 | 0",
+            "option | keys | 1", "option | player2 | xpad3", "option | player3 | own", "option | player4 | off", "option | player1 | bogus", ""));
+        var pb = ControlMap.Load();
+        Eq(string.Join(",", pb.Where(x => x.Control is "cross" or "r2" || (x.Control == "left" && x.Player == 3)).Select(x => $"{x.Player}{x.Control}")), "1cross,2cross,3left,4r2", "controlmap: players from the p<n>: prefix");
+        Check(!pb.Any(x => x.Player > 1 && (x.Control.StartsWith("cam_") || x.Control.StartsWith("photo_"))), "controlmap: players 2-4 get no free camera keys");
+        var po = ControlMap.LoadOptions();
+        Eq(string.Join(",", po.PlayerSource), "auto,xpad3,own,off", "controlmap: pad sources (an unknown one is auto)");
+        ControlMap.Save(pb, po);
+        var ptext = File.ReadAllText(ControlMap.File);
+        Check(ptext.Contains("p2:cross | 054C:09CC/2 | button | 1") && ptext.Contains("p3:left | keyboard | key | 65") && ptext.Contains("option | player2 | xpad3") && ptext.Contains("option | player1 | auto"), "controlmap: players written back");
+        Eq(string.Join(",", ControlMap.Load().Select(x => $"{x.Player}{x.Control}{x.Device}").OrderBy(x => x)), string.Join(",", pb.Select(x => $"{x.Player}{x.Control}{x.Device}").OrderBy(x => x)), "controlmap: players round trip");
+        Eq(ControlMap.KeyControlsFor(2).Count(c => c.Id.StartsWith("cam_")), 0, "controlmap: player 2's key rows have no free camera");
+        var twin = new[] { new JoystickInfo(3, 0x054C, 0x09CC, "Wireless Controller", 6, 14, 1), new JoystickInfo(1, 0x054C, 0x09CC, "Wireless Controller", 6, 14, 1) };
+        Eq(ControlMap.DeviceKey(twin[1], twin), "054C:09CC", "controlmap: first of two identical pads (lower index)");
+        Eq(ControlMap.DeviceKey(twin[0], twin), "054C:09CC/2", "controlmap: second of two identical pads");
+        Eq(ControlMap.DeviceFor("054C:09CC/2", twin)?.Index, 3, "controlmap: /2 finds the second");
+        Eq(new Binding { Device = "054C:09CC/2", Kind = "button", Index = 0 }.Describe(twin), "button 1  ·  Wireless Controller #2", "controlmap: second pad described");
+        Eq(ControlMap.DeviceFor("054C:09CC/3", twin), null, "controlmap: a third one isn't connected");
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ SaveImport
+    /// <summary>A PS3 save's PARAM.SFO (keys: strings and u32s).</summary>
+    static byte[] Sfo(params (string key, object value)[] items)
+    {
+        var keys = new MemoryStream(); var data = new MemoryStream(); var table = new List<byte[]>();
+        foreach (var (k, v) in items)
+        {
+            var e = new byte[16];
+            BitConverter.TryWriteBytes(e.AsSpan(0), (ushort)keys.Position);
+            keys.Write(Encoding.ASCII.GetBytes(k + "\0"));
+            byte[] d = v is uint u ? BitConverter.GetBytes(u) : Encoding.UTF8.GetBytes((string)v + "\0");
+            BitConverter.TryWriteBytes(e.AsSpan(2), (ushort)(v is uint ? 0x0404 : 0x0204));
+            BitConverter.TryWriteBytes(e.AsSpan(4), d.Length); BitConverter.TryWriteBytes(e.AsSpan(8), d.Length);
+            BitConverter.TryWriteBytes(e.AsSpan(12), (int)data.Position);
+            data.Write(d); table.Add(e);
+        }
+        int kt = 20 + table.Count * 16, dt = kt + (int)keys.Length;
+        var o = new MemoryStream();
+        o.Write(new byte[] { 0, (byte)'P', (byte)'S', (byte)'F', 1, 1, 0, 0 });
+        o.Write(BitConverter.GetBytes(kt)); o.Write(BitConverter.GetBytes(dt)); o.Write(BitConverter.GetBytes(table.Count));
+        foreach (var e in table) o.Write(e);
+        o.Write(keys.ToArray()); o.Write(data.ToArray());
+        return o.ToArray();
+    }
+    /// <summary>A PARAM.PFD (version 3) listing these files, each in its own hash bucket.</summary>
+    static byte[] Pfd(params (string name, long size)[] files)
+    {
+        const int cap = 57, res = 114;
+        var b = new byte[0x78 + cap * 8 + res * 272 + cap * 20];
+        void Be(int at, ulong v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(b.AsSpan(at), v);
+        Be(0, 0x50464442); Be(8, 3); Be(0x60, cap); Be(0x68, res); Be(0x70, (ulong)files.Length);
+        for (int h = 0; h < cap; h++) Be(0x78 + h * 8, res);
+        int et = 0x78 + cap * 8;
+        for (int i = 0; i < files.Length; i++)
+        {
+            Be(0x78 + i * 8, (ulong)i);
+            Be(et + i * 272, res);
+            Encoding.ASCII.GetBytes(files[i].name).CopyTo(b, et + i * 272 + 8);
+            Be(et + i * 272 + 264, (ulong)files[i].size);
+        }
+        return b;
+    }
+    static Dictionary<string, byte[]> GoodSave() => new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["PARAM.SFO"] = Sfo(("CATEGORY", "SD"), ("SAVEDATA_DIRECTORY", "BCUS98167"), ("TITLE", "ModNation™ Racers"), ("SUB_TITLE", "Saved Data"),
+                            ("DETAIL", "Requires Game Version 1.10"), ("SAVEDATA_LIST_PARAM", "CONFIG"), ("ATTRIBUTE", 0u)),
+        ["PARAM.PFD"] = Pfd(("PARAM.SFO", 300), ("UP-SAVE", 8257), ("UP-SYS", 4)),
+        ["UP-SAVE"] = new byte[8272], ["UP-SYS"] = new byte[16],
+        ["ICON0.PNG"] = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0 },
+    };
+    void SaveImportTests()
+    {
+        var s = SaveImport.Check(GoodSave());
+        Eq(s.Title, "ModNation™ Racers", "saveimport: title"); Eq(s.Detail, "Requires Game Version 1.10", "saveimport: detail");
+        Eq(string.Join(",", s.Protected), "UP-SAVE,UP-SYS", "saveimport: protected files (PARAM.SFO left out)");
+
+        string Refused(Action<Dictionary<string, byte[]>> change)
+        {
+            var f = GoodSave(); change(f);
+            try { SaveImport.Check(f); return "accepted"; } catch (InvalidDataException e) { return e.Message; }
+        }
+        Check(Refused(f => f["EVIL.EXE"] = new byte[] { (byte)'M', (byte)'Z' }).Contains("isn't one of the save's files"), "saveimport: a file the PFD doesn't list is refused");
+        Check(Refused(f => f["run me.bat"] = new byte[1]).Contains("doesn't belong"), "saveimport: a strange file name is refused");
+        Check(Refused(f => f.Remove("PARAM.PFD")).Contains("PARAM.PFD is missing"), "saveimport: no PARAM.PFD");
+        Check(Refused(f => f["ICON0.PNG"] = new byte[] { (byte)'M', (byte)'Z', 0, 0, 0, 0, 0, 0, 0 }).Contains("isn't a PNG"), "saveimport: a fake icon is refused");
+        Check(Refused(f => f["UP-SYS"] = new byte[5]).Contains("isn't an encrypted"), "saveimport: a file that isn't whole blocks is refused");
+        Check(Refused(f => f.Remove("UP-SYS")).Contains("missing"), "saveimport: a listed file missing");
+        Check(Refused(f => f["PARAM.SFO"] = Sfo(("CATEGORY", "SD"), ("SAVEDATA_DIRECTORY", "BCES00701"), ("TITLE", "Other"))).Contains("Only saves of the North American game"), "saveimport: another region's save");
+        Check(Refused(f => f["PARAM.SFO"] = new byte[] { 1, 2, 3 }).Contains("damaged"), "saveimport: damaged PARAM.SFO");
+        Check(Refused(f => f["PARAM.PFD"] = Pfd(("PARAM.SFO", 1), ("..\\X", 4))).Contains("strange file name"), "saveimport: PFD with a path");
+
+        // a zip: the save's folder inside it; files outside that folder are refused
+        var dir = Path.Combine(root, "import-test"); Directory.CreateDirectory(dir);
+        string Zip(string name, Dictionary<string, byte[]> files, string folder, params (string path, byte[] data)[] extra)
+        {
+            var z = Path.Combine(dir, name);
+            using (var a = ZipFile.Open(z, ZipArchiveMode.Create))
+            {
+                foreach (var (n, d) in files) using (var w = a.CreateEntry(folder + n).Open()) w.Write(d);
+                foreach (var (p, d) in extra) using (var w = a.CreateEntry(p).Open()) w.Write(d);
+            }
+            return z;
+        }
+        Eq(SaveImport.Read(Zip("good.zip", GoodSave(), "compressed-mnr-ps3-saves/")).Files.Count, 5, "saveimport: zip with the save in a folder");
+        Eq(SaveImport.Read(Zip("flat.zip", GoodSave(), "")).Files.Count, 5, "saveimport: zip with the save at the root");
+        try { SaveImport.Read(Zip("evil.zip", GoodSave(), "s/", ("evil/../../x.exe", new byte[1]))); Check(false, "saveimport: zip traversal refused"); }
+        catch (InvalidDataException e) { Check(e.Message.Contains("outside"), "saveimport: zip traversal refused"); }
+        try { SaveImport.Read(Zip("sub.zip", GoodSave(), "s/", ("s/sub/UP-SAVE", new byte[16]))); Check(false, "saveimport: sub-folder refused"); }
+        catch (InvalidDataException e) { Check(e.Message.Contains("outside"), "saveimport: sub-folder refused"); }
+
+        // a folder, then the install
+        var src = Path.Combine(dir, "folder", "BCUS98167"); Directory.CreateDirectory(src);
+        foreach (var (n, d) in GoodSave()) File.WriteAllBytes(Path.Combine(src, n), d);
+        var save = SaveImport.Read(Path.Combine(dir, "folder"));   // the folder holding the save's folder
+        var profile = Path.Combine(dir, "profile");
+        var installed = SaveImport.Install(save, profile);
+        Eq(installed, Path.Combine(profile, "BCUS98167"), "saveimport: installed folder");
+        Eq(string.Join(",", Directory.GetFiles(installed).Select(Path.GetFileName).OrderBy(x => x)), "ICON0.PNG,PARAM.BIN,UP-SAVE,UP-SYS", "saveimport: the game's files and PARAM.BIN");
+        Eq(string.Join(",", Directory.GetFiles(Path.Combine(installed, "PS3IMPORT")).Select(Path.GetFileName).OrderBy(x => x)), "PARAM.PFD,PARAM.SFO", "saveimport: PFD and SFO kept for the game");
+        Check(SaveImport.Pending(profile), "saveimport: pending until the game decrypts it");
+        var pbin = File.ReadAllBytes(Path.Combine(installed, "PARAM.BIN"));
+        Eq(pbin.Length, 1552, "saveimport: PARAM.BIN size");
+        Eq(Encoding.UTF8.GetString(pbin, 0, 128).TrimEnd('\0'), "ModNation™ Racers", "saveimport: PARAM.BIN title");
+        Eq(Encoding.UTF8.GetString(pbin, 256, 1024).TrimEnd('\0'), "Requires Game Version 1.10", "saveimport: PARAM.BIN detail");
+        Eq(Encoding.ASCII.GetString(pbin, 1288, 8).TrimEnd('\0'), "CONFIG", "saveimport: PARAM.BIN list param");
+        try { SaveImport.Install(save, profile); Check(false, "saveimport: won't overwrite a save"); }
+        catch (IOException) { Check(true, "saveimport: won't overwrite a save"); }
+        Check(!Directory.Exists(installed + ".importing"), "saveimport: no leftovers");
     }
 
     // ------------------------------------------------------------------------------------------------------------ GameRunner

@@ -6,7 +6,7 @@
  *            lock, from whichever thread asks (the game thread, voice push to talk): the array is a plain bool[]
  *            that the window thread's event pump writes one byte at a time, so the worst case is seeing a key
  *            change one poll early or late - the same as GetAsyncKeyState. Gated on present_sdl_has_focus().
- * Gamepads   SDL_Gamepad stands in for XInput slots 0 and 1 (input_gamepad_read gives host.c an XInput-shaped state;
+ * Gamepads   SDL_Gamepad stands in for XInput slots 0-3 (input_gamepad_read gives host.c an XInput-shaped state;
  *            host.c's deadzone / DualShock mapping is untouched). Every SDL gamepad - Xbox, PlayStation, Switch -
  *            qualifies, except one the Controls page binds explicitly (it then is a Controls-page device, as on Windows).
  * Wheels     SDL_Joystick, found by VID:PID (or #index), replaces joyGetPosEx: axes are scaled to winmm's 0..65535,
@@ -141,11 +141,25 @@ int input_sdl_key(int vk) {
 static struct { float wheel_degrees, steer_lock, ffb, ffb_spring, ffb_damper; unsigned ffb_vid, ffb_pid; float steer_boost; } opt = {0, 0, 0, 40, 20, 0, 0, 0};
 static void ffb_start(void);
 
-typedef struct { char control[16]; unsigned vid, pid; int joy_index; int kind, index, invert; float dead; float lo, hi; } bind_t;
+typedef struct { char control[16]; int player, nth; unsigned vid, pid; int joy_index; int kind, index, invert; float dead; float lo, hi; } bind_t;
 enum { K_AXIS, K_BUTTON, K_POV, K_KEY };
-static bind_t binds[160];
+static bind_t binds[640];   /* (four players' worth) */
 static int nbinds = -1;
 static int custom_keys;   /* option keys: the keyboard layout comes from the file */
+static int player_src[INPUT_PLAYERS];   /* option player<n>: INPUT_SRC_* */
+/* "p2:cross" -> player 1 (0-based), control "cross"; no prefix: player 0 */
+static int split_player(char *control) {
+    if (control[0] == 'p' && control[1] >= '1' && control[1] <= '0' + INPUT_PLAYERS && control[2] == ':') {
+        int p = control[1] - '1'; memmove(control, control + 3, strlen(control + 3) + 1); return p;
+    }
+    return 0;
+}
+static int parse_source(const char *v) {
+    if (!strcmp(v, "own")) return INPUT_SRC_OWN;
+    if (!strcmp(v, "off")) return INPUT_SRC_OFF;
+    if (!strncmp(v, "xpad", 4) && v[4] >= '1' && v[4] <= '4' && !v[5]) return INPUT_SRC_XPAD + (v[4] - '1');
+    return INPUT_SRC_AUTO;
+}
 
 static void trim(char *s) {
     char *a = s; while (*a == ' ' || *a == '\t') a++;
@@ -155,14 +169,15 @@ static void trim(char *s) {
 
 static void parse_config(FILE *f) {   /* the file's lines into binds / opt */
     char line[512];
-    while (fgets(line, sizeof line, f) && nbinds < 160) {
+    while (fgets(line, sizeof line, f) && nbinds < 640) {
         char *hash = strchr(line, '#'); if (hash) *hash = 0;
         char *field[8]; int n = 0; char *p = line;
         while (n < 8) { field[n++] = p; char *bar = strchr(p, '|'); if (!bar) break; *bar = 0; p = bar + 1; }
         for (int i = 0; i < n; i++) trim(field[i]);
         if (n >= 3 && !strcmp(field[0], "option")) {   /* option | name | value */
             const char *k = field[1]; float v = (float)atof(field[2]);
-            if (!strcmp(k, "wheel_degrees")) opt.wheel_degrees = v;
+            if (!strncmp(k, "player", 6) && k[6] >= '1' && k[6] <= '0' + INPUT_PLAYERS && !k[7]) player_src[k[6] - '1'] = parse_source(field[2]);
+            else if (!strcmp(k, "wheel_degrees")) opt.wheel_degrees = v;
             else if (!strcmp(k, "steer_lock")) opt.steer_lock = v;
             else if (!strcmp(k, "steer_boost")) opt.steer_boost = v;
             else if (!strcmp(k, "ffb")) opt.ffb = v;
@@ -175,13 +190,16 @@ static void parse_config(FILE *f) {   /* the file's lines into binds / opt */
         if (n < 4) continue;
         bind_t *b = &binds[nbinds];
         memset(b, 0, sizeof *b);
-        snprintf(b->control, sizeof b->control, "%s", field[0]);
+        char ctl[24]; snprintf(ctl, sizeof ctl, "%s", field[0]);
+        b->player = split_player(ctl);
+        snprintf(b->control, sizeof b->control, "%s", ctl);
         b->joy_index = -1;
         b->kind = !strcmp(field[2], "axis") ? K_AXIS : !strcmp(field[2], "button") ? K_BUTTON : !strcmp(field[2], "pov") ? K_POV : !strcmp(field[2], "key") ? K_KEY : -1;
         if (b->kind < 0) continue;
         if (b->kind == K_KEY) ;   /* the keyboard: no device */
         else if (field[1][0] == '#') b->joy_index = atoi(field[1] + 1);
         else if (sscanf(field[1], "%x:%x", &b->vid, &b->pid) != 2) continue;
+        else { const char *sl = strchr(field[1], '/'); b->nth = sl ? atoi(sl + 1) - 1 : 0; if (b->nth < 0) b->nth = 0; }   /* VID:PID/2: the second of that model */
         b->index = atoi(field[3]);
         if (b->kind == K_KEY && (b->index <= 0 || b->index > 255)) continue;
         b->invert = n > 4 ? atoi(field[4]) : 0;
@@ -202,7 +220,8 @@ static void load_config(void) {
     parse_config(f);
     fclose(f);
     printf("[input] %d control bindings from %s%s\n", nbinds, path, custom_keys ? " (with the keyboard layout)" : "");
-    if (!opt.ffb_vid) for (int i = 0; i < nbinds; i++) if (!strcmp(binds[i].control, "lx") && binds[i].vid) { opt.ffb_vid = binds[i].vid; opt.ffb_pid = binds[i].pid; break; }
+    for (int p = 0; p < INPUT_PLAYERS; p++) if (player_src[p]) printf("[input] player %d: %s\n", p + 1, player_src[p] == INPUT_SRC_OWN ? "own keys and controllers" : player_src[p] == INPUT_SRC_OFF ? "off" : "gamepad");
+    if (!opt.ffb_vid) for (int i = 0; i < nbinds; i++) if (!strcmp(binds[i].control, "lx") && binds[i].vid && !binds[i].player) { opt.ffb_vid = binds[i].vid; opt.ffb_pid = binds[i].pid; break; }
     if (opt.wheel_degrees > 0 && opt.steer_lock > 0) printf("[input] wheel %.0f degrees, full lock at %.0f\n", opt.wheel_degrees, opt.steer_lock);
     if (opt.ffb > 0) ffb_start();
 }
@@ -230,14 +249,17 @@ static int sdl_ready(void) {
 
 typedef struct { SDL_JoystickID id; SDL_Joystick *j; unsigned vid, pid; } joy_t;
 static joy_t joys[16];                                   /* index = position in SDL_GetJoysticks(), like winmm's joystick id */
-static struct { SDL_JoystickID id; SDL_Gamepad *g; } pads[2];   /* XInput slots 0 and 1 */
+#define NPADS 4
+static struct { SDL_JoystickID id; SDL_Gamepad *g; } pads[NPADS];   /* XInput slots 0-3 */
 
-/* a joystick the config binds, by VID:PID or by position */
+/* a joystick the config binds, by VID:PID (and which one of that model: nth) or by position */
 static int dev_bound(int index, unsigned vid, unsigned pid) {
+    int nth = 0;
+    for (int k = 0; k < index && k < 16; k++) if (joys[k].vid == vid && joys[k].pid == pid) nth++;
     for (int i = 0; i < nbinds; i++) {
         const bind_t *b = &binds[i];
         if (b->kind == K_KEY) continue;
-        if (b->joy_index >= 0 ? b->joy_index == index : (b->vid == vid && b->pid == pid)) return 1;
+        if (b->joy_index >= 0 ? b->joy_index == index : (b->vid == vid && b->pid == pid && b->nth == nth)) return 1;
     }
     return 0;
 }
@@ -262,7 +284,7 @@ static void scan(void) {
     SDL_free(ids);
 
     const char *no = getenv("MNR_NO_XINPUT");   /* test runs: a controller in use elsewhere must not drive them */
-    for (int s = 0; s < 2; s++) {
+    for (int s = 0; s < NPADS; s++) {
         int drop = pads[s].g && (no || !SDL_GamepadConnected(pads[s].g));
         for (int i = 0; i < n && pads[s].g && !drop; i++) if (joys[i].id == pads[s].id && dev_bound(i, joys[i].vid, joys[i].pid)) drop = 1;   /* the Controls page took it */
         if (drop) { SDL_CloseGamepad(pads[s].g); pads[s].g = NULL; pads[s].id = 0; }
@@ -274,8 +296,10 @@ static void scan(void) {
             int idx = -1;
             for (int i = 0; i < n; i++) if (joys[i].id == gids[g]) idx = i;
             if (idx >= 0 && dev_bound(idx, joys[idx].vid, joys[idx].pid)) continue;   /* a Controls-page device */
-            if ((pads[0].g && pads[0].id == gids[g]) || (pads[1].g && pads[1].id == gids[g])) continue;
-            for (int s = 0; s < 2; s++) if (!pads[s].g) {
+            int have = 0;
+            for (int s = 0; s < NPADS; s++) if (pads[s].g && pads[s].id == gids[g]) have = 1;
+            if (have) continue;
+            for (int s = 0; s < NPADS; s++) if (!pads[s].g) {
                 pads[s].g = SDL_OpenGamepad(gids[g]);
                 if (pads[s].g) { pads[s].id = gids[g]; printf("[pad] gamepad %d: %s\n", s, SDL_GetGamepadName(pads[s].g)); }
                 break;
@@ -324,7 +348,7 @@ static void xpad_fill(SDL_Gamepad *g, input_xpad_t *o) {
 }
 
 int input_gamepad_read(unsigned slot, input_xpad_t *out) {
-    if (slot > 1) return 0;
+    if (slot >= NPADS) return 0;
     int ok = 0;
     pthread_mutex_lock(&lock);
     if (nbinds < 0) load_config();   /* (which controllers the Controls page took must be known before the pads are assigned) */
@@ -337,7 +361,8 @@ int input_gamepad_read(unsigned slot, input_xpad_t *out) {
 static int joy_for(const bind_t *b) {
     if (b->kind == K_KEY) return -1;
     if (b->joy_index >= 0) return b->joy_index < 16 && joys[b->joy_index].j ? b->joy_index : -1;
-    for (int id = 0; id < 16; id++) if (joys[id].j && joys[id].vid == b->vid && joys[id].pid == b->pid) return id;
+    int seen = 0;   /* the nth listed one of that model (as the launcher lists them) */
+    for (int id = 0; id < 16; id++) if (joys[id].id && joys[id].vid == b->vid && joys[id].pid == b->pid && seen++ == b->nth) return joys[id].j ? id : -1;
     return -1;
 }
 
@@ -378,12 +403,28 @@ static int value(const bind_t *b, float *v) {
 }
 
 /* Split screen: when a controller set up on the launcher's Controls page (a wheel, a PlayStation-style pad, ...) is
- * connected, it is player 1 and the first gamepad becomes player 2 (host.c). A gamepad the page binds counts too. */
-int input_bound_present(void) {
+ * connected for a player, that player doesn't take a gamepad automatically (host.c gives it to the next one). A gamepad
+ * the page binds counts too. */
+int input_bound_present(int player) {
     int r = 0;
     pthread_mutex_lock(&lock);
     if (nbinds < 0) load_config();
-    if (nbinds && refresh()) for (int i = 0; i < nbinds && !r; i++) r = joy_for(&binds[i]) >= 0;
+    if (nbinds && refresh()) for (int i = 0; i < nbinds && !r; i++) r = binds[i].player == player && joy_for(&binds[i]) >= 0;
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+int input_player_keys(int player) {
+    pthread_mutex_lock(&lock);
+    if (nbinds < 0) load_config();
+    int r = 0;
+    for (int i = 0; i < nbinds && !r; i++) r = binds[i].player == player && binds[i].kind == K_KEY;
+    pthread_mutex_unlock(&lock);
+    return r;
+}
+int input_player_source(int player) {
+    pthread_mutex_lock(&lock);
+    if (nbinds < 0) load_config();
+    int r = player >= 0 && player < INPUT_PLAYERS ? player_src[player] : INPUT_SRC_OFF;
     pthread_mutex_unlock(&lock);
     return r;
 }
@@ -398,11 +439,11 @@ int input_control_keys(const char *control, int *vk, int max) {
     pthread_mutex_lock(&lock);
     if (nbinds < 0) load_config();
     int n = 0;
-    for (int i = 0; i < nbinds && n < max; i++) if (binds[i].kind == K_KEY && !strcmp(binds[i].control, control)) vk[n++] = binds[i].index;
+    for (int i = 0; i < nbinds && n < max; i++) if (binds[i].kind == K_KEY && !binds[i].player && !strcmp(binds[i].control, control)) vk[n++] = binds[i].index;
     pthread_mutex_unlock(&lock);
     return n;
 }
-int input_read(input_state_t *out) {
+int input_read(int player, input_state_t *out) {
     memset(out, 0, sizeof *out);
     out->lx = out->ly = out->rx = out->ry = -1; out->l2 = out->r2 = -1;
     pthread_mutex_lock(&lock);
@@ -416,7 +457,7 @@ int input_read(input_state_t *out) {
     int any = 0;
     for (int i = 0; i < nbinds; i++) {
         bind_t *b = &binds[i]; float v;
-        if (!value(b, &v)) continue;
+        if (b->player != player || !value(b, &v)) continue;
         any = 1;
         const char *c = b->control;
         int stick = !strncmp(c, "lx", 2) ? 0 : !strncmp(c, "ly", 2) ? 1 : !strncmp(c, "rx", 2) ? 2 : !strncmp(c, "ry", 2) ? 3 : -1;

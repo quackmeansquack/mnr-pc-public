@@ -14,6 +14,10 @@
  * controls: lx ly rx ry (sticks, full range), lx- lx+ ly- ly+ ... (one direction), l2 r2 (analog pressure + button),
  * cross circle square triangle l1 r1 start select up down left right l3 r3.
  *
+ * Split screen: "p2:cross | ..." binds for player 2 (p1: to p4:, no prefix = player 1), and "option | player2 | xpad2"
+ * picks where player 2's pad comes from: auto, xpad1..xpad4, own (only what is bound to them) or off (input.h).
+ * A device "054C:09CC/2" is the second connected controller of that model.
+ *
  * The keyboard: "control | keyboard | key | <Windows virtual key code>" binds a key to any of those controls
  * (e.g. "cross | keyboard | key | 90" for Z; several keys can share a control). "option | keys | 1" says the file
  * holds the whole keyboard layout, and the built-in one (host.c) is then switched off.
@@ -38,11 +42,25 @@
 static struct { float wheel_degrees, steer_lock, ffb, ffb_spring, ffb_damper; unsigned ffb_vid, ffb_pid; float steer_boost; } opt = {0, 0, 0, 40, 20, 0, 0, 0};
 static void ffb_start(void);
 
-typedef struct { char control[16]; unsigned vid, pid; int joy_index; int kind, index, invert; float dead; float lo, hi; } bind_t;
+typedef struct { char control[16]; int player, nth; unsigned vid, pid; int joy_index; int kind, index, invert; float dead; float lo, hi; } bind_t;
 enum { K_AXIS, K_BUTTON, K_POV, K_KEY };
-static bind_t binds[160];
+static bind_t binds[640];   /* (four players' worth) */
 static int nbinds = -1;
 static int custom_keys;   /* option keys: the keyboard layout comes from the file */
+static int player_src[INPUT_PLAYERS];   /* option player<n>: INPUT_SRC_* */
+/* "p2:cross" -> player 1 (0-based), control "cross"; no prefix: player 0 */
+static int split_player(char *control) {
+    if (control[0] == 'p' && control[1] >= '1' && control[1] <= '0' + INPUT_PLAYERS && control[2] == ':') {
+        int p = control[1] - '1'; memmove(control, control + 3, strlen(control + 3) + 1); return p;
+    }
+    return 0;
+}
+static int parse_source(const char *v) {
+    if (!strcmp(v, "own")) return INPUT_SRC_OWN;
+    if (!strcmp(v, "off")) return INPUT_SRC_OFF;
+    if (!strncmp(v, "xpad", 4) && v[4] >= '1' && v[4] <= '4' && !v[5]) return INPUT_SRC_XPAD + (v[4] - '1');
+    return INPUT_SRC_AUTO;
+}
 int mnr_key_down(int vk);   /* host.c: the key is down and the game's window has the keyboard */
 static struct { int present, xinput; unsigned vid, pid; JOYINFOEX st; } joys[16];
 static DWORD last_scan;
@@ -60,14 +78,15 @@ static void load_config(void) {
     FILE *f = fopen(path, "r");
     if (!f) { printf("[input] can't open %s\n", path); return; }
     char line[512];
-    while (fgets(line, sizeof line, f) && nbinds < 160) {
+    while (fgets(line, sizeof line, f) && nbinds < 640) {
         char *hash = strchr(line, '#'); if (hash) *hash = 0;
         char *field[8]; int n = 0; char *p = line;
         while (n < 8) { field[n++] = p; char *bar = strchr(p, '|'); if (!bar) break; *bar = 0; p = bar + 1; }
         for (int i = 0; i < n; i++) trim(field[i]);
         if (n >= 3 && !strcmp(field[0], "option")) {   /* option | name | value */
             const char *k = field[1]; float v = (float)atof(field[2]);
-            if (!strcmp(k, "wheel_degrees")) opt.wheel_degrees = v;
+            if (!strncmp(k, "player", 6) && k[6] >= '1' && k[6] <= '0' + INPUT_PLAYERS && !k[7]) player_src[k[6] - '1'] = parse_source(field[2]);
+            else if (!strcmp(k, "wheel_degrees")) opt.wheel_degrees = v;
             else if (!strcmp(k, "steer_lock")) opt.steer_lock = v;
             else if (!strcmp(k, "steer_boost")) opt.steer_boost = v;
             else if (!strcmp(k, "ffb")) opt.ffb = v;
@@ -80,13 +99,16 @@ static void load_config(void) {
         if (n < 4) continue;
         bind_t *b = &binds[nbinds];
         memset(b, 0, sizeof *b);
-        snprintf(b->control, sizeof b->control, "%s", field[0]);
+        char ctl[24]; snprintf(ctl, sizeof ctl, "%s", field[0]);
+        b->player = split_player(ctl);
+        snprintf(b->control, sizeof b->control, "%s", ctl);
         b->joy_index = -1;
         b->kind = !strcmp(field[2], "axis") ? K_AXIS : !strcmp(field[2], "button") ? K_BUTTON : !strcmp(field[2], "pov") ? K_POV : !strcmp(field[2], "key") ? K_KEY : -1;
         if (b->kind < 0) continue;
         if (b->kind == K_KEY) ;   /* the keyboard: no device */
         else if (field[1][0] == '#') b->joy_index = atoi(field[1] + 1);
         else if (sscanf(field[1], "%x:%x", &b->vid, &b->pid) != 2) continue;
+        else { const char *sl = strchr(field[1], '/'); b->nth = sl ? atoi(sl + 1) - 1 : 0; if (b->nth < 0) b->nth = 0; }   /* VID:PID/2: the second of that model */
         b->index = atoi(field[3]);
         if (b->kind == K_KEY && (b->index <= 0 || b->index > 255)) continue;
         b->invert = n > 4 ? atoi(field[4]) : 0;
@@ -98,7 +120,8 @@ static void load_config(void) {
     }
     fclose(f);
     printf("[input] %d control bindings from %s%s\n", nbinds, path, custom_keys ? " (with the keyboard layout)" : "");
-    if (!opt.ffb_vid) for (int i = 0; i < nbinds; i++) if (!strcmp(binds[i].control, "lx") && binds[i].vid) { opt.ffb_vid = binds[i].vid; opt.ffb_pid = binds[i].pid; break; }
+    for (int p = 0; p < INPUT_PLAYERS; p++) if (player_src[p]) printf("[input] player %d: %s\n", p + 1, player_src[p] == INPUT_SRC_OWN ? "own keys and controllers" : player_src[p] == INPUT_SRC_OFF ? "off" : "Xbox controller");
+    if (!opt.ffb_vid) for (int i = 0; i < nbinds; i++) if (!strcmp(binds[i].control, "lx") && binds[i].vid && !binds[i].player) { opt.ffb_vid = binds[i].vid; opt.ffb_pid = binds[i].pid; break; }
     if (opt.wheel_degrees > 0 && opt.steer_lock > 0) printf("[input] wheel %.0f degrees, full lock at %.0f\n", opt.wheel_degrees, opt.steer_lock);
     if (opt.ffb > 0) ffb_start();
 }
@@ -138,7 +161,8 @@ static void scan(void) {
 static int joy_for(const bind_t *b) {
     if (b->kind == K_KEY) return -1;
     if (b->joy_index >= 0) return b->joy_index < 16 && joys[b->joy_index].present ? b->joy_index : -1;
-    for (int id = 0; id < 16; id++) if (joys[id].present && joys[id].vid == b->vid && joys[id].pid == b->pid) return id;
+    int seen = 0;   /* the nth connected one of that model, in joystick id order (as the launcher lists them) */
+    for (int id = 0; id < 16; id++) if (joys[id].present && joys[id].vid == b->vid && joys[id].pid == b->pid && seen++ == b->nth) return id;
     return -1;
 }
 
@@ -169,13 +193,22 @@ static int value(const bind_t *b, float *v) {
 }
 
 /* Split screen: when a controller set up on the launcher's Controls page (a wheel, a PlayStation-style pad, ...) is
- * connected, it is player 1 and the first Xbox controller becomes player 2 (host.c) */
-int input_bound_present(void) {
+ * connected for a player, that player doesn't take an Xbox controller automatically (host.c gives it to the next one) */
+int input_bound_present(int player) {
     if (nbinds < 0) load_config();
     if (!nbinds) return 0;
     if (!last_scan || GetTickCount() - last_scan > 2000) scan();
-    for (int i = 0; i < nbinds; i++) { int id = joy_for(&binds[i]); if (id >= 0 && !joys[id].xinput) return 1; }
+    for (int i = 0; i < nbinds; i++) { if (binds[i].player != player) continue; int id = joy_for(&binds[i]); if (id >= 0 && !joys[id].xinput) return 1; }
     return 0;
+}
+int input_player_keys(int player) {
+    if (nbinds < 0) load_config();
+    for (int i = 0; i < nbinds; i++) if (binds[i].player == player && binds[i].kind == K_KEY) return 1;
+    return 0;
+}
+int input_player_source(int player) {
+    if (nbinds < 0) load_config();
+    return player >= 0 && player < INPUT_PLAYERS ? player_src[player] : INPUT_SRC_OFF;
 }
 int input_custom_keys(void) {
     if (nbinds < 0) load_config();
@@ -184,18 +217,23 @@ int input_custom_keys(void) {
 int input_control_keys(const char *control, int *vk, int max) {
     if (nbinds < 0) load_config();
     int n = 0;
-    for (int i = 0; i < nbinds && n < max; i++) if (binds[i].kind == K_KEY && !strcmp(binds[i].control, control)) vk[n++] = binds[i].index;
+    for (int i = 0; i < nbinds && n < max; i++) if (binds[i].kind == K_KEY && !binds[i].player && !strcmp(binds[i].control, control)) vk[n++] = binds[i].index;
     return n;
 }
-int input_read(input_state_t *out) {
+int input_read(int player, input_state_t *out) {
     memset(out, 0, sizeof *out);
     out->lx = out->ly = out->rx = out->ry = -1; out->l2 = out->r2 = -1;
     if (nbinds < 0) load_config();
     if (!nbinds) return 0;
     if (!last_scan || GetTickCount() - last_scan > 2000) scan();   /* devices plugged in later */
-    for (UINT id = 0; id < 16; id++) if (joys[id].present) {
-        joys[id].st.dwSize = sizeof joys[id].st; joys[id].st.dwFlags = JOY_RETURNALL;
-        if (joyGetPosEx(id, &joys[id].st) != JOYERR_NOERROR) joys[id].present = 0;
+    static DWORD polled;   /* (every player's read in one frame shares one poll of the devices) */
+    DWORD now = GetTickCount();
+    if (player == 0 || now - polled > 4) {
+        polled = now;
+        for (UINT id = 0; id < 16; id++) if (joys[id].present) {
+            joys[id].st.dwSize = sizeof joys[id].st; joys[id].st.dwFlags = JOY_RETURNALL;
+            if (joyGetPosEx(id, &joys[id].st) != JOYERR_NOERROR) joys[id].present = 0;
+        }
     }
     static const struct { const char *name; int word; unsigned bit; } btn[] = {
         {"select", 1, 0x01}, {"l3", 1, 0x02}, {"r3", 1, 0x04}, {"start", 1, 0x08}, {"up", 1, 0x10}, {"right", 1, 0x20}, {"down", 1, 0x40}, {"left", 1, 0x80},
@@ -204,7 +242,7 @@ int input_read(input_state_t *out) {
     int any = 0;
     for (int i = 0; i < nbinds; i++) {
         bind_t *b = &binds[i]; float v;
-        if (!value(b, &v)) continue;
+        if (b->player != player || !value(b, &v)) continue;
         any = 1;
         const char *c = b->control;
         int stick = !strncmp(c, "lx", 2) ? 0 : !strncmp(c, "ly", 2) ? 1 : !strncmp(c, "rx", 2) ? 2 : !strncmp(c, "ry", 2) ? 3 : -1;

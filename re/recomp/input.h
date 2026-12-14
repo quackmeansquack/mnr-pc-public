@@ -14,12 +14,22 @@ typedef struct {
  * 8 LB, 9 RB, 12 A, 13 B, 14 X, 15 Y; triggers 0..255; sticks -32768..32767, y up. host.c turns it into a DualShock 3. */
 typedef struct { uint16_t buttons; uint8_t lt, rt; int16_t lx, ly, rx, ry; } input_xpad_t;
 
-int input_read(input_state_t *out);   /* 1 when a bound controller is connected */
-int input_custom_keys(void);
-int input_control_keys(const char *control, int *vk, int max);   /* the keys the file binds to a control (count) */   /* the file holds the keyboard layout: the built-in keys are off */
-int input_bound_present(void);   /* a bound controller other than an Xbox one is connected (it is player 1) */
+/* Split screen: players 1-4 (player = 0..3). A binding line whose control is "p2:cross" belongs to player 2 (no prefix:
+ * player 1), so each player has their own keys and controllers. "option | player<n> | <source>" says where player n's
+ * pad comes from (input_player_source): auto (the next free Xbox-style controller, as before), xpad1..xpad4 (that Xbox
+ * controller / gamepad slot), own (only the keys and controllers bound to that player) or off. A device written
+ * "VID:PID/2" is the second connected controller of that model (two identical pads for two players). */
+#define INPUT_PLAYERS 4
+enum { INPUT_SRC_AUTO = 0, INPUT_SRC_OWN = 1, INPUT_SRC_OFF = 2, INPUT_SRC_XPAD = 16 /* + slot 0..3 */ };
+
+int input_read(int player, input_state_t *out);   /* 1 when a bound key or controller of that player is readable */
+int input_custom_keys(void);   /* the file holds the keyboard layout: the built-in keys (player 1) are off */
+int input_control_keys(const char *control, int *vk, int max);   /* the keys the file binds to a player 1 control (count) */
+int input_bound_present(int player);   /* a controller bound to that player (other than an Xbox one) is connected */
+int input_player_keys(int player);     /* that player has keys bound */
+int input_player_source(int player);   /* INPUT_SRC_* */
 
 #ifndef _WIN32   /* input_sdl.c */
 int input_sdl_key(int vk);   /* the Win32 virtual key is down and the game window has the keyboard (any thread) */
-int input_gamepad_read(unsigned slot, input_xpad_t *out);   /* slot 0/1: an SDL gamepad as an XInput state; 1 when connected */
+int input_gamepad_read(unsigned slot, input_xpad_t *out);   /* slot 0..3: an SDL gamepad as an XInput state; 1 when connected */
 #endif

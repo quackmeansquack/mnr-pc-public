@@ -2727,6 +2727,121 @@ static void osk_unload_async(ctx_t *c) {   /* (CellOskDialogCallbackReturnParam*
 }
 static void osk_abort(ctx_t *c) { osk_finish(1); RET(0); }
 
+/* ------------------------------------------------------------------ a save imported from a PS3 (the launcher's Save
+ * profiles > Import PS3 save): its game files are still encrypted as the console wrote them (protected files), with their
+ * keys in PARAM.PFD, which the launcher puts in <save>/PS3IMPORT/. On a PS3 the system decrypts protected files with the
+ * secure file ID the game passes in each file operation; here the first operation that carries it decrypts every file
+ * PARAM.PFD lists, in place, once. Each entry's key (64 bytes) is AES-128-CBC encrypted with the secure file ID (IV 0);
+ * the file is AES-128 per 16-byte block i: plain = AES_dec(key, block) ^ AES_enc(key, counter i), the counter's first 8
+ * bytes being i big endian. A file's last block is padded with zeros past its size (PARAM.PFD has the size): every
+ * file's padding must come out zero, or nothing is changed (a wrong key). The encrypted originals and PARAM.PFD are
+ * kept in PS3IMPORT (renamed PARAM.PFD.used): the folder is not listed to the game. */
+#include "fwaes.h"
+#define PS3_IMPORT_DIR "PS3IMPORT"
+static uint64_t be64p(const uint8_t *p) { uint64_t v = 0; for (int i = 0; i < 8; i++) v = v << 8 | p[i]; return v; }
+typedef struct { char name[66]; uint8_t key[64]; uint64_t size; } pfd_entry_t;
+/* the protected files PARAM.PFD lists (PARAM.SFO left out); -1 when there is no pending import or it is damaged */
+static int ps3_pfd_read(const char *hdir, pfd_entry_t *out, int max) {
+    char p[PLAT_PATH_MAX];
+    snprintf(p, sizeof p, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD", hdir); fs_ci_resolve(p, sizeof p);
+    FILE *f = fopen(p, "rb");
+    if (!f) return -1;
+    static uint8_t b[65536];
+    size_t n = fread(b, 1, sizeof b, f); fclose(f);
+    if (n < 0x78 || be64p(b) != 0x50464442 || (be64p(b + 8) != 3 && be64p(b + 8) != 4)) return -1;
+    uint64_t cap = be64p(b + 0x60), res = be64p(b + 0x68);
+    if (cap > 1024 || res > 1024 || 0x78 + cap * 8 + res * 272 > n) return -1;
+    const uint8_t *et = b + 0x78 + cap * 8;
+    int cnt = 0, guard = 0;
+    for (uint64_t h = 0; h < cap; h++)   /* each hash bucket chains its entries through their first u64 (res ends it) */
+        for (uint64_t idx = be64p(b + 0x78 + h * 8); idx < res && guard++ < 1024; idx = be64p(et + idx * 272)) {
+            const uint8_t *e = et + idx * 272;
+            char name[66]; memcpy(name, e + 8, 65); name[65] = 0;
+            if (!name[0] || !strcmp(name, "PARAM.SFO")) continue;
+            if (strchr(name, '/') || strchr(name, '\\') || strstr(name, "..") || cnt >= max) return -1;
+            memcpy(out[cnt].name, name, sizeof name); memcpy(out[cnt].key, e + 80, 64); out[cnt].size = be64p(e + 264);
+            if (out[cnt].size > (16u << 20)) return -1;
+            cnt++;
+        }
+    return cnt;
+}
+/* A pending import's real size of <name> (the files on disk are padded to 16 bytes): 1 and *size when PARAM.PFD lists it */
+static int ps3_pending_size(const char *hdir, const char *name, uint64_t *size) {
+    pfd_entry_t e[32]; int n = ps3_pfd_read(hdir, e, 32);
+    for (int i = 0; i < n; i++) if (!plat_stricmp(e[i].name, name)) { *size = e[i].size; return 1; }
+    return 0;
+}
+static void ps3_decrypt(const uint8_t key[16], int ctr_at, uint8_t *d, size_t len) {
+    fw_aes_t a; fw_aes_setkey(&a, key, 128);
+    for (size_t i = 0; i < len / 16; i++) {
+        uint8_t ctr[16] = {0}, k[16];
+        for (int j = 0; j < 8; j++) ctr[ctr_at + j] = (uint8_t)((uint64_t)i >> (56 - 8 * j));
+        fw_aes_encrypt_block(&a, ctr, k);
+        fw_aes_decrypt_block(&a, d + i * 16, d + i * 16);
+        for (int j = 0; j < 16; j++) d[i * 16 + j] ^= k[j];
+    }
+}
+/* 1 decrypted now, 0 nothing to do, -1 failed (left as it was) */
+static int ps3_import(const char *hdir, const uint8_t sfid[16], int log) {
+    pfd_entry_t e[32]; int n = ps3_pfd_read(hdir, e, 32);
+    if (n <= 0) return 0;
+    static const uint8_t zero[16];
+    if (!memcmp(sfid, zero, 16)) { printf("[savedata] imported PS3 save: the game gave no secure file ID, can't decrypt it\n"); return -1; }
+    uint8_t *data[32] = {0}; size_t len[32] = {0}; int ok = 1;
+    char p[PLAT_PATH_MAX];
+    for (int i = 0; i < n && ok; i++) {   /* read them all first */
+        snprintf(p, sizeof p, "%s" PSEP "%s", hdir, e[i].name); fs_ci_resolve(p, sizeof p);
+        FILE *f = fopen(p, "rb");
+        if (!f) { printf("[savedata] imported PS3 save: %s is missing\n", e[i].name); ok = 0; break; }
+        fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+        if (sz <= 0 || sz % 16 || (uint64_t)sz < e[i].size || (uint64_t)sz - e[i].size >= 16) { fclose(f); printf("[savedata] imported PS3 save: %s has the wrong size\n", e[i].name); ok = 0; break; }
+        len[i] = (size_t)sz; data[i] = malloc(len[i]);
+        if (!data[i] || fread(data[i], 1, len[i], f) != len[i]) ok = 0;
+        fclose(f);
+    }
+    int done = 0;
+    /* the layout above first; the other key slices and counter placements only if it fails (they cost nothing) */
+    for (int v = 0; ok && v < 8 && !done; v++) {
+        int slice = (v >> 1) * 16, ctr_at = v & 1 ? 8 : 0, good = 1;
+        uint8_t *plain[32] = {0};
+        for (int i = 0; i < n && good; i++) {
+            uint8_t ek[64]; memcpy(ek, e[i].key, 64);
+            static const uint8_t iv[16];
+            fw_aes_cbc_decrypt(sfid, 128, iv, ek, 64);
+            plain[i] = malloc(len[i]); if (!plain[i]) { good = 0; break; }
+            memcpy(plain[i], data[i], len[i]);
+            ps3_decrypt(ek + slice, ctr_at, plain[i], len[i]);
+            for (size_t k = e[i].size; k < len[i]; k++) if (plain[i][k]) { good = 0; break; }
+        }
+        if (good) {
+            char orig[PLAT_PATH_MAX], tmp[PLAT_PATH_MAX];
+            for (int i = 0; i < n; i++) {
+                snprintf(p, sizeof p, "%s" PSEP "%s", hdir, e[i].name); fs_ci_resolve(p, sizeof p);
+                snprintf(tmp, sizeof tmp, "%s.dec", p);
+                snprintf(orig, sizeof orig, "%s" PSEP PS3_IMPORT_DIR PSEP "%s", hdir, e[i].name);
+                FILE *f = fopen(tmp, "wb"); fs_ci_changed(tmp);
+                if (!f || fwrite(plain[i], 1, (size_t)e[i].size, f) != (size_t)e[i].size) { if (f) fclose(f); printf("[savedata] imported PS3 save: can't write %s\n", tmp); good = 0; break; }
+                fclose(f);
+                fsx_rename(p, orig);   /* keep the encrypted original */
+                fsx_rename(tmp, p);
+            }
+            if (good) {
+                char pfd[PLAT_PATH_MAX], used[PLAT_PATH_MAX];
+                snprintf(pfd, sizeof pfd, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD", hdir); fs_ci_resolve(pfd, sizeof pfd);
+                snprintf(used, sizeof used, "%s" PSEP PS3_IMPORT_DIR PSEP "PARAM.PFD.used", hdir);
+                fsx_rename(pfd, used);
+                printf("[savedata] imported PS3 save: decrypted %d files (variant %d)\n", n, v);
+                done = 1;
+            }
+        }
+        for (int i = 0; i < n; i++) free(plain[i]);
+        if (!good && v == 0 && log) printf("[savedata] imported PS3 save: the usual layout didn't fit, trying the others\n");
+    }
+    for (int i = 0; i < n; i++) free(data[i]);
+    if (!done && ok) printf("[savedata] imported PS3 save: the game's key doesn't open it (left encrypted)\n");
+    return done ? 1 : -1;
+}
+
 #define SD_PARAM_SIZE 1552   /* CellSaveDataSystemFileParam */
 static int savedata_log = -1;
 static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbuf, uint32_t fstat, uint32_t ffile, uint32_t userdata) {
@@ -2767,6 +2882,8 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
             while (fs_dir_next(h, &fd)) {
                 if (fd.is_dir || !plat_stricmp(fd.name, "PARAM.BIN")) continue;
                 nfiles++; total += (uint32_t)fd.size;   /* nFileSizeLow */
+                uint64_t real;   /* an imported PS3 save not yet decrypted: the files' sizes without their padding */
+                if (ps3_pending_size(hdir, fd.name, &real)) { total -= (uint32_t)fd.size; total += real; fd.size = real; }
                 if (list && nlist < list_max && strlen(fd.name) < 13) {   /* CellSaveDataFileStat {type, pad, u64 size, 3 times, name[13]} = 56 bytes */
                     uint32_t e = list + 56 * nlist++;
                     mem_zero(e, 56);
@@ -2804,6 +2921,11 @@ static void save_data_auto(ctx_t *c, int save, uint32_t dir_name, uint32_t setbu
          * "ICONS/ICON0.PNG", and refusing that ended every save before UP-OPS/UP-CREA ("corrupt save" on the next load) */
         const char *name = type >= 2 && type < 6 ? fixed[type] : nm ? (const char *)gp(nm) : NULL;
         if (!name || strchr(name, '/') || strchr(name, '\\') || strstr(name, "..")) { RET(0x8002b402); return; }
+        if (type == 0 && exists) {   /* a protected file (CELL_SAVEDATA_FILETYPE_SECUREFILE): the operation carries the game's secure
+                                      * file ID, which opens an imported PS3 save (once) */
+            static char tried[PLAT_PATH_MAX];
+            if (strcmp(tried, hdir)) { snprintf(tried, sizeof tried, "%s", hdir); ps3_import(hdir, gp(fset + 12), savedata_log); }
+        }
         snprintf(hp, sizeof hp, "%s" PSEP "%s", hdir, name); fs_ci_resolve(hp, sizeof hp);
         uint32_t done = 0;
         if (op == 0) {   /* READ */
@@ -4934,20 +5056,56 @@ static void hle_audio_port_close(ctx_t *c) { RET(audio_port_close(ARG32(0)) ? 0x
 static void hle_audio_set_level(ctx_t *c) { RET(audio_port_level(ARG32(0), (float)F(1)) ? 0x80310704 : 0); }
 static void net_ctl_get_state(ctx_t *c) { st_u32(ARG32(0), net_enabled ? 3 : 0); RET(0); }   /* IPObtained / Disconnected */
 /* cellPad: port 0 is a DualShock 3 driven by the keyboard (and the first XInput controller), read only while the console
- * window has focus; port 1, for split screen, is player 2's XInput controller (see xi_slot), connected only while one is plugged in.
+ * window has focus; ports 1-3, for split screen, are players 2-4 (see pad_assign), connected only while their controller is.
  * Arrows = d-pad and left stick, Enter = START, Backspace = SELECT, Z/Space = Cross, X = Circle,
  * A = Square, S = Triangle, Q/W = L1/R1, 1/2 = L2/R2. MNR_AUTOPRESS=1 taps Start, then Cross, every
  * 3 seconds (for headless runs). */
 typedef input_xpad_t xi_pad_t;   /* = XINPUT_GAMEPAD (input.h) */
 static int xinput_read(uint32_t slot, xi_pad_t *out);
-/* Which XInput slot a port reads: normally slot 0 is player 1 and slot 1 player 2; with a controller from the
- * launcher's Controls page connected (input.c), that one is player 1 and XInput slot 0 is player 2 */
-static int xi_slot(unsigned port) {
-    int bound = input_bound_present(); static int was = -1;
-    if (bound != was) { was = bound; printf("[pad] %s\n", bound ? "controller from the Controls page is player 1, the Xbox controller player 2" : "Xbox controllers: first is player 1, second player 2"); }
-    return port == 0 ? (bound ? -1 : 0) : (bound ? 0 : 1); }
-static int xinput_port(unsigned port, xi_pad_t *out) { int s = xi_slot(port); return s >= 0 && xinput_read((uint32_t)s, out); }
-static int pad2_fake(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_PAD2"); on = e && *e == '1'; } return on; }   /* tests */
+/* Which XInput slot (Xbox controller 1-4; SDL gamepads on Linux) each port reads, from the launcher's Controls page
+ * (option player<n>, input.h): "xpad<n>" takes that slot; "auto" takes the next slot nobody chose, in player order,
+ * unless a controller bound to that player on the Controls page (a wheel, a PlayStation-style pad) is connected; "own"
+ * and "off" take none. With nothing set up: Xbox controller 1 is player 1, 2 player 2 and so on; with a wheel for
+ * player 1, Xbox controller 1 is player 2. -1: no slot. */
+static void pad_assign(int slot[INPUT_PLAYERS]) {
+    int used[4] = {0}, src[INPUT_PLAYERS];
+    for (int p = 0; p < INPUT_PLAYERS; p++) {
+        src[p] = input_player_source(p); slot[p] = -1;
+        if (src[p] >= INPUT_SRC_XPAD && src[p] < INPUT_SRC_XPAD + 4) { slot[p] = src[p] - INPUT_SRC_XPAD; used[slot[p]] = 1; }
+    }
+    for (int p = 0, next = 0; p < INPUT_PLAYERS; p++) {
+        if (src[p] != INPUT_SRC_AUTO || input_bound_present(p)) continue;
+        while (next < 4 && used[next]) next++;
+        if (next < 4) { slot[p] = next; used[next] = 1; next++; }
+    }
+    static int was[INPUT_PLAYERS] = {-2, -2, -2, -2};
+    if (memcmp(was, slot, sizeof was)) {
+        memcpy(was, slot, sizeof was);
+        printf("[pad] Xbox controllers: player 1 takes %d, player 2 %d, player 3 %d, player 4 %d (0: none)\n", slot[0] + 1, slot[1] + 1, slot[2] + 1, slot[3] + 1);
+    }
+}
+static int xinput_port(unsigned port, xi_pad_t *out) {
+    int slot[INPUT_PLAYERS]; pad_assign(slot);
+    return port < INPUT_PLAYERS && slot[port] >= 0 && xinput_read((uint32_t)slot[port], out);
+}
+/* tests: MNR_PADS=<n> plugs in pads for players 2..n driven by the pad script's "p2".."p4" steps (MNR_PAD2=1 = MNR_PADS=2) */
+static int pad_fake(unsigned port) {
+    static int n = -1;
+    if (n < 0) { const char *e = getenv("MNR_PADS"), *e2 = getenv("MNR_PAD2"); n = e ? atoi(e) : e2 && *e2 == '1' ? 2 : 0; }
+    return port > 0 && (int)port < n;
+}
+/* port 1-3 has something to read: its Xbox controller, a controller bound to that player, its keys ("own"), or a test pad */
+static int pad_connected(unsigned port) {
+    if (port == 0) return 1;
+    if (port >= INPUT_PLAYERS) return 0;
+    if (pad_fake(port)) return 1;
+    int src = input_player_source((int)port);
+    if (src == INPUT_SRC_OFF) return 0;
+    xi_pad_t xp;
+    if (xinput_port(port, &xp)) return 1;
+    if (input_bound_present((int)port)) return 1;
+    return src == INPUT_SRC_OWN && input_player_keys((int)port);
+}
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2);
 static void pad_get_info2(ctx_t *c) {   /* CellPadInfo2 {max_connect, now_connect, system_info, port_status[7], port_setting[7], device_capability[7], device_type[7]} */
     uint32_t p = ARG32(0);
@@ -4955,13 +5113,16 @@ static void pad_get_info2(ctx_t *c) {   /* CellPadInfo2 {max_connect, now_connec
     st_u32(p, 7);
     st_u32(p + 12, 1);              /* port 0: CELL_PAD_STATUS_CONNECTED */
     st_u32(p + 12 + 56, 1 | 2);     /* PS3 conformity, pressure-sensitive */
-    xi_pad_t xp; int two = xinput_port(1, &xp) || pad2_fake();   /* port 1 (split screen): player 2's XInput controller */
-    static int had = -1;
-    if (two) { st_u32(p + 16, 1 | (had != 1 ? 2 : 0)); st_u32(p + 16 + 56, 1 | 2); }   /* (2: ASSIGN_CHANGES, just plugged in) */
-    else if (had == 1) st_u32(p + 16, 2);   /* just unplugged */
-    if (two != had) printf("[pad] second controller %s (port 1)\n", two ? "connected" : had < 0 ? "not connected" : "disconnected");
-    had = two;
-    st_u32(p + 4, 1 + two);
+    static int had[INPUT_PLAYERS] = {1, -1, -1, -1};
+    int now = 1;
+    for (unsigned port = 1; port < INPUT_PLAYERS; port++) {   /* players 2-4 (split screen) */
+        int on = pad_connected(port);
+        if (on) { st_u32(p + 12 + 4 * port, 1 | (had[port] != 1 ? 2 : 0)); st_u32(p + 12 + 56 + 4 * port, 1 | 2); now++; }   /* (2: ASSIGN_CHANGES, just plugged in) */
+        else if (had[port] == 1) st_u32(p + 12 + 4 * port, 2);   /* just unplugged */
+        if (on != had[port]) printf("[pad] player %u's controller %s (port %u)\n", port + 1, on ? "connected" : had[port] < 0 ? "not connected" : "disconnected", port);
+        had[port] = on;
+    }
+    st_u32(p + 4, (uint32_t)now);
     RET(0);
 }
 static int key(int vk);
@@ -4979,12 +5140,12 @@ static int key(int vk) {
 static int key(int vk) { return !osk_typing && input_sdl_key(vk); }   /* input_sdl.c: SDL keyboard state, while the window has focus */
 enum { VK_BACK = 0x08, VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28 };   /* the Win32 key codes mnr_key_down(vk) takes */
 #endif
-/* XInput (Xbox-layout controllers: slot 0 is player 1, slot 1 player 2 for split screen), loaded at runtime: buttons
+/* XInput (Xbox-layout controllers, slots 0-3: which player each is, see pad_assign), loaded at runtime: buttons
  * map by position (A = Cross, B = Circle, X = Square, Y = Triangle), LB/RB = L1/R1, triggers = L2/R2 (analog), Back = Select. */
 #ifdef _WIN32
 typedef struct { DWORD packet; xi_pad_t pad; } xi_state_t;
 static int xinput_read(uint32_t slot, xi_pad_t *out) {
-    static DWORD (WINAPI *get)(DWORD, xi_state_t *); static int tried; static DWORD next_try[2];
+    static DWORD (WINAPI *get)(DWORD, xi_state_t *); static int tried; static DWORD next_try[4];
     if (!tried) {
         tried = 1;
         if (getenv("MNR_NO_XINPUT")) return 0;   /* test runs: a controller in use elsewhere must not drive them */
@@ -4992,14 +5153,14 @@ static int xinput_read(uint32_t slot, xi_pad_t *out) {
         if (!m) m = LoadLibraryA("xinput9_1_0.dll");
         if (m) get = (DWORD (WINAPI *)(DWORD, xi_state_t *))GetProcAddress(m, "XInputGetState");
     }
-    if (!get || slot > 1 || plat_tick_ms32() < next_try[slot]) return 0;
+    if (!get || slot > 3 || plat_tick_ms32() < next_try[slot]) return 0;
     xi_state_t st;
     if (get(slot, &st) != 0) { next_try[slot] = plat_tick_ms32() + 1000; return 0; }   /* not connected: poll again in a second */
     *out = st.pad;
     return 1;
 }
 #else
-static int xinput_read(uint32_t slot, xi_pad_t *out) { return slot <= 1 && input_gamepad_read(slot, out); }   /* input_sdl.c: SDL gamepads, same values as XInput */
+static int xinput_read(uint32_t slot, xi_pad_t *out) { return slot <= 3 && input_gamepad_read(slot, out); }   /* input_sdl.c: SDL gamepads, same values as XInput */
 #endif
 static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualShock 0..255 (y down = 255), with a dead zone */
     if (v > -7849 && v < 7849) return 0x80;
@@ -5008,8 +5169,9 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
 }
 /* MNR_PAD_SCRIPT="<s>:<buttons>;<s>:<buttons>;..." (tests): at <s> seconds after the clock starts (MNR_PAD_SCRIPT_AFTER,
  * or the first pad read), press <buttons> for 150 ms: '+'-joined names up down left right start select x o sq tri l1 r1
- * l2 r2 l3 r3, "hold<ms>" to make that press longer, "shot" for a screenshot (shot_<flip>.bmp), "p2" for player 2's pad
- * (split screen; MNR_PAD2=1 plugs it in). While a script runs, MNR_AUTOPRESS stays quiet.
+ * l2 r2 l3 r3, "hold<ms>" to make that press longer, "shot" for a screenshot (shot_<flip>.bmp), "p2" "p3" "p4" for that
+ * player's pad (split screen; MNR_PADS=<n> plugs in pads up to player n, MNR_PAD2=1 player 2's). While a script runs,
+ * MNR_AUTOPRESS stays quiet.
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
  * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
  * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). */
@@ -5042,7 +5204,7 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
                     {"left", 0x80, 0}, {"down", 0x40, 0}, {"right", 0x20, 0}, {"up", 0x10, 0}, {"start", 0x08, 0}, {"select", 0x01, 0}, {"l3", 0x02, 0}, {"r3", 0x04, 0},
                     {"sq", 0, 0x80}, {"x", 0, 0x40}, {"o", 0, 0x20}, {"tri", 0, 0x10}, {"r1", 0, 0x08}, {"l1", 0, 0x04}, {"r2", 0, 0x02}, {"l2", 0, 0x01}};
                 if (!strcmp(t, "shot")) { ev[n].shot = 1; continue; }
-                if (!strcmp(t, "p2")) { ev[n].port = 1; continue; }
+                if (t[0] == 'p' && t[1] >= '2' && t[1] <= '4' && !t[2]) { ev[n].port = (unsigned)(t[1] - '1'); continue; }   /* p2-p4: that player's pad */
                 if (!strncmp(t, "hold", 4)) { ev[n].ms = (unsigned)atoi(t + 4); continue; }
                 for (unsigned k = 0; k < sizeof names / sizeof names[0]; k++) if (!strcmp(t, names[k].nm)) { ev[n].b1 |= names[k].b1; ev[n].b2 |= names[k].b2; }
             }
@@ -5157,14 +5319,19 @@ static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp,
 static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 button[64]}) */
     uint32_t d = ARG32(1);
     mem_zero(d, 0x84);
-    if (ARG32(0) == 1) {   /* player 2: the second controller only (MNR_PAD2=1, tests: a pad driven by the script's "p2" steps) */
+    uint32_t port = ARG32(0);
+    if (port >= 1 && port < INPUT_PLAYERS) {   /* players 2-4: their Xbox controller, their Controls-page keys and controllers
+                                                * (MNR_PADS / MNR_PAD2, tests: a pad driven by the script's "p2".."p4" steps) */
+        static int said[INPUT_PLAYERS]; if (!said[port]++) printf("[pad] the game reads player %u's pad (port %u)\n", port + 1, port);
+        if (input_player_source((int)port) == INPUT_SRC_OFF && !pad_fake(port)) { RET(0); return; }
         xi_pad_t xp; unsigned s1 = 0, s2 = 0;
-        static int said; if (!said++) printf("[pad] the game reads player 2's pad (port 1)\n");
-        if (xinput_port(1, &xp)) pad_write(d, 0, 0, &xp, NULL);
-        else if (pad2_fake()) { pad_script(1, &s1, &s2); pad_write(d, s1, s2, NULL, NULL); }
+        int xi = xinput_port(port, &xp);
+        input_state_t js; int jy = input_read((int)port, &js);
+        if (pad_fake(port)) pad_script(port, &s1, &s2);
+        if (xi || jy || pad_fake(port)) pad_write(d, s1, s2, xi ? &xp : NULL, jy ? &js : NULL);
         RET(0); return;
     }
-    if (ARG32(0) != 0) { RET(0); return; }
+    if (port != 0) { RET(0); return; }
     static int autopress = -1;
     if (autopress < 0) { const char *e = getenv("MNR_AUTOPRESS"); autopress = e && *e == '1'; }
     unsigned d1 = 0, d2 = 0;
@@ -5226,7 +5393,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
         else if (t >= 1500 && t < 1700) d2 |= 0x40;
     }
     xi_pad_t xp; int xi = xinput_port(0, &xp);
-    input_state_t js; int jy = input_read(&js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
+    input_state_t js; int jy = input_read(0, &js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
     pad_write(d, d1, d2, xi ? &xp : NULL, jy ? &js : NULL);
     RET(0);
 }

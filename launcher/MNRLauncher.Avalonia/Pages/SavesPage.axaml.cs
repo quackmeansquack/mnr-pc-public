@@ -41,6 +41,40 @@ public partial class SavesPage : UserControl, IRefresh
 
     async void New_Click(object? sender, RoutedEventArgs e) => await Make(null);
 
+    /// <summary>Imports a save copied off a PS3 (a zip, or the save's folder) into a new profile. The save is checked first
+    /// (SaveImport.Read: only a PS3 save's files, nothing else); the game decrypts it the first time it loads it.</summary>
+    async void ImportPs3_Click(object? sender, RoutedEventArgs e)
+    {
+        string? path;
+        var files = await Dialogs.OpenFiles("Import a PS3 save (zip)", new[] { ("PS3 save (zip)", new[] { "*.zip" }) });
+        if (files.Count > 0) path = files[0];
+        else
+        {
+            if (!await Dialogs.Confirm("No zip picked. Pick the save's folder instead (BCUS98167, holding PARAM.SFO and PARAM.PFD)?", "Import PS3 save")) return;
+            path = await Dialogs.OpenFolder("The PS3 save's folder");
+        }
+        if (string.IsNullOrEmpty(path)) return;
+        Ps3Save save;
+        try { save = SaveImport.Read(path); }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException)
+        { await Dialogs.Message("This can't be imported:\n\n" + ex.Message, "Import PS3 save", DialogIcon.Warning); return; }
+        var name = await Dialogs.Ask("Import PS3 save", $"“{save.Title}” ({save.Detail}).\nIt becomes a new profile; your other saves aren't touched.\n\nName of the new profile:", "PS3 save");
+        if (string.IsNullOrWhiteSpace(name)) return;
+        try
+        {
+            var dir = Profiles.Create(name, null);
+            try { SaveImport.Install(save, dir); }
+            catch { try { Directory.Delete(dir, true); } catch (Exception) { } throw; }
+            if (await Dialogs.Confirm($"Imported into “{Path.GetFileName(dir)}”. The game finishes the import the first time it loads this save.\n\nUse this profile now?", "Import PS3 save") && !await GameRunningWarning())
+            {
+                SaveBackup.Active(MainWindow.Settings, "before-switch");
+                MainWindow.Settings.ActiveProfile = Path.GetFileName(dir); MainWindow.Settings.Save();
+            }
+        }
+        catch (Exception ex) { await Dialogs.Message(ex.Message, "Couldn't import the save", DialogIcon.Error); }
+        Refresh();
+    }
+
     /// <summary>Creates a manual backup zip of the selected profile (or the currently active one) in launcher/data/save_backups.
     /// Backups are also made automatically before updates and profile switches.</summary>
     async void Backup_Click(object? sender, RoutedEventArgs e)
