@@ -1517,6 +1517,21 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
         if (n || sk || wt) printf("[perf]   shaders: %ld compiled (%.0f ms), %ld draws skipped while compiling, %ld draws waited\n", n, us / 1000.0, sk, wt);
     }
 }
+/* MNR_PERF_RACE=<delay s>,<length s> (benchmarks): one "[perf] race" line for the frames from <delay> to <delay + length>
+ * seconds after the race began (default length 60), so menus and loading don't count */
+static perf_win_t perf_r; static int perf_r_state; static double perf_r_at, perf_r_len;
+static void perf_race(double now, int ms) {
+    if (!perf_r_state) {
+        const char *e = getenv("MNR_PERF_RACE"); perf_r_state = e ? 1 : -1;
+        if (e) { const char *c = strchr(e, ','); perf_r_at = atof(e); perf_r_len = c ? atof(c + 1) : 60; }
+    }
+    if (perf_r_state == 1 && race_began) { perf_r_at += now; perf_r_state = 2; }
+    if (perf_r_state == 2 && now >= perf_r_at) { perf_start(&perf_r, now); perf_r_state = 3; }
+    else if (perf_r_state == 3) {
+        perf_r.hist[ms]++; perf_r.frames++;
+        if (now - perf_r.t0 >= perf_r_len) { perf_report(&perf_r, now, "race"); perf_r_state = 4; fflush(stdout); }
+    }
+}
 void perf_frame(void) {   /* each displayed frame (present.c): frame times as seen on screen */
     static double last;
     double now = perf_now();
@@ -1526,6 +1541,7 @@ void perf_frame(void) {   /* each displayed frame (present.c): frame times as se
         int ms = (int)((now - last) * 1000.0); if (ms > 255) ms = 255;
         perf_w.hist[ms]++; perf_w.frames++; perf_s.hist[ms]++; perf_s.frames++;
         if (now - perf_w.t0 >= 30) { perf_report(&perf_w, now, "last"); perf_start(&perf_w, now); }
+        if (perf_r_state >= 0) perf_race(now, ms);
     }
     last = now;
     plat_rwlock_unlock(&perf_lock);
@@ -4329,6 +4345,64 @@ static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at) {
     call_guest(c, 0x001B24A4u);
     return (uint32_t)c->r[3];
 }
+/* Single-player Hot Lap times go to the server. The game uploads a lap only from its own Time Trial (NetGhostManager:
+ * UploadLocalGhost, 0x4E11BC, once the race's ghost is recorded); a Hot Lap (race type 4) from Quick Race sets up no
+ * ghost, so its time stayed on the PC. When the race ends (0x4A84A4, "RACE FINISHED", before the results screen) the
+ * local player's best lap is sent the way UploadLocalGhost sends one: 0x7E9528(web service [0x137D74C], 0x21 =
+ * ONLINE_HOT_SEAT_RACE, track, character, kart, f1 lap, ghost data 0 / size 0; stack +0x74 the result callback (the
+ * .opd of OnUploadLocalGhost, 0x4E110C, which only logs and clears the ghost manager's pending upload) and +0x7C its
+ * context), so it reaches single_player_games/create_finish_and_post_stats.xml. The server keeps the player's best:
+ * on the daily Hot Lap board for today's Hot Lap track, on the track's Time Trial board otherwise (which also feeds the
+ * Community Hot Laps booth). Only with one local player, no other PC's karts, not in career, signed in; tracks the
+ * server doesn't know are refused there. MNR_HOTLAP_UPLOAD=0 turns it off; =any (tests) counts any single-player race.
+ * Race setup = player +0x1E0: race type +0x2B8, track +0x2D0, split screen +0x2EF, career +0x2F7. Player: type +344
+ * (1 local, 2 another PC's, 3 AI, 4 ghost), kart object +20, character / kart creation 0x4791E8(player, 0 / 1); race
+ * component (type at 0x14F3D10): best lap +676. */
+void prehook_race_finished(ctx_t *c) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("MNR_HOTLAP_UPLOAD"); on = !(e && *e == '0') + (e && !strcmp(e, "any")); }
+    if (!on || (lks_race != 2 && on < 2)) return;   /* (=any, tests: any single-player race counts) */
+    uint32_t me = 0; int locals = 0, remotes = 0;
+    for (int i = 0; i < 42; i++) {
+        uint32_t p = lks_player(i); if (!p) continue;
+        uint32_t t = ld_u32(p + 344);
+        if (t == 1) { locals++; if (!me) me = p; } else if (t == 2) remotes++;
+    }
+    if (!me || locals != 1 || remotes) { if (on == 2) printf("[hotlap] race end not uploaded: %d local, %d remote players\n", locals, remotes); return; }
+    uint32_t setup = ld_u32(me + 0x1E0);
+    if (setup < 0x10000 || (ld_u32(setup + 0x2B8) != 4 && on < 2) || ld_u8(setup + 0x2EF) || ld_u8(setup + 0x2F7)) {
+        static int nlog; if (on == 2 && nlog++ < 4) printf("[hotlap] race end not uploaded: setup 0x%08x\n", setup);
+        return;
+    }
+    uint32_t track = ld_u32(setup + 0x2D0);
+    ctx_t sv = *c;
+    c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    uint32_t comp = lks_component(c, ld_u32(me + 20), 0x014F3D10u);
+    float lap = comp >= 0x10000 ? ld_f32(comp + 676) : -1.f;
+    static uint32_t last_track; static float last_lap;   /* one upload per race end */
+    if (!(lap > 0.f && lap < 3000.f) || (int32_t)track <= 0 || (track == last_track && lap == last_lap)) {
+        if (on == 2) printf("[hotlap] race end not uploaded: lap %.3f, track %u\n", lap, track);
+        *c = sv; return;
+    }
+    uint32_t ws = ld_u32(0x0137D74Cu);
+    int ready = ld_u8(0x0137D729u) && ws >= 0x10000;
+    if (ready) { c->r[3] = ws; call_guest(c, 0x007DD1CCu); ready = (uint32_t)c->r[3] && ld_u8(ws + 4) && !ld_u8(ws + 0xD0); }
+    if (!ready) { printf("[hotlap] lap %.3f on track %u not uploaded: not signed in to the server\n", lap, track); *c = sv; return; }
+    c->r[3] = me; c->r[4] = 0; call_guest(c, 0x004791E8u); uint32_t chr = (uint32_t)c->r[3];
+    c->r[3] = me; c->r[4] = 1; call_guest(c, 0x004791E8u); uint32_t kart = (uint32_t)c->r[3];
+    uint32_t sp = (uint32_t)c->r[1];
+    st_u32(sp + 0x70, 0); st_u32(sp + 0x74, 0x00EDB2C8u);              /* OnUploadLocalGhost (.opd) */
+    st_u32(sp + 0x78, 0); st_u32(sp + 0x7C, ld_u32(0x0137D78Cu));      /* its context: the ghost manager */
+    c->r[3] = ws; c->r[4] = 0x21; c->r[5] = track; c->r[6] = chr; c->r[7] = kart; c->r[8] = 0;
+    c->r[9] = 0; c->r[10] = 0; F(1) = lap;
+    call_guest(c, 0x007E9528u);
+    int sent = (int)(uint32_t)c->r[3];
+    *c = sv;
+    last_track = track; last_lap = lap;
+    printf("[hotlap] lap %.3f on track %u (character %u, kart %u): %s\n", lap, track, chr, kart,
+           sent ? "sent to the server" : "the request could not be made");
+}
+
 static uint32_t lks_hidden[64]; static int lks_nhidden;   /* render components hidden this race */
 /* Character head portraits: the game opens <id>_<NAME>_HEAD_SMALL.PNG (128x128) for each racer as a race loads, from
  * DATA/ROM/CHARACTER or a creation folder; the paths are kept by the creation id (the file name's first 8 hex digits). */

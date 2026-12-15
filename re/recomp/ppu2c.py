@@ -89,6 +89,16 @@ class Translator:
         self.names = {a: n for a, n, _ in funcs}
         self.stub_names = stub_names  # import stub address -> 'Library::name'
         self.unhandled = {}
+        # Guest memory as its own restrict pointer (gm.h): each function's body gets the guest memory base as a second
+        # restrict parameter, so the compiler knows guest loads and stores never touch the register file (*c). With
+        # only c restrict, a pointer loaded from the global guest_mem could have been c (c escapes into every call),
+        # so every guest store made it reload the registers and keep every XER_CA/CR store. MNR_PPU_NOALIAS=0: the old code.
+        self.gm = os.environ.get('MNR_PPU_NOALIAS', '1') != '0'
+
+    def back(self, a, target):
+        """Before a branch back to an earlier instruction of the function: a compiler barrier (gm mode), so every loop
+        iteration reads guest memory again (spin-waits on a flag another thread sets) as it did before."""
+        return 'GM_BARRIER(); ' if self.gm and target <= a else ''
 
     # --- per-instruction emission (returns C statement string)
     def cr0(self, expr):
@@ -367,6 +377,8 @@ class Translator:
                 if fxm & (0x80 >> i):
                     m |= 0xF << (28 - 4 * i)
             return f'c->cr = (c->cr & ~0x{m:x}u) | ((uint32_t){R(rs)} & 0x{m:x}u);'
+        if xo in (598, 854) and self.gm:   # sync / lwsync / eieio: the compiler keeps memory accesses on their side
+            return 'GM_BARRIER(); /* sync */'
         if xo in (54, 86, 246, 278, 470, 598, 854, 982):  # dcbst dcbf dcbtst dcbt dcbi sync eieio icbi
             return '/* cache/sync */'
         if xo == 1014:  # dcbz: zero a 128-byte cache line
@@ -520,7 +532,7 @@ class Translator:
                 return f'c->lr = 0x{a + 4:x}; ' + self.call_to(target, a)
             if fn.entry <= target < fn.end and target != fn.entry:
                 fn.labels.add(target)
-                return f'goto L_{target:08x};'
+                return f'{self.back(a, target)}goto L_{target:08x};'
             return self.call_to(target, a) + ' return;'
         if op == 16:  # bc
             bo, bi = bits(w, 6, 10), bits(w, 11, 15)
@@ -532,6 +544,8 @@ class Translator:
                 return f'if ({cond}) {{ c->lr = 0x{a + 4:x}; {self.call_to(target, a)} }}'
             if fn.entry <= target < fn.end and target != fn.entry:
                 fn.labels.add(target)
+                if self.back(a, target):
+                    return f'if ({cond}) {{ GM_BARRIER(); goto L_{target:08x}; }}'
                 return f'if ({cond}) goto L_{target:08x};'
             return f'if ({cond}) {{ {self.call_to(target, a)} return; }}'
         if op == 19:
@@ -590,6 +604,12 @@ class Translator:
         native = self.native_hooks.get(fn.entry)
         name = f'f_{fn.entry:08x}_orig' if native else f'f_{fn.entry:08x}'
         lines = [f'void {name}(ctx_t *restrict c) {{ /* {fn.name} */', f'  FN_ENTER(0x{fn.entry:x});']
+        if self.gm:   # the body takes guest memory as its own restrict pointer (see __init__ and gm.h)
+            b = f'b_{fn.entry:08x}'
+            lines = [f'static void {b}(ctx_t *restrict c, uint8_t *restrict gm);',
+                     f'void {name}(ctx_t *restrict c) {{ {b}(c, guest_mem); }}',
+                     f'static void {b}(ctx_t *restrict c, uint8_t *restrict gm) {{ /* {fn.name} */',
+                     f'  GM_CAPTURE(); FN_ENTER(0x{fn.entry:x});']
         if native:   # the host version (which may call the original to check itself)
             lines = [f'void {native}(ctx_t *c);', f'void {name}(ctx_t *restrict c);',
                      f'void f_{fn.entry:08x}(ctx_t *c) {{ /* {fn.name}: native {native} (hooks.txt) */ {native}(c); }}'] + lines
@@ -615,7 +635,7 @@ class Translator:
             lines.append(f'  f_{fn.end:08x}(c);')
         lines.append('  return;')
         if fn.has_bctr:
-            lines.append(' jump_ctr: switch ((uint32_t)c->ctr) {')
+            lines.append(' jump_ctr: ' + ('GM_BARRIER(); ' if self.gm else '') + 'switch ((uint32_t)c->ctr) {')
             lines.extend(f'  case 0x{addr:x}: goto L_{addr:08x};' for addr, _ in body)
             lines.append(f'  default: dispatch(c, (uint32_t)c->ctr, 0x{fn.entry:x}); return; }}')
         lines.append('}')
@@ -762,12 +782,13 @@ def main():
 
     write_if_changed('decls.h', '#pragma once\n#include "runtime.h"\n' +
                      ''.join(f'void f_{a:08x}(ctx_t *c);\n' for a in order))
+    write_if_changed('gm.h', GM_H)
     per_file = 600
     names_out = set()
     for i in range(0, len(order), per_file):
         name = f'recomp_{i // per_file:03d}.c'
         names_out.add(name)
-        write_if_changed(name, '#include "decls.h"\n\n' + ''.join(
+        write_if_changed(name, '#include "decls.h"\n' + ('#include "gm.h"\n' if tr.gm else '') + '\n' + ''.join(
             tr.translate(Fn(a, end_of[a], names[a])) + '\n\n' for a in order[i:i + per_file]))
     for old in os.listdir(outdir):
         if old.startswith('recomp_') and old.endswith('.c') and old not in names_out:
@@ -784,6 +805,49 @@ def main():
         top = sorted(tr.unhandled.items(), key=lambda kv: -kv[1])[:20]
         print('untranslated (opcode, xo): count ->', top)
 
+
+GM_H = r'''/* Written by ppu2c.py. Included by the recomp_*.c files after decls.h (MNR_PPU_NOALIAS, on by default): every
+ * function body has guest memory as its own restrict pointer gm, and its guest loads and stores go through it.
+ * The compiler then knows they never touch the register file (*c, the other restrict pointer). Rules that keep
+ * this correct: gm escapes at entry (GM_CAPTURE), so every call may still read and write guest memory; every
+ * backward branch and sync is a compiler barrier (GM_BARRIER), so loops read guest memory again on each pass.
+ * The runtime.h helpers (vmx.h, lwarx/stwcx) keep using the global guest_mem: always correct, just not faster. */
+#pragma once
+static inline uint8_t  gm_ld_u8(uint8_t *gm, uint32_t a)    { return gm[a]; }
+static inline uint16_t gm_ld_u16(uint8_t *gm, uint32_t a)   { uint16_t v; memcpy(&v, gm + a, 2); return __builtin_bswap16(v); }
+static inline uint32_t gm_ld_u32(uint8_t *gm, uint32_t a)   { uint32_t v; memcpy(&v, gm + a, 4); return __builtin_bswap32(v); }
+static inline uint64_t gm_ld_u64(uint8_t *gm, uint32_t a)   { uint64_t v; memcpy(&v, gm + a, 8); return __builtin_bswap64(v); }
+static inline uint32_t gm_ld_u32le(uint8_t *gm, uint32_t a) { uint32_t v; memcpy(&v, gm + a, 4); return v; }
+static inline uint16_t gm_ld_u16le(uint8_t *gm, uint32_t a) { uint16_t v; memcpy(&v, gm + a, 2); return v; }
+static inline float    gm_ld_f32(uint8_t *gm, uint32_t a)   { uint32_t v = gm_ld_u32(gm, a); float f; memcpy(&f, &v, 4); return f; }
+static inline void gm_st_u8(uint8_t *gm, uint32_t a, uint64_t v)    { gm[a] = (uint8_t)v; }
+static inline void gm_st_u16(uint8_t *gm, uint32_t a, uint64_t v)   { uint16_t x = __builtin_bswap16((uint16_t)v); memcpy(gm + a, &x, 2); }
+static inline void gm_st_u32(uint8_t *gm, uint32_t a, uint64_t v)   { uint32_t x = __builtin_bswap32((uint32_t)v); memcpy(gm + a, &x, 4); }
+static inline void gm_st_u64(uint8_t *gm, uint32_t a, uint64_t v)   { uint64_t x = __builtin_bswap64(v); memcpy(gm + a, &x, 8); }
+static inline void gm_st_u32le(uint8_t *gm, uint32_t a, uint64_t v) { uint32_t x = (uint32_t)v; memcpy(gm + a, &x, 4); }
+static inline void gm_st_u16le(uint8_t *gm, uint32_t a, uint64_t v) { uint16_t x = (uint16_t)v; memcpy(gm + a, &x, 2); }
+static inline void gm_st_f32(uint8_t *gm, uint32_t a, float f)      { uint32_t v; memcpy(&v, &f, 4); gm_st_u32(gm, a, v); }
+#define ld_u8(a)      gm_ld_u8(gm, (uint32_t)(a))
+#define ld_u16(a)     gm_ld_u16(gm, (uint32_t)(a))
+#define ld_s16(a)     ((int16_t)gm_ld_u16(gm, (uint32_t)(a)))
+#define ld_u32(a)     gm_ld_u32(gm, (uint32_t)(a))
+#define ld_s32(a)     ((int64_t)(int32_t)gm_ld_u32(gm, (uint32_t)(a)))
+#define ld_u64(a)     gm_ld_u64(gm, (uint32_t)(a))
+#define ld_u32le(a)   gm_ld_u32le(gm, (uint32_t)(a))
+#define ld_u16le(a)   gm_ld_u16le(gm, (uint32_t)(a))
+#define ld_f32(a)     gm_ld_f32(gm, (uint32_t)(a))
+#define st_u8(a, v)    gm_st_u8(gm, (uint32_t)(a), (v))
+#define st_u16(a, v)   gm_st_u16(gm, (uint32_t)(a), (v))
+#define st_u32(a, v)   gm_st_u32(gm, (uint32_t)(a), (v))
+#define st_u64(a, v)   gm_st_u64(gm, (uint32_t)(a), (v))
+#define st_u32le(a, v) gm_st_u32le(gm, (uint32_t)(a), (v))
+#define st_u16le(a, v) gm_st_u16le(gm, (uint32_t)(a), (v))
+#define st_f32(a, f)   gm_st_f32(gm, (uint32_t)(a), (f))
+#define mem_zero(a, n) memset(gm + (uint32_t)(a), 0, (n))
+#define gp(a)          (gm + (uint32_t)(a))
+#define GM_CAPTURE()   __asm__ volatile("" : : "r"(gm))
+#define GM_BARRIER()   __asm__ volatile("" : : : "memory")
+'''
 
 IMPORT_LIBS = {'cellJpgEnc', 'cellPngEnc', 'cellPngDec', 'cellGcmSys', 'cellSysutil', 'sys_fs', 'cellSysmodule',
                'cellSync', 'cellGame', 'sys_net', 'cellNetCtl', 'cellRtc', 'sceNp', 'cellSpurs', 'sys_io',

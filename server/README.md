@@ -71,6 +71,11 @@ the extra race types the PC version offers:
   network: who is online, creation counts by type, the archive's packs, accounts.
 - **Logging** of friends' creation and leaderboard requests, to look into an empty Download list.
 
+It also changes two of PLGarage's own files, so that a single-player Hot Lap's time is stored (the PC game sends it
+at the race's end; a Hot Lap records no ghost): the ghost file is optional in
+`GameResources/MNR.single_player_game.create_finish_and_post_stats.xml`, and `GamesController`'s
+`PostSinglePlayerGameStats` takes a score without one (no ghost saved; a player's existing ghost is kept).
+
 ## Setting it up
 
 Tested on Ubuntu 26.04 under WSL1 on Windows 10 (the PC that hosts runs it), and on Ubuntu 24.04 on a Google Cloud

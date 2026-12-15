@@ -11,6 +11,12 @@ Stock PLGarage (github.com/jackcaver/PLGarage) gets new files only; nothing of i
   GameServer/GameResources/mnrpc.tags.xml           the game's creation keyword tags (DATA/CREATIONKEYWORDTAGS.XML)
   GameServer/GameResources/mnrpc.profanity.xml      the game's chat filter (DATA/PROFANITYFILTER.XML)
 The two XML files come from your own game copy: this repository holds no game files.
+Two stock files get small changes, so that a single-player Hot Lap's time (which has no ghost) is stored:
+  GameServer/GameResources/MNR.single_player_game.create_finish_and_post_stats.xml
+      the ghost file (game_player_stats[ghost_car_data]) is optional: the game sends nothing for a parameter its
+      request description marks required
+  GameServer/Controllers/Common/GamesController.cs
+      PostSinglePlayerGameStats takes a score without a ghost: none is saved, and a player's existing ghost is left
 """
 import os
 import sys
@@ -36,6 +42,59 @@ def find(folder, name):
     sys.exit(f'{name} is not in {folder}: is that the game\'s DATA folder (PS3_GAME/USRDIR/DATA)?')
 
 
+def ghost_optional(game):
+    path = os.path.join(game, 'GameResources', 'MNR.single_player_game.create_finish_and_post_stats.xml')
+    if not os.path.isfile(path):
+        print('not there (skipped)', path)
+        return
+    text = open(path, encoding='utf-8').read()
+    old = '<param name="game_player_stats[ghost_car_data]" type="file" required="true" />'
+    if old in text:
+        open(path, 'w', encoding='utf-8', newline='').write(text.replace(old, old.replace('"true"', '"false"')))
+        print('changed', path)
+    else:
+        print('ghost file not marked required (left as it is)', path)
+
+
+def no_ghost_scores(game):
+    path = os.path.join(game, 'Controllers', 'Common', 'GamesController.cs')
+    raw = open(path, 'rb').read()
+    nl = '\r\n' if b'\r\n' in raw else '\n'
+    text = raw.decode('utf-8')
+    if 'HasGhost' in text:
+        print('already changed', path)
+        return
+    L = nl.join
+    reps = [
+        (L(['            if (session.IsMNR)',
+            '            {',
+            '                game_player_stats.ghost_car_data.OpenReadStream().CopyTo(GhostData);']),
+         L(['            bool HasGhost = game_player_stats.ghost_car_data != null;   // (MNR PC: a single-player Hot Lap sends no ghost)',
+            '            if (session.IsMNR && HasGhost)',
+            '            {',
+            '                game_player_stats.ghost_car_data.OpenReadStream().CopyTo(GhostData);'])),
+        (L(['                if (SaveGhost)',
+            '                    score.GhostCarDataMD5 = GhostDataMD5;']),
+         L(['                if (SaveGhost && (HasGhost || !session.IsMNR))   // (no ghost sent: the player\'s ghost is left as it is)',
+            '                    score.GhostCarDataMD5 = GhostDataMD5;'])),
+        ('                    GhostCarDataMD5 = GhostDataMD5,',
+         '                    GhostCarDataMD5 = session.IsMNR && !HasGhost ? null : GhostDataMD5,'),
+        (L(['            if (session.IsMNR && SaveGhost)',
+            '            {',
+            '                GhostData.Position = 0;']),
+         L(['            if (session.IsMNR && SaveGhost && HasGhost)',
+            '            {',
+            '                GhostData.Position = 0;'])),
+    ]
+    for old, new in reps:
+        if text.count(old) != 1:
+            sys.exit(f'{path}: a text to change is not there exactly once (a different PLGarage version?):\n{old}')
+    for old, new in reps:
+        text = text.replace(old, new)
+    open(path, 'wb').write(text.encode('utf-8'))
+    print('changed', path)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -49,6 +108,8 @@ def main():
     put(os.path.join(HERE, 'plgarage', 'MnrPcController.cs'), os.path.join(game, 'Controllers', 'MnrPc', 'MnrPcController.cs'))
     put(find(data, 'CREATIONKEYWORDTAGS.XML'), os.path.join(game, 'GameResources', 'mnrpc.tags.xml'))
     put(find(data, 'PROFANITYFILTER.XML'), os.path.join(game, 'GameResources', 'mnrpc.profanity.xml'))
+    ghost_optional(game)
+    no_ghost_scores(game)
     print('Done. Now rebuild PLGarage (see README.md, step 5).')
 
 
