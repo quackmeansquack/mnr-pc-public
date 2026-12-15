@@ -45,9 +45,23 @@ public sealed class WinmmDevices : IJoysticks, IMicrophones
             if (joyGetPosEx(id, ref st) != 0) continue;
             if (joyGetDevCapsW(id, out var caps, (uint)Marshal.SizeOf<JOYCAPSW>()) != 0) continue;
             list.Add(new JoystickInfo((int)id, caps.wMid, caps.wPid, OemName(caps.wMid, caps.wPid) ?? caps.szPname,
-                (int)Math.Min(caps.wNumAxes, 6), (int)caps.wNumButtons, (caps.wCaps & 0x10 /* JOYCAPS_HASPOV */) != 0 ? 1 : 0));
+                AxisSpan(caps), (int)caps.wNumButtons, (caps.wCaps & 0x10 /* JOYCAPS_HASPOV */) != 0 ? 1 : 0));
         }
         return last = list;
+    }
+
+    /// <summary>How many of winmm's axes X Y Z R U V to show and listen to: up to the last one the device has. wNumAxes
+    /// is only a count, and winmm's axes aren't filled in order: a pad with its right stick on HID Rx/Ry (many
+    /// DirectInput gamepads) has X, Y, U and V - wNumAxes 4, but the right stick is axes 5 and 6, which the page then
+    /// never looked at. X and Y are always there; Z, R, U and V by JOYCAPS_HASZ / HASR / HASU / HASV.</summary>
+    static int AxisSpan(JOYCAPSW caps)
+    {
+        int span = 2;
+        if ((caps.wCaps & 0x1) != 0) span = 3;   // JOYCAPS_HASZ
+        if ((caps.wCaps & 0x2) != 0) span = 4;   // JOYCAPS_HASR
+        if ((caps.wCaps & 0x4) != 0) span = 5;   // JOYCAPS_HASU
+        if ((caps.wCaps & 0x8) != 0) span = 6;   // JOYCAPS_HASV
+        return Math.Max(span, (int)Math.Min(caps.wNumAxes, 6));
     }
 
     /// <summary>The device's real name ("Logitech G HUB G920 Driving Force Racing Wheel USB"): winmm itself reports a driver name.</summary>

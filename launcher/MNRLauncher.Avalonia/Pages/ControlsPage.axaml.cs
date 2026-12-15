@@ -283,7 +283,7 @@ public partial class ControlsPage : UserControl, IRefresh
                     moving = (d.Index, i, m.rest, ext);
                     if (Math.Abs((long)now - m.rest) < 6000 || (DateTime.Now - listenStart).TotalSeconds > 6) { FinishAxis(d, i, m.rest, ext); return; }
                 }
-                else if (moving == null && Math.Abs((long)now - rest) > 20000) moving = (d.Index, i, rest, now);
+                else if (moving == null && Math.Abs((long)now - rest) > 9000) moving = (d.Index, i, rest, now);   // (some pads' sticks cover only part of the axis's range)
             }
         }
     }
@@ -294,7 +294,13 @@ public partial class ControlsPage : UserControl, IRefresh
         var r = listening!;
         bool full = r.Def.Axis && r.Def.Id is "lx" or "ly" or "rx" or "ry";
         var b = new Core.Binding { Control = r.Def.Id, Device = ControlMap.DeviceKey(d, devices), Kind = "axis", Index = axis };
-        if (full) { b.Low = 0; b.High = 65535; b.Invert = extreme < rest; b.Deadzone = 0.04; }   // moved right/down: should rise
+        long reach = Math.Abs((long)extreme - rest);
+        if (full && reach < 26000)
+        {   // a stick that only covers part of the range (or rests off-centre): its range is what it reached, both ways
+            // around where it rests, so the game still sees full deflection and the centre where the stick rests
+            b.Low = Math.Max(0, rest - reach); b.High = Math.Min(65535, rest + reach); b.Invert = extreme < rest; b.Deadzone = 0.06;
+        }
+        else if (full) { b.Low = 0; b.High = 65535; b.Invert = extreme < rest; b.Deadzone = 0.04; }   // moved right/down: should rise
         else { b.Low = rest; b.High = extreme; b.Deadzone = 0.05; }                            // pedal: rest -> fully pressed
         Add(b);
     }
