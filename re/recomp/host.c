@@ -3873,11 +3873,14 @@ static const char lks_lua[] =
     "  local function logic(kart, id, modeData)\n"
     "    local h = mnrHotLap\n"
     "    local started = GameplayIsRaceStarted(kart)\n"
-    "    if started then h.started = true elseif h.started then h.done = {} h.started = false end\n"
+    "    if started then h.started = true elseif h.started then h.done = {} h.saved = false h.started = false end\n"
     "    if h.done[kart] then return true end\n"
     "    local r = orig(kart, id, modeData)\n"
+    "    local lap = started and not r and GameplayGetJustFinishedLap(kart, id)\n"
+    /* the player's lap is over (the game's logic ends a one-lap race itself): its ghost is kept for the upload */
+    "    if (r or lap) and mnrHotLapGhost and not h.saved and GameplayIsPlayerNum(kart, 0) then h.saved = true GameplaySavePlayerGhost(kart, id) end\n"
     "    if r then return r end\n"
-    "    if started and GameplayGetJustFinishedLap(kart, id) then\n"
+    "    if lap then\n"
     "      h.done[kart] = true h.n = h.n + 1\n"
     "      GameplaySetRaceFinished(kart, id, true)\n"
     "      return true\n"
@@ -3894,6 +3897,29 @@ static const char lks_lua[] =
     "if mnrHotLapLogic ~= nil and GameModeStartupList ~= nil then\n"
     "  GameModeList.HotSeat = mnrHotLapLogic\n"
     "  if modeStartup ~= nil and modeStartup == GameModeStartupList.HotSeat then gameMode = mnrHotLapLogic end\n"
+    "end\n"
+    /* Hot Lap ghosts, single player: after the Hot Lap setup, ghosts are set up as the Time Trial setup does (ghosts
+     * on; the player's kart downloads the board's best and a mid-rank ghost, and races them with its own), and the Hot
+     * Lap logic above saves the player's ghost at the end of the lap. mnrHotLapGhosts is set by the host while the setup
+     * runs (its GameplayInitDriver call, see prehook_gameplay_init_driver): true only offline with one local player.
+     * (The Hot Lap setup hides the other karts only online, where it stays as it was.) */
+    "if mnrHotLapSetup == nil and GameModeStartupList ~= nil and GameModeStartupList.HotSeat ~= nil then\n"
+    "  local hs = GameModeStartupList.HotSeat\n"
+    "  function mnrHotLapSetup(kart)\n"
+    "    mnrHotLapGhosts = false\n"
+    "    local r = hs(kart)\n"
+    "    mnrHotLapGhost = mnrHotLapGhosts == true\n"
+    "    if mnrHotLapGhost then\n"
+    "      GameplayInitGhost(kart)\n"
+    "      if GameplayIsPlayerNum(kart, 0) then\n"
+    "        GameplayDownloadGhostsForPlayersTrack(kart)\n"
+    "        bestGhost = 0 midGhost = 1 myGhost = 2\n"
+    "        GameplayLoadGhost(myGhost) GameplayLoadGhost(bestGhost) GameplayLoadGhost(midGhost)\n"
+    "      end\n"
+    "    end\n"
+    "    return r\n"
+    "  end\n"
+    "  GameModeStartupList.HotSeat = mnrHotLapSetup\n"
     "end\n"
     /* Time Trial: the other PC's karts get their laps timed for the board (mnrWatchLap) */
     "if mnrTimeTrialLogic == nil and GameModeList ~= nil and GameModeList.TimeTrial ~= nil then\n"
@@ -4004,8 +4030,17 @@ static int pcst_on(void) {
     return on;
 }
 /* from prehook_game_printf (every game log call, logging on or off): f = the format, arguments in r4.. */
+static volatile int game_online;   /* in an online game room or its race (from the game's state changes, status file or not) */
 static void pcst_log(ctx_t *c, const char *f) {
-    if ((f[0] != 'G' && f[0] != 'K' && f[0] != '[') || !pcst_on()) return;
+    if (f[0] != 'G' && f[0] != 'K' && f[0] != '[') return;
+    if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
+        const char *s = f + 9; if (*s == '_') s++; if (!strncmp(s, "Kart_", 5)) s += 5;
+        if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
+        else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
+                 || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
+                 || !strncmp(s, "EnterShopCentral", 16)) game_online = 0;
+    } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) game_online = 1;
+    if (!pcst_on()) return;
     #define PCST_ARG(k) ((uint32_t)c->r[3 + (k)] ? (const char *)gp((uint32_t)c->r[3 + (k)]) : "")
     if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
         const char *s = f + 9; if (*s == '_') s++; if (!strncmp(s, "Kart_", 5)) s += 5;
@@ -4048,6 +4083,30 @@ static void pcst_mode(const char *m) {
     pcst_give(); pcst_dirty = 1;
 }
 
+/* The race setup being played (the game's 0x471EC8() +0x7D4, its +0x24; the player's +0x1E0 is the same object):
+ * race type +0x2B8, track +0x2D0, split screen +0x2EF, career +0x2F7. 0 when there is none. */
+static uint32_t race_setup_now(ctx_t *c) {
+    ctx_t sv = *c;
+    call_guest(c, 0x00471EC8u);
+    uint32_t g = (uint32_t)c->r[3], s = 0;
+    if (g >= 0x10000) { s = ld_u32(g + 0x7D4); s = s >= 0x10000 ? ld_u32(s + 0x24) : 0; }
+    *c = sv;
+    return s >= 0x10000 ? s : 0;
+}
+/* Hot Lap ghosts (see mnrHotLapSetup in lks_lua): sets the Lua global mnrHotLapGhosts while the Hot Lap setup runs, true
+ * offline (game_online), not split screen, not career. MNR_HOTLAP_GHOSTS=0 turns them off. */
+static void hotlap_ghosts_flag(ctx_t *c, uint32_t L, uint32_t name) {
+    static const char yes[] = "mnrHotLapGhosts = true", no[] = "mnrHotLapGhosts = false";
+    static volatile uint32_t ysrc, nsrc; static int off = -1;
+    if (off < 0) { const char *e = getenv("MNR_HOTLAP_GHOSTS"); off = e && *e == '0'; }
+    if (!ysrc) { nsrc = gstrdup(no, sizeof no - 1); PLAT_FENCE(); ysrc = gstrdup(yes, sizeof yes - 1); }
+    uint32_t s = race_setup_now(c);
+    int on = !off && s && !game_online && !ld_u8(s + 0x2EF) && !ld_u8(s + 0x2F7);
+    static int nlog; if (nlog++ < 4) printf("[hotlap] ghosts %s (online %d, split %u, career %u)\n",
+        on ? "on" : "off", game_online, s ? ld_u8(s + 0x2EF) : 0, s ? ld_u8(s + 0x2F7) : 0);
+    if (on) lua_run_chunk(c, L, ysrc, sizeof yes - 1, name, NULL, 0);
+    else lua_run_chunk(c, L, nsrc, sizeof no - 1, name, NULL, 0);
+}
 /* (log) which mode's setup is running: GameplayUpdateLoop has just set the globals gameMode and modeStartup */
 static const char mode_name_lua[] =
     "local n = '?' if GameModeStartupList ~= nil then for k, v in pairs(GameModeStartupList) do if v == modeStartup then n = k end end end "
@@ -4082,6 +4141,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
         thug_race = !strncmp(m, "ThugRace", 8);
         tt_race = !strncmp(m, "TimeTrial", 9) || !strncmp(m, "HotSeat", 7);   /* (Hot Lap) */
         if (tt_race) tt_setup(c);
+        if (!strncmp(m, "HotSeat", 7)) hotlap_ghosts_flag(c, L, name);
     }
     *c = saved;
 }
@@ -4349,7 +4409,8 @@ static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at) {
  * UploadLocalGhost, 0x4E11BC, once the race's ghost is recorded); a Hot Lap (race type 4) from Quick Race sets up no
  * ghost, so its time stayed on the PC. When the race ends (0x4A84A4, "RACE FINISHED", before the results screen) the
  * local player's best lap is sent the way UploadLocalGhost sends one: 0x7E9528(web service [0x137D74C], 0x21 =
- * ONLINE_HOT_SEAT_RACE, track, character, kart, f1 lap, ghost data 0 / size 0; stack +0x74 the result callback (the
+ * ONLINE_HOT_SEAT_RACE, track, character, kart, f1 lap, r9/r10 the lap's ghost data / size (0 when none was
+ * recorded; see mnrHotLapSetup); stack +0x74 the result callback (the
  * .opd of OnUploadLocalGhost, 0x4E110C, which only logs and clears the ghost manager's pending upload) and +0x7C its
  * context), so it reaches single_player_games/create_finish_and_post_stats.xml. The server keeps the player's best:
  * on the daily Hot Lap board for today's Hot Lap track, on the track's Time Trial board otherwise (which also feeds the
@@ -4358,20 +4419,44 @@ static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at) {
  * Race setup = player +0x1E0: race type +0x2B8, track +0x2D0, split screen +0x2EF, career +0x2F7. Player: type +344
  * (1 local, 2 another PC's, 3 AI, 4 ghost), kart object +20, character / kart creation 0x4791E8(player, 0 / 1); race
  * component (type at 0x14F3D10): best lap +676. */
+/* Ghosts whose data never came (a board time without a ghost file: the game doesn't read the board's ghost MD5, so it
+ * tries a download for every row): their kart keeps the board's best lap (OnGhostRacerComponentsAttached sets the race
+ * component's +676), so the results listed them, first, with a race time of 0:00.000. Before the results, such a
+ * ghost's best lap is cleared. Records: the ghost manager [0x137D78C] +0x14 + 4 * type (0 best, 1 mid-rank, 2 the
+ * player's own): lap +0x18, data size +0x20. Ghost karts: player type 4. */
+static void ghosts_without_data(ctx_t *c) {
+    uint32_t gm_ = ld_u32(0x0137D78Cu); if (gm_ < 0x10000) return;
+    for (int t = 0; t < 3; t++) {
+        uint32_t rec = ld_u32(gm_ + 0x14 + 4 * (uint32_t)t);
+        if (rec < 0x10000 || ld_u32(rec + 0x20)) continue;
+        float lap = ld_f32(rec + 0x18); if (!(lap > 0.f)) continue;
+        for (int i = 0; i < 42; i++) {
+            uint32_t p = lks_player(i); if (!p || ld_u32(p + 344) != 4) continue;
+            uint32_t comp = lks_component(c, ld_u32(p + 20), 0x014F3D10u);
+            if (comp < 0x10000 || ld_f32(comp + 676) != lap) continue;
+            st_u32(comp + 676, 0);
+            printf("[ghosts] %.32s: no ghost data, left out of the results\n", (const char *)gp(p + 348));
+        }
+    }
+}
 void prehook_race_finished(ctx_t *c) {
+    if (tt_race) { ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15; ghosts_without_data(c); *c = sv; }
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_HOTLAP_UPLOAD"); on = !(e && *e == '0') + (e && !strcmp(e, "any")); }
     if (!on || (lks_race != 2 && on < 2)) return;   /* (=any, tests: any single-player race counts) */
-    uint32_t me = 0; int locals = 0, remotes = 0;
+    int why = on == 2 || lks_race == 2;   /* say why a Hot Lap (or, =any, any race) isn't uploaded */
+    uint32_t me = 0; int locals = 0, remotes = 0; char types[128] = ""; size_t tn = 0;
     for (int i = 0; i < 42; i++) {
         uint32_t p = lks_player(i); if (!p) continue;
         uint32_t t = ld_u32(p + 344);
+        if (tn < sizeof types - 8) tn += snprintf(types + tn, sizeof types - tn, " %u", t);
         if (t == 1) { locals++; if (!me) me = p; } else if (t == 2) remotes++;
     }
-    if (!me || locals != 1 || remotes) { if (on == 2) printf("[hotlap] race end not uploaded: %d local, %d remote players\n", locals, remotes); return; }
+    if (!me || locals != 1 || remotes) { if (why) printf("[hotlap] race end not uploaded: %d local, %d remote players (types%s)\n", locals, remotes, types); return; }
     uint32_t setup = ld_u32(me + 0x1E0);
     if (setup < 0x10000 || (ld_u32(setup + 0x2B8) != 4 && on < 2) || ld_u8(setup + 0x2EF) || ld_u8(setup + 0x2F7)) {
-        static int nlog; if (on == 2 && nlog++ < 4) printf("[hotlap] race end not uploaded: setup 0x%08x\n", setup);
+        static int nlog; if (why && nlog++ < 4) printf("[hotlap] race end not uploaded: setup 0x%08x (race type %u)\n", setup,
+            setup >= 0x10000 ? ld_u32(setup + 0x2B8) : 0);
         return;
     }
     uint32_t track = ld_u32(setup + 0x2D0);
@@ -4381,7 +4466,7 @@ void prehook_race_finished(ctx_t *c) {
     float lap = comp >= 0x10000 ? ld_f32(comp + 676) : -1.f;
     static uint32_t last_track; static float last_lap;   /* one upload per race end */
     if (!(lap > 0.f && lap < 3000.f) || (int32_t)track <= 0 || (track == last_track && lap == last_lap)) {
-        if (on == 2) printf("[hotlap] race end not uploaded: lap %.3f, track %u\n", lap, track);
+        if (why) printf("[hotlap] race end not uploaded: lap %.3f, track %u\n", lap, track);
         *c = sv; return;
     }
     uint32_t ws = ld_u32(0x0137D74Cu);
@@ -4390,16 +4475,25 @@ void prehook_race_finished(ctx_t *c) {
     if (!ready) { printf("[hotlap] lap %.3f on track %u not uploaded: not signed in to the server\n", lap, track); *c = sv; return; }
     c->r[3] = me; c->r[4] = 0; call_guest(c, 0x004791E8u); uint32_t chr = (uint32_t)c->r[3];
     c->r[3] = me; c->r[4] = 1; call_guest(c, 0x004791E8u); uint32_t kart = (uint32_t)c->r[3];
+    /* The lap's ghost, when the Hot Lap recorded one (mnrHotLapSetup / GameplaySavePlayerGhost): the ghost manager's local
+     * record (+28), as UploadLocalGhost reads it: track +12, data +28, size +32, ready +36. It is sent here and marked
+     * sent, so the results screen doesn't upload it again as a Time Trial. */
+    uint32_t gm_ = ld_u32(0x0137D78Cu), rec = gm_ >= 0x10000 ? ld_u32(gm_ + 28) : 0, gdata = 0, gsize = 0;
+    if (rec >= 0x10000 && ld_u8(rec + 36) && ld_u32(rec + 12) == track) {
+        gdata = ld_u32(rec + 28); gsize = ld_u32(rec + 32);
+        if (gdata < 0x10000 || gsize == 0 || gsize > (4u << 20)) gdata = gsize = 0;
+    }
     uint32_t sp = (uint32_t)c->r[1];
     st_u32(sp + 0x70, 0); st_u32(sp + 0x74, 0x00EDB2C8u);              /* OnUploadLocalGhost (.opd) */
-    st_u32(sp + 0x78, 0); st_u32(sp + 0x7C, ld_u32(0x0137D78Cu));      /* its context: the ghost manager */
+    st_u32(sp + 0x78, 0); st_u32(sp + 0x7C, gm_);                      /* its context: the ghost manager */
     c->r[3] = ws; c->r[4] = 0x21; c->r[5] = track; c->r[6] = chr; c->r[7] = kart; c->r[8] = 0;
-    c->r[9] = 0; c->r[10] = 0; F(1) = lap;
+    c->r[9] = gdata; c->r[10] = gsize; F(1) = lap;
     call_guest(c, 0x007E9528u);
     int sent = (int)(uint32_t)c->r[3];
     *c = sv;
+    if (sent && gsize) st_u8(rec + 36, 0);
     last_track = track; last_lap = lap;
-    printf("[hotlap] lap %.3f on track %u (character %u, kart %u): %s\n", lap, track, chr, kart,
+    printf("[hotlap] lap %.3f on track %u (character %u, kart %u, ghost %u bytes): %s\n", lap, track, chr, kart, gsize,
            sent ? "sent to the server" : "the request could not be made");
 }
 

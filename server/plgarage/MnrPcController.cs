@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using GameServer.Models;
+using GameServer.Models.GameBrowser;
 using GameServer.Models.PlayerData;
 using GameServer.Models.PlayerData.PlayerCreations;
 using GameServer.Utils;
@@ -72,8 +73,9 @@ namespace GameServer.Controllers.MnrPc
     /// Hot Lap race on any other track is stored there too (Bombd reports it as ONLINE_HOT_SEAT_RACE), and PLGarage's
     /// board doesn't filter by track: the Modspot's Hot Lap booth then mixes tracks. Every 30 seconds this moves such times
     /// to that track's Time Trial board (703), keeping each player's best lap, which is what PLGarage already does with a
-    /// single-player Hot Lap on another track (create_finish_and_post_stats).</summary>
-    public sealed class MnrPcHotLapBoard : Microsoft.Extensions.Hosting.BackgroundService
+    /// single-player Hot Lap on another track (create_finish_and_post_stats). A moved time keeps its ghost: the ghost file
+    /// moves from the Hot Lap folder to the Time Trial one, where the game downloads a Time Trial board's ghosts.</summary>
+    public sealed class MnrPcHotLapBoard(IUGCStorage storage) : Microsoft.Extensions.Hosting.BackgroundService
     {
         protected override async Task ExecuteAsync(System.Threading.CancellationToken stop)
         {
@@ -87,7 +89,27 @@ namespace GameServer.Controllers.MnrPc
             }
         }
 
-        static void Tidy()
+        /// <summary>A moved Hot Lap time's ghost: from ghost_car_data/ONLINE_HOT_SEAT_RACE to ONLINE_TIME_TRIAL_RACE (same
+        /// platform, track and player). False when it has none or it can't be moved.</summary>
+        bool MoveGhost(Score s)
+        {
+            if (string.IsNullOrEmpty(s.GhostCarDataMD5)) return false;
+            try
+            {
+                using var src = storage.LoadGhostCarData(GameType.ONLINE_HOT_SEAT_RACE, s.Platform, s.SubKeyId, s.PlayerId);
+                if (src == null) return false;
+                var data = new MemoryStream();
+                src.CopyTo(data);
+                if (data.Length == 0) return false;
+                data.Position = 0;
+                storage.SaveGhostCarData(GameType.ONLINE_TIME_TRIAL_RACE, s.Platform, s.SubKeyId, s.PlayerId, data);
+                storage.RemoveGhostCarData(GameType.ONLINE_HOT_SEAT_RACE, s.Platform, s.SubKeyId, s.PlayerId);
+                return true;
+            }
+            catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] ghost of player {s.PlayerId} on {s.SubKeyId} not moved: {e.Message}"); return false; }
+        }
+
+        void Tidy()
         {
             var hot = GameServer.Implementation.Common.ContentUpdates.ReadHotlapData();
             if (hot == null || hot.TrackId == 0) return;
@@ -98,12 +120,13 @@ namespace GameServer.Controllers.MnrPc
             {
                 var tt = db.Scores.FirstOrDefault(t => t.IsMNR && t.SubGroupId == 703 && t.SubKeyId == s.SubKeyId
                     && t.PlayerId == s.PlayerId && t.Platform == s.Platform);
-                if (tt == null) { s.SubGroupId = 703; s.GhostCarDataMD5 = null; continue; }   // its ghost (if any) is stored as a Hot Lap one
+                if (tt == null) { s.SubGroupId = 703; if (!MoveGhost(s)) s.GhostCarDataMD5 = null; continue; }
                 if (s.BestLapTime > 0 && (tt.BestLapTime <= 0 || s.BestLapTime < tt.BestLapTime))
                 {
                     tt.BestLapTime = s.BestLapTime; tt.FinishTime = s.FinishTime; tt.Points = s.Points;
                     tt.CharacterIdx = s.CharacterIdx; tt.KartIdx = s.KartIdx;
                     tt.UpdatedAt = s.UpdatedAt;
+                    tt.GhostCarDataMD5 = MoveGhost(s) ? s.GhostCarDataMD5 : null;   // (no ghost of this lap: none rather than a slower lap's)
                 }
                 db.Scores.Remove(s);
             }

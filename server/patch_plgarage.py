@@ -16,7 +16,9 @@ Two stock files get small changes, so that a single-player Hot Lap's time (which
       the ghost file (game_player_stats[ghost_car_data]) is optional: the game sends nothing for a parameter its
       request description marks required
   GameServer/Controllers/Common/GamesController.cs
-      PostSinglePlayerGameStats takes a score without a ghost: none is saved, and a player's existing ghost is left
+      PostSinglePlayerGameStats takes a score without a ghost: none is saved, and a player's existing ghost is left;
+      and a Hot Lap on a track other than today's is turned into a Time Trial before the player's score is looked up
+      (stock PLGarage did it only for a new score, so a second such Hot Lap added a second score)
 """
 import os
 import sys
@@ -95,6 +97,34 @@ def no_ghost_scores(game):
     print('changed', path)
 
 
+def hotlap_lookup(game):
+    """A single-player Hot Lap on a track other than today's is stored as a Time Trial: that's decided before the
+    player's score is looked up (stock PLGarage decides it only when adding a new score, so a second Hot Lap on that
+    track looked on the Hot Lap board, found nothing, and added another Time Trial score for the same player)."""
+    path = os.path.join(game, 'Controllers', 'Common', 'GamesController.cs')
+    raw = open(path, 'rb').read()
+    nl = '\r\n' if b'\r\n' in raw else '\n'
+    text = raw.decode('utf-8')
+    if 'before the score is looked up' in text:
+        print('already changed (Hot Lap lookup)', path)
+        return
+    L = nl.join
+    conv = L(['                if (session.IsMNR && game.game_type == GameType.ONLINE_HOT_SEAT_RACE && game.track_idx != hotlap.TrackId)',
+              '                    game.game_type = GameType.ONLINE_TIME_TRIAL_RACE;', '', ''])
+    at = L(['            if (!session.IsMNR)',
+            '            {',
+            '                score = database.Scores.FirstOrDefault(match => match.PlayerId == game.host_player_id'])
+    new = L(['            // (MNR PC) a Hot Lap on a track other than today\'s is a Time Trial: before the score is looked up',
+             '            if (session.IsMNR && game.game_type == GameType.ONLINE_HOT_SEAT_RACE && game.track_idx != hotlap.TrackId)',
+             '                game.game_type = GameType.ONLINE_TIME_TRIAL_RACE;', at])
+    for old in (conv, at):
+        if text.count(old) != 1:
+            sys.exit(f'{path}: a text to change is not there exactly once (a different PLGarage version?):\n{old}')
+    text = text.replace(conv, '').replace(at, new)
+    open(path, 'wb').write(text.encode('utf-8'))
+    print('changed (Hot Lap lookup)', path)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -110,6 +140,7 @@ def main():
     put(find(data, 'PROFANITYFILTER.XML'), os.path.join(game, 'GameResources', 'mnrpc.profanity.xml'))
     ghost_optional(game)
     no_ghost_scores(game)
+    hotlap_lookup(game)
     print('Done. Now rebuild PLGarage (see README.md, step 5).')
 
 
