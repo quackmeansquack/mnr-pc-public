@@ -3873,8 +3873,11 @@ static const char lks_lua[] =
     "  local function logic(kart, id, modeData)\n"
     "    local h = mnrHotLap\n"
     "    local started = GameplayIsRaceStarted(kart)\n"
-    "    if started then h.started = true elseif h.started then h.done = {} h.saved = false h.started = false end\n"
+    "    if started then h.started = true elseif h.started then h.done = {} h.saved = false h.started = false mnrHotLapDNF = false end\n"
     "    if h.done[kart] then return true end\n"
+    /* every player's kart is in (the host sets mnrHotLapDNF, see hotlap_humans_in): the AI karts still on their lap are
+     * finished without one, which the results show as DNF */
+    "    if mnrHotLapDNF and started then h.done[kart] = true h.n = h.n + 1 GameplaySetRaceFinished(kart, id, true) return true end\n"
     "    local r = orig(kart, id, modeData)\n"
     "    local lap = started and not r and GameplayGetJustFinishedLap(kart, id)\n"
     /* the player's lap is over (the game's logic ends a one-lap race itself): its ghost is kept for the upload */
@@ -3906,7 +3909,7 @@ static const char lks_lua[] =
     "if mnrHotLapSetup == nil and GameModeStartupList ~= nil and GameModeStartupList.HotSeat ~= nil then\n"
     "  local hs = GameModeStartupList.HotSeat\n"
     "  function mnrHotLapSetup(kart)\n"
-    "    mnrHotLapGhosts = false\n"
+    "    mnrHotLapGhosts = false mnrHotLapDNF = false\n"
     "    local r = hs(kart)\n"
     "    mnrHotLapGhost = mnrHotLapGhosts == true\n"
     "    if mnrHotLapGhost then\n"
@@ -4095,6 +4098,7 @@ static uint32_t race_setup_now(ctx_t *c) {
 }
 /* Hot Lap ghosts (see mnrHotLapSetup in lks_lua): sets the Lua global mnrHotLapGhosts while the Hot Lap setup runs, true
  * offline (game_online), not split screen, not career. MNR_HOTLAP_GHOSTS=0 turns them off. */
+static uint32_t hl_fin[64]; static int hl_nfin, hl_dnf;   /* Hot Lap: the race components finished this race; AI DNF'd */
 static void hotlap_ghosts_flag(ctx_t *c, uint32_t L, uint32_t name) {
     static const char yes[] = "mnrHotLapGhosts = true", no[] = "mnrHotLapGhosts = false";
     static volatile uint32_t ysrc, nsrc; static int off = -1;
@@ -4134,7 +4138,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
         pcst_mode(m);   /* status file */
         static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
         uint64_t now = plat_tick_ms64();
-        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); }
+        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); hl_nfin = 0; hl_dnf = 0; }
         last = now;
         if (!strncmp(m, "LastKartStanding", 16)) { lks_race = 1; lks_karts++; }
         else if (!strncmp(m, "HotSeat", 7)) { lks_race = 2; lks_karts++; }   /* Hot Lap: the same waiting and spectating */
@@ -4197,6 +4201,23 @@ static void lks_fix_times(void) {
         static int nlog; if (nlog++ < 64) printf("[modes] Last Kart Standing: kart 0x%08x out %d%s, results time %.3f\n", lks_elim_comp[i], i + 1, i == 0 ? "st" : i == 1 ? "nd" : i == 2 ? "rd" : "th", t);
     }
 }
+/* Hot Lap: the race (and the waiting after it, see hook_celebration_update) goes on until every kart is in, and an AI
+ * kart may never finish its lap. Once every player's kart is in (this PC's, type 1, and other PCs', type 2: on those
+ * this PC's AI karts are type 2 too, so only the PC that runs the AI finishes it, and its finish reaches the others), the
+ * AI karts still racing (type 3) are finished without a lap: mnrHotLapDNF for the Hot Lap logic. 1 when it is time. */
+static int hotlap_humans_in(ctx_t *c) {
+    int humans = 0, ai_left = 0;
+    for (int i = 0; i < 42; i++) {
+        uint32_t p = lks_player(i); if (!p) continue;
+        uint32_t t = ld_u32(p + 344); if (t != 1 && t != 2 && t != 3) continue;
+        uint32_t comp = lks_component(c, ld_u32(p + 20), 0x014F3D10u); if (comp < 0x10000) continue;
+        int fin = 0; for (int k = 0; k < hl_nfin; k++) if (hl_fin[k] == comp) { fin = 1; break; }
+        if (t == 3) { if (!fin) ai_left++; continue; }
+        humans++;
+        if (!fin) return 0;
+    }
+    return humans > 0 && ai_left > 0 ? ai_left : 0;
+}
 void f_00575b08_orig(ctx_t *restrict c);
 void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L): the binding, then the time fix */
     uint32_t L = (uint32_t)c->r[3];
@@ -4216,6 +4237,16 @@ void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L)
     f_00575b08_orig(c);
     lks_elim_pending = 0;
     lks_fix_times();
+    if (lks_race == 2 && L && !hl_dnf) {
+        static volatile uint32_t src, nm; static const char yes[] = "mnrHotLapDNF = true";
+        if (!src) { nm = gstrdup("=mnrHotLapDNF", 13); PLAT_FENCE(); src = gstrdup(yes, sizeof yes - 1); }
+        ctx_t sv = *c;
+        c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+        int left = hotlap_humans_in(c);
+        if (left) { hl_dnf = 1; lua_run_chunk(c, L, src, sizeof yes - 1, nm, NULL, 0);
+                    printf("[hotlap] every player is in: %d AI kart(s) still racing are finished as DNF\n", left); }
+        *c = sv;
+    }
 }
 /* UpdateLapTimes (0x59f920(race component, ...)) times a lap only on the PC that runs the kart. For a lap seen from
  * the progress of a kart another PC runs (player type 2), the lap is timed here from the component's race time (+648,
@@ -4272,6 +4303,10 @@ void hook_kart_set_finished(ctx_t *c) {   /* (race component, finished) */
     int fin = (int)(int32_t)c->r[4], elim = lks_elim_pending;
     lks_elim_pending = 0;
     f_0059da80_orig(c);
+    if (lks_race == 2 && fin == 1 && comp && hl_nfin < 64) {
+        int k; for (k = 0; k < hl_nfin; k++) if (hl_fin[k] == comp) break;
+        if (k == hl_nfin) hl_fin[hl_nfin++] = comp;
+    }
     if (!elim || fin != 1 || !comp || lks_elim_n >= 64) return;
     lks_elim_comp[lks_elim_n] = comp; lks_elim_done[lks_elim_n] = 0; lks_elim_lap[lks_elim_n] = (uint8_t)lks_pending_lap; lks_elim_n++;
     lks_fix_times();
