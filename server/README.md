@@ -49,7 +49,8 @@ the extra race types the PC version offers:
   its midnight pick the add-on replaces it, day by day in turn: an official track, one from the archive's "Top Tracks"
   pack, then one a player uploaded to the server (another Top Track while there are none), not repeating the last 60
   (`mnrpc.hotlap.json` beside the app). Online Hot Lap times on other tracks are moved to that track's Time Trial
-  board, so the daily board only shows today's track.
+  board, so the daily board only shows today's track; their ghost moves with them (from the `ONLINE_HOT_SEAT_RACE`
+  ghost folder to `ONLINE_TIME_TRIAL_RACE`, where the game downloads Time Trial ghosts).
 - **A creation catalogue** for the launcher's Creations > Browse page: `GET /mnrpc/catalog` (search by name,
   creator or description, `type`, `sort` = newest, oldest, name or downloads, `pack`, `page`, `per_page`) and
   `GET /mnrpc/packs`; `GET /mnrpc/caps` answers `mnrpc catalog 1`. Players download from it the way the game does
@@ -72,9 +73,11 @@ the extra race types the PC version offers:
 - **Logging** of friends' creation and leaderboard requests, to look into an empty Download list.
 
 It also changes two of PLGarage's own files, so that a single-player Hot Lap's time is stored (the PC game sends it
-at the race's end; a Hot Lap records no ghost): the ghost file is optional in
+at the race's end, with the lap's ghost when it is the player's best): the ghost file is optional in
 `GameResources/MNR.single_player_game.create_finish_and_post_stats.xml`, and `GamesController`'s
-`PostSinglePlayerGameStats` takes a score without one (no ghost saved; a player's existing ghost is kept).
+`PostSinglePlayerGameStats` takes a score without one (no ghost saved; a player's existing ghost is kept). In the
+same method, a Hot Lap on a track other than today's becomes a Time Trial before the player's score is looked up, so
+a second lap on the same track updates that score instead of adding another row.
 
 ## Setting it up
 
