@@ -74,7 +74,8 @@ namespace GameServer.Controllers.MnrPc
     /// board doesn't filter by track: the Modspot's Hot Lap booth then mixes tracks. Every 30 seconds this moves such times
     /// to that track's Time Trial board (703), keeping each player's best lap, which is what PLGarage already does with a
     /// single-player Hot Lap on another track (create_finish_and_post_stats). A moved time keeps its ghost: the ghost file
-    /// moves from the Hot Lap folder to the Time Trial one, where the game downloads a Time Trial board's ghosts.</summary>
+    /// moves from the Hot Lap folder to the Time Trial one, where the game downloads a Time Trial board's ghosts. Today's
+    /// track's times are copied to its Time Trial board as they come (Mirror), so their ghosts can be raced the same day.</summary>
     public sealed class MnrPcHotLapBoard(IUGCStorage storage) : Microsoft.Extensions.Hosting.BackgroundService
     {
         protected override async Task ExecuteAsync(System.Threading.CancellationToken stop)
@@ -90,8 +91,8 @@ namespace GameServer.Controllers.MnrPc
         }
 
         /// <summary>A moved Hot Lap time's ghost: from ghost_car_data/ONLINE_HOT_SEAT_RACE to ONLINE_TIME_TRIAL_RACE (same
-        /// platform, track and player). False when it has none or it can't be moved.</summary>
-        bool MoveGhost(Score s)
+        /// platform, track and player); copied instead with keep. False when it has none or it can't be moved.</summary>
+        bool MoveGhost(Score s, bool keep = false)
         {
             if (string.IsNullOrEmpty(s.GhostCarDataMD5)) return false;
             try
@@ -103,7 +104,7 @@ namespace GameServer.Controllers.MnrPc
                 if (data.Length == 0) return false;
                 data.Position = 0;
                 storage.SaveGhostCarData(GameType.ONLINE_TIME_TRIAL_RACE, s.Platform, s.SubKeyId, s.PlayerId, data);
-                storage.RemoveGhostCarData(GameType.ONLINE_HOT_SEAT_RACE, s.Platform, s.SubKeyId, s.PlayerId);
+                if (!keep) storage.RemoveGhostCarData(GameType.ONLINE_HOT_SEAT_RACE, s.Platform, s.SubKeyId, s.PlayerId);
                 return true;
             }
             catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] ghost of player {s.PlayerId} on {s.SubKeyId} not moved: {e.Message}"); return false; }
@@ -114,6 +115,7 @@ namespace GameServer.Controllers.MnrPc
             var hot = GameServer.Implementation.Common.ContentUpdates.ReadHotlapData();
             if (hot == null || hot.TrackId == 0) return;
             using var db = new Database();
+            Mirror(db, hot.TrackId);
             var stray = db.Scores.Where(s => s.IsMNR && s.SubGroupId == 700 && s.SubKeyId != hot.TrackId).ToList();
             if (stray.Count == 0) return;
             foreach (var s in stray)
@@ -128,10 +130,44 @@ namespace GameServer.Controllers.MnrPc
                     tt.UpdatedAt = s.UpdatedAt;
                     tt.GhostCarDataMD5 = MoveGhost(s) ? s.GhostCarDataMD5 : null;   // (no ghost of this lap: none rather than a slower lap's)
                 }
+                else if (!string.IsNullOrEmpty(s.GhostCarDataMD5))   // (kept by Mirror already, or slower: its Hot Lap ghost goes)
+                {
+                    try { storage.RemoveGhostCarData(GameType.ONLINE_HOT_SEAT_RACE, s.Platform, s.SubKeyId, s.PlayerId); }
+                    catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] ghost of player {s.PlayerId} on {s.SubKeyId} not removed: {e.Message}"); }
+                }
                 db.Scores.Remove(s);
             }
             db.SaveChanges();
             Console.WriteLine($"[mnrpc hotlap] moved {stray.Count} Hot Lap time(s) off the daily board (today's track is {hot.TrackId})");
+        }
+
+        /// <summary>Today's Hot Lap times on that track's Time Trial board too: the game races the Time Trial board's ghosts
+        /// (in Time Trial, and in a single-player Hot Lap on the PC), and it would only get today's laps there at midnight,
+        /// when Tidy moves them. Each player's daily best is copied to their Time Trial row when it is better, with its
+        /// ghost (copied, the Hot Lap one stays for the Modspot booth). Tidy then finds an equal row and drops the daily one.</summary>
+        void Mirror(Database db, int track)
+        {
+            var today = db.Scores.Where(s => s.IsMNR && s.SubGroupId == 700 && s.SubKeyId == track && s.BestLapTime > 0).ToList();
+            int n = 0;
+            foreach (var s in today)
+            {
+                var tt = db.Scores.FirstOrDefault(t => t.IsMNR && t.SubGroupId == 703 && t.SubKeyId == track
+                    && t.PlayerId == s.PlayerId && t.Platform == s.Platform);
+                if (tt != null && tt.BestLapTime > 0 && tt.BestLapTime <= s.BestLapTime) continue;
+                if (tt == null)
+                {
+                    tt = new Score { CreatedAt = s.CreatedAt, Platform = s.Platform, PlayerId = s.PlayerId, PlaygroupSize = s.PlaygroupSize,
+                        SubGroupId = 703, SubKeyId = track, IsMNR = true, Latitude = s.Latitude, Longitude = s.Longitude, LocationTag = s.LocationTag };
+                    db.Scores.Add(tt);
+                }
+                tt.BestLapTime = s.BestLapTime; tt.FinishTime = s.FinishTime; tt.Points = s.Points;
+                tt.CharacterIdx = s.CharacterIdx; tt.KartIdx = s.KartIdx; tt.UpdatedAt = s.UpdatedAt;
+                tt.GhostCarDataMD5 = MoveGhost(s, keep: true) ? s.GhostCarDataMD5 : null;
+                n++;
+            }
+            if (n == 0) return;
+            db.SaveChanges();
+            Console.WriteLine($"[mnrpc hotlap] copied {n} Hot Lap time(s) on today's track {track} to its Time Trial board");
         }
 
         /// <summary>The Coming Attractions track's best lap: its Time Trial board (703), where its Hot Lap times end up, or
