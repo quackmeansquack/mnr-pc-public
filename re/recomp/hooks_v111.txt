@@ -100,6 +100,8 @@ a59e0c prehook_game_printf pre
 575b08 hook_gameplay_set_race_finished native
 # The race's end (GameStateKart_PostRace_Screen: "RACE FINISHED"): a single-player Hot Lap's best lap goes to the server
 4a84a4 prehook_race_finished pre
+# The race setup screen's update: Time Trial and Hot Lap allow 0 AI (prehook_race_setup_update in host.c)
+718190 prehook_race_setup_update pre
 59da80 hook_kart_set_finished native
 59fce8 hook_force_finish_timer native
 59ec88 hook_event_score native

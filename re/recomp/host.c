@@ -3738,6 +3738,7 @@ static int extra_modes_on(void) {
     }
     return on;
 }
+static void race_setup_ai_find(uint32_t self);
 void f_00714448_orig(ctx_t *restrict c);
 void hook_race_setup_list(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
@@ -3764,6 +3765,32 @@ void hook_race_setup_list(ctx_t *c) {
         static int nlog; if (nlog++ < 4) printf("[modes] race setup 0x%08x: race types 0-6 (current %u)\n", self, ld_u32(self + 392));
         break;
     }
+    race_setup_ai_find(self);
+}
+/* Time Trial and Hot Lap with no AI: the single-player AI count (value screen+0x178, labels "0".."12" at 0x13801F8,
+ * lowest index +196 = 3, highest +200 = 11) can go down to 0 in those two race types. The list is built once, so the
+ * screen's update (0x718190) keeps the lowest index in step with the race type (screen+392: 3 Time Trial, 4 Hot Lap),
+ * putting a count under 3 back to 3 in the other types. */
+static uint32_t rs_ai_self, rs_ai_widget;   /* the UI thread only */
+static void race_setup_ai_find(uint32_t self) {
+    rs_ai_self = rs_ai_widget = 0;
+    uint32_t ring = self + 752, guard = 0;
+    for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
+        uint32_t w = n - 4;
+        if (ld_u32(w + 188) == self + 0x178 && ld_u32(w + 192) == 0x013801F8u && ld_u32(w + 196) == 3) { rs_ai_self = self; rs_ai_widget = w; return; }
+    }
+}
+void prehook_race_setup_update(ctx_t *c) {
+    uint32_t self = (uint32_t)c->r[3];
+    if (!self || self != rs_ai_self || !rs_ai_widget) return;
+    uint32_t ring = self + 752, guard = 0, w = 0;   /* (still in this screen's list) */
+    for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) if (n - 4 == rs_ai_widget) { w = rs_ai_widget; break; }
+    if (!w || ld_u32(w + 188) != self + 0x178) return;
+    uint32_t type = ld_u32(self + 392), lo = (type == 3 || type == 4) ? 0 : 3;
+    if (ld_u32(w + 196) == lo) return;
+    st_u32(w + 196, lo);
+    if (lo == 3 && ld_u32(self + 0x178) < 3) st_u32(self + 0x178, 3);
+    static int nlog; if (nlog++ < 8) printf("[modes] race setup: AI count from %u (race type %u, now %u AI)\n", lo, type, ld_u32(self + 0x178));
 }
 
 /* Last Kart Standing: the game's lastKartStandingLogic is an empty placeholder (its body was removed; the mode table
@@ -4204,15 +4231,17 @@ static void lks_fix_times(void) {
 /* Hot Lap: the race (and the waiting after it, see hook_celebration_update) goes on until every kart is in, and an AI
  * kart may never finish its lap. Once every player's kart is in (this PC's, type 1, and other PCs', type 2: on those
  * this PC's AI karts are type 2 too, so only the PC that runs the AI finishes it, and its finish reaches the others), the
- * AI karts still racing (type 3) are finished without a lap: mnrHotLapDNF for the Hot Lap logic. 1 when it is time. */
+ * AI karts still racing (type 3) are finished without a lap: mnrHotLapDNF for the Hot Lap logic. So are the ghost
+ * karts (type 4: they run the Hot Lap logic too and never finish it), without which a race with no AI never ended.
+ * The number of karts left when it is time, else 0. */
 static int hotlap_humans_in(ctx_t *c) {
     int humans = 0, ai_left = 0;
     for (int i = 0; i < 42; i++) {
         uint32_t p = lks_player(i); if (!p) continue;
-        uint32_t t = ld_u32(p + 344); if (t != 1 && t != 2 && t != 3) continue;
+        uint32_t t = ld_u32(p + 344); if (t < 1 || t > 4) continue;
         uint32_t comp = lks_component(c, ld_u32(p + 20), 0x014F3D10u); if (comp < 0x10000) continue;
         int fin = 0; for (int k = 0; k < hl_nfin; k++) if (hl_fin[k] == comp) { fin = 1; break; }
-        if (t == 3) { if (!fin) ai_left++; continue; }
+        if (t >= 3) { if (!fin) ai_left++; continue; }
         humans++;
         if (!fin) return 0;
     }
@@ -4244,7 +4273,7 @@ void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L)
         c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
         int left = hotlap_humans_in(c);
         if (left) { hl_dnf = 1; lua_run_chunk(c, L, src, sizeof yes - 1, nm, NULL, 0);
-                    printf("[hotlap] every player is in: %d AI kart(s) still racing are finished as DNF\n", left); }
+                    printf("[hotlap] every player is in: %d AI or ghost kart(s) still racing are finished as DNF\n", left); }
         *c = sv;
     }
 }
