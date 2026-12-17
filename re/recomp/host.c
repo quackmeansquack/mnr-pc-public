@@ -3884,7 +3884,7 @@ static const char lks_lua[] =
     "function mnrWatchLap(w, kart, id)\n"
     "  local L = GameplayGetNumLapsInRace()\n"
     "  if L == nil or L < 1 then L = 1 end\n"
-    "  local pct = GameplayUpdateAndGetPctComplete(kart, id, true)\n"
+    "  local pct = GameplayUpdateAndGetPctComplete(kart, id, true, 'watch')\n"   /* (the fourth argument marks it: hook_tt_watch_pct) */
     "  local x = pct * L\n"
     "  local lap = x - x % 1\n"
     "  local pl, pp = w.lap[kart], w.pct[kart]\n"
@@ -4306,6 +4306,35 @@ void hook_lap_times_inner(ctx_t *c) {
     if (!(bt > 0.f) || lt < bt) { bt = lt; st_u32(comp + 676, u); }
     static int on = -1; if (on < 0) on = getenv("MNR_LKS_LOG") != NULL;
     if (on) printf("[modes] lap by %.32s (another PC's kart): %.3f s, best %.3f s\n", (const char *)gp(p + 348), lt, bt);
+}
+/* mnrWatchLap reads each kart's progress every frame with GameplayUpdateAndGetPctComplete (binding 0x575208), which
+ * runs the race component's progress update (0x59fa50(component, 1)) a second time in the frame. For the karts this PC
+ * runs, that second update sets off the track's "Skipped Ahead" check from the second lap on: the kart is put back
+ * on the track again and again (the illegal-shortcut reset loop in Time Trial). The watcher only needs the karts
+ * another PC runs (player type 2), so for every other kart its call returns the progress the game's own update of
+ * that frame left (+0x2D0) and changes nothing. The watcher's call is the one with four arguments (the game's own
+ * Time Trial logic makes the same call with three, once a frame: that one is the update that counts). */
+static int tt_watch_call;
+void f_00575208_orig(ctx_t *restrict c);
+void hook_tt_watch_pct(ctx_t *c) {
+    ctx_t sv = *c; call_guest(c, G_LUA_GETTOP); int top = (int)(int32_t)c->r[3]; *c = sv;
+    tt_watch_call = tt_race && top == 4;
+    f_00575208_orig(c);
+    tt_watch_call = 0;
+}
+void f_0059fa50_orig(ctx_t *restrict c);
+void hook_tt_progress(ctx_t *c) {   /* (race component, update) -> progress (f1) */
+    uint32_t comp = (uint32_t)c->r[3];
+    if (!tt_watch_call || comp < 0x10000) { f_0059fa50_orig(c); return; }
+    tt_watch_call = 0;
+    ctx_t sv = *c;
+    uint32_t type = 0, obj = ld_u32(comp + 64);
+    if (obj >= 0x10000) { uint32_t x = lks_component(c, obj, 0x014F3D58u); if (x >= 0x10000) { uint32_t p = lks_player((int)(int32_t)ld_u32(x + 84)); if (p) type = ld_u32(p + 344); } }
+    *c = sv;
+    if (type == 2) { f_0059fa50_orig(c); return; }
+    uint64_t u = ((uint64_t)ld_u32(comp + 0x2D0) << 32) | ld_u32(comp + 0x2D4);
+    memcpy(&c->f[1].d, &u, 8);
+    static int nlog; if (nlog++ < 1) printf("[modes] Time Trial: lap watcher reads the progress of this PC's karts without updating it\n");
 }
 /* Online, the first kart in starts the server's force-finish timer (0x59fce8(race component, server time in ms), from
  * the server's message): the rest are finished when it runs out. A knock-out is not a finish: in Last Kart Standing the
