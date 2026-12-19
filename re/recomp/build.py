@@ -71,8 +71,29 @@ def dep_mtime(path, seen=None):
     return t
 
 
-MARCH = 'x86-64-v2'   # one build for every PC (the ~8% a Haswell-only build gained isn't worth a second build)
+MARCH = 'x86-64-v2'   # (set in main: --march)
 
+
+def cpu_has_v3():
+    """This PC's CPU has the x86-64-v3 set (AVX2, FMA, BMI1/2, LZCNT, MOVBE, F16C): Haswell / Excavator / Ryzen and newer."""
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            if not ctypes.windll.kernel32.IsProcessorFeaturePresent(40):   # PF_AVX2_INSTRUCTIONS_AVAILABLE
+                return False
+            # every CPU with AVX2 has the rest of the v3 set except a few VIA/Zhaoxin parts; ask clang to be sure
+            probe = os.path.join(HERE, 'out_cpuprobe')
+            os.makedirs(probe, exist_ok=True)
+            src, exe = os.path.join(probe, 'probe.c'), os.path.join(probe, 'probe.exe')
+            open(src, 'w').write('int main(void){__builtin_cpu_init();return !(__builtin_cpu_supports("avx2")&&__builtin_cpu_supports("fma")'
+                                 '&&__builtin_cpu_supports("bmi")&&__builtin_cpu_supports("bmi2")&&__builtin_cpu_supports("movbe")'
+                                 '&&__builtin_cpu_supports("f16c")&&__builtin_cpu_supports("lzcnt"));}\n')
+            if subprocess.run([CC, '-O1', src, '-o', exe], capture_output=True).returncode: return False
+            return subprocess.run([exe], capture_output=True).returncode == 0
+        flags = open('/proc/cpuinfo').read().split('flags')[1].split('\n')[0].split()
+        return all(f in flags for f in ('avx2', 'fma', 'bmi1', 'bmi2', 'movbe', 'f16c', 'abm'))
+    except Exception:
+        return False
 PGO = []   # -fprofile-generate / -fprofile-use=... (main)
 PGO_GEN_SKIP = {'recomp_041.c', 'recomp_063.c', 'recomp_065.c', 'recomp_068.c'}   # their huge functions took the instrumented -O2 compile over an hour each
 def compile_one(src, opt, lto):
@@ -80,8 +101,8 @@ def compile_one(src, opt, lto):
     if os.path.exists(obj) and os.path.getmtime(obj) > dep_mtime(src):
         return src, 0, ''
     flags = ['-flto=thin'] if lto else []
-    # CPU baseline x86-64-v2: runs on any x86-64 PC from ~2009 (SSE4.2; the VMX helpers in vmx.h have SSE versions
-    # of their AVX2/FMA operations); no FP contraction, so results match the Cell
+    # CPU level (--march): x86-64-v2 runs on any x86-64 PC from ~2009 (SSE4.2; the VMX helpers in vmx.h have SSE versions
+    # of their AVX2/FMA operations); x86-64-v3 adds AVX2/FMA. No FP contraction, so results match the Cell
     flags = flags + [f'-march={MARCH}', '-mtune=haswell', '-ffp-contract=off']
     pgo = PGO
     if PGO == ['-fprofile-generate'] and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
@@ -146,6 +167,9 @@ def main():
     ap.add_argument('--game', default='v111', choices=sorted(GAMES), help='which EBOOT build: v100 (disc) or v111 (1.11 patch)')
     ap.add_argument('--target', default='windows' if sys.platform == 'win32' else 'linux', choices=sorted(TARGETS),
                     help='windows (llvm-mingw, cross-compiles on Linux) or linux (system clang / $CC); default: this OS')
+    ap.add_argument('--march', default='auto', choices=['auto', 'x86-64-v2', 'x86-64-v3'],
+                    help='CPU level. auto (default): x86-64-v3 when building for this PC and its CPU has it (AVX2/FMA, about 8%% faster), '
+                         'else x86-64-v2. Builds handed to other PCs (publish_release.py) must be x86-64-v2')
     ap.add_argument('--host-only', action='store_true', help='compile only the host runtime files into out_hostcheck_<target>/ (fast check; no translation or link)')
     ap.add_argument('--errors', type=int, default=20, metavar='N', help='--host-only: error lines shown per failed file')
     args = ap.parse_args()
@@ -163,6 +187,10 @@ def main():
         print('warning: ld.lld not found on PATH; ThinLTO needs it, building the linux target without --lto', flush=True)
         args.lto = False
     if args.opt is None: args.opt = 'O0' if args.host_only else 'O2'
+    global MARCH
+    native = args.target == ('windows' if sys.platform == 'win32' else 'linux')
+    MARCH = args.march if args.march != 'auto' else 'x86-64-v3' if native and cpu_has_v3() else 'x86-64-v2'
+    print(f'[march] {MARCH}', flush=True)
     if args.host_only: sys.exit(host_only(args, g))
     OUT = g['out'] + tg['suffix']
     os.makedirs(OUT, exist_ok=True)

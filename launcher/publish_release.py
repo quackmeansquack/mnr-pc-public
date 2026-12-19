@@ -293,6 +293,11 @@ def main():
     args = ap.parse_args()
     if args.offline:
         args.dry_run = True
+    mt = os.path.join(ROOT, 're', 'recomp', 'out_v111', 'march.txt')   # the game goes to every PC: never a build for this CPU only
+    if not args.keep_launcher or os.path.exists(mt):
+        level = open(mt).read().split()[0] if os.path.exists(mt) else ''
+        if level != 'x86-64-v2':
+            sys.exit(f'The game build is {level or "unknown"}, not the universal x86-64-v2: rebuild with build.py --march x86-64-v2 before publishing.')
     release_version = time.strftime('%Y.%m.%d.%H%M')
     REPO = args.repo or (open(DEFAULT_REPO_FILE).read().strip() if os.path.exists(DEFAULT_REPO_FILE) else '')
     if args.offline:

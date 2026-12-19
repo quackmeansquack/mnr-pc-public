@@ -31,6 +31,8 @@ public static class GameRunner
         if (NotX64Problem() is string arch) return arch;
         // Pre-universal builds (a Windows mnr.exe with no march.txt beside it) require a Haswell-class CPU
         if (Paths.GameExeMarch == "haswell" && CpuProblem() is string cpu) return cpu + "\n\nInstall & updates downloads the build for this processor.";
+        // A build made for a newer CPU (build.py --march auto picks x86-64-v3 on a PC that has it) moved to an older PC
+        if (Paths.GameExeMarch.StartsWith("x86-64-v3") && CpuProblem() is string cpu3) return cpu3 + "\n\nThis build was made for a newer processor: rebuild the game on this PC.";
         return null;
     }
 
