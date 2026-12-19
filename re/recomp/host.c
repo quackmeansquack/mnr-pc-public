@@ -1056,6 +1056,16 @@ static void ksys_cond_wait(ctx_t *c) {
     if (!k || !k->m) { RET(CELL_ESRCH); return; }
     RET(plat_cond_wait(&k->cv, &k->m->cs, wait_ms(ARG(1))) ? 0 : CELL_ETIMEDOUT);
 }
+/* MNR_SYNC_SPIN=<us> (default 0: off; 30 measured no faster, with more long frames): before a blocking wait on an event flag, semaphore or event queue sleeps,
+ * spin that long re-checking the condition. Waits for the job workers are often shorter than the sleep and
+ * wake-up through the OS, which delayed the main thread on every one. */
+static int64_t sync_spin_ticks(void) {
+    static int64_t t = -1;
+    if (t < 0) { const char *e = getenv("MNR_SYNC_SPIN"); long us = e ? atol(e) : 0; t = us > 0 ? us * plat_ticks_freq() / 1000000 : 0; }
+    return t;
+}
+#define SYNC_SPIN_UNTIL(cond) do { int64_t lim_ = sync_spin_ticks(); if (lim_ && !(cond)) { int64_t t0_ = plat_ticks(); \
+    do { for (int k_ = 0; k_ < 32; k_++) __builtin_ia32_pause(); } while (!(cond) && plat_ticks() - t0_ < lim_); } } while (0)
 typedef struct { plat_sema_t *h; } ksema_t;
 static void ksys_sema_create(ctx_t *c) {   /* (*sem_id, attr, initial, max) */
     ksema_t *s = calloc(1, sizeof *s);
@@ -1065,6 +1075,7 @@ static void ksys_sema_create(ctx_t *c) {   /* (*sem_id, attr, initial, max) */
 static void ksys_sema_wait(ctx_t *c) {
     ksema_t *s = kobj_get(ARG32(0));
     if (!s) { RET(CELL_ESRCH); return; }
+    if (sync_spin_ticks()) { int got = 0; SYNC_SPIN_UNTIL((got = plat_sema_wait(s->h, 0))); if (got) { RET(0); return; } }
     RET(plat_sema_wait(s->h, wait_ms(ARG(1))) ? 0 : CELL_ETIMEDOUT);
 }
 
@@ -2101,6 +2112,7 @@ void hook_qtask_spu_launch(ctx_t *c) {
 static void spurs_lfq_pop(ctx_t *c) {    /* (q, buffer, isBlocking) */
     lfq_t *q = lfq_get(ARG32(0));
     if (!q->init) { RET(0x80410902); return; }
+    if (ARG32(2)) SYNC_SPIN_UNTIL(__atomic_load_n(&q->count, __ATOMIC_ACQUIRE) != 0);   /* the qTask workers: woken sooner (MNR_SYNC_SPIN) */
     plat_mutex_lock(&q->cs);
     while (q->count == 0) {
         if (!ARG32(2)) { plat_mutex_unlock(&q->cs); RET(0x80410901); return; }
@@ -2125,6 +2137,7 @@ static void ksys_eflag_wait(ctx_t *c, int try_only) {   /* (id, bitptn, mode, *r
     kflag_t *f = kobj_get(ARG32(0));
     if (!f) { RET(CELL_ESRCH); return; }
     uint64_t pat = ARG(1); uint32_t mode = ARG32(2);   /* mode: 1 AND, 2 OR; 0x10 clear all, 0x20 clear matched */
+    if (!try_only) SYNC_SPIN_UNTIL(eflag_match(__atomic_load_n(&f->bits, __ATOMIC_ACQUIRE), pat, mode));
     plat_mutex_lock(&f->cs);
     while (!eflag_match(f->bits, pat, mode)) {
         if (try_only) { plat_mutex_unlock(&f->cs); RET(CELL_EBUSY); return; }
@@ -2182,6 +2195,7 @@ static void ksys_queue_receive(ctx_t *c, int try_only) {   /* (id, *event (unuse
         static volatile long n; long k = PLAT_ATOMIC_INC(&n); uint64_t us = ARG(2);
         if (k <= 30 || us == 0 || us > 1000000) printf("[eqwatch] receive #%ld on queue 0x%08x by %s (lr 0x%llx): timeout %llu us%s\n", k, q->id, my_treg ? my_treg->name : "?", (unsigned long long)c->lr, (unsigned long long)us, us == 0 ? " (forever)" : "");
     }
+    if (!try_only) SYNC_SPIN_UNTIL(__atomic_load_n(&q->count, __ATOMIC_ACQUIRE) != 0);
     plat_mutex_lock(&q->cs);
     while (q->count == 0) {
         if (try_only) { plat_mutex_unlock(&q->cs); RET(CELL_EBUSY); return; }
