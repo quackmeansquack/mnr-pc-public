@@ -526,11 +526,12 @@ namespace GameServer.Controllers.MnrPc
         static readonly object Lock = new();
         static string StateFile => Path.Combine(AppContext.BaseDirectory, "mnrpc.shuffle.json");
 
-        public static List<int> PoolIds(Database db, string user, int pool, int track, out string key)
+        public static List<int> PoolIds(Database db, string user, int pool, int track, out string key, bool noDlc = false)
         {
             key = $"{user.ToLowerInvariant()}|{pool}";
             var tracks = db.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3 && c.Type == PlayerCreationType.TRACK
                 && c.ModerationStatus != ModerationStatus.BANNED && c.ModerationStatus != ModerationStatus.ILLEGAL);
+            if (noDlc) tracks = tracks.Where(c => !c.RequiresDLC);
             int uid = db.Users.Where(u => u.Username == user).Select(u => u.UserId).FirstOrDefault();
             switch (pool)
             {
@@ -554,9 +555,9 @@ namespace GameServer.Controllers.MnrPc
             return tracks.Select(c => c.PlayerCreationId).ToList();
         }
 
-        public static List<(int Id, string Name)> Next(Database db, string user, int pool, int track, int count)
+        public static List<(int Id, string Name)> Next(Database db, string user, int pool, int track, int count, bool noDlc = false)
         {
-            var ids = PoolIds(db, user, pool, track, out string key);
+            var ids = PoolIds(db, user, pool, track, out string key, noDlc);
             if (ids.Count == 0) return new();
             var inPool = new HashSet<int>(ids);
             var picked = new List<int>();
@@ -692,6 +693,18 @@ namespace GameServer.Controllers.MnrPc
             if (!FromHere(HttpContext)) return NotFound();
             count = Math.Clamp(count, 1, 10);
             return Json(MnrPcShuffle.Next(database, user ?? "", pool, track, count).Select(t => new { id = t.Id, name = t.Name }));
+        }
+
+        /// <summary>Track Shuffle offline, for the PC game: GET /mnrpc/shuffle/next?user=&lt;name&gt;&amp;pool=1..4&amp;track=&lt;id&gt;:
+        /// the next track of the user's pool ({"id", "name"}; an empty object when the pool has none), from the same
+        /// order as the online rooms. Tracks that need DLC are included: the game's own download refuses one the player
+        /// doesn't own (DRM), and the game then asks for the next. ?dlc=0 leaves them out.</summary>
+        [HttpGet]
+        [Route("mnrpc/shuffle/next")]
+        public IActionResult ShuffleNext(string user, int pool, int track = 0, int dlc = 1)
+        {
+            var t = MnrPcShuffle.Next(database, user ?? "", pool, track, 1, noDlc: dlc == 0);
+            return t.Count == 0 ? Json(new { }) : Json(new { id = t[0].Id, name = t[0].Name });
         }
 
         [HttpGet]

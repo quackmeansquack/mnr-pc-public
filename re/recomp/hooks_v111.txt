@@ -144,3 +144,4 @@ a59e0c prehook_game_printf pre
 961058 native_memcpy native
 96161c native_memmove native
 96bd98 native_memset native
+48d9c0 prehook_enter_race_track pre

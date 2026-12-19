@@ -3612,7 +3612,10 @@ void hook_qtask_on_spu_elf_loaded(ctx_t *c) {
 /* Lua debugging pre-hooks: remember recent table lookups made through the C API */
 static __thread struct { uint32_t key, caller; int32_t idx; } lua_lookups[16];
 static __thread unsigned lua_lookup_pos;
+static volatile int so_state;          /* offline Track Shuffle's next track (SO_* below, at Track Shuffle) */
+static void so_tick(ctx_t *c);
 void prehook_lua_getfield(ctx_t *c) {   /* lua_getfield(L, idx, const char *k) */
+    if (__builtin_expect(so_state == 2, 0)) so_tick(c);   /* SO_PICKED: start its download on the game thread */
     unsigned i = lua_lookup_pos++ & 15;
     lua_lookups[i].key = ARG32(2); lua_lookups[i].idx = (int32_t)ARG32(1); lua_lookups[i].caller = (uint32_t)c->lr;
 }
@@ -3794,8 +3797,10 @@ static void race_setup_ai_find(uint32_t self) {
         if (ld_u32(w + 188) == self + 0x178 && ld_u32(w + 192) == 0x013801F8u && ld_u32(w + 196) == 3) { rs_ai_self = self; rs_ai_widget = w; return; }
     }
 }
+static void shuffle_off_poll(ctx_t *c, uint32_t screen);
 void prehook_race_setup_update(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
+    shuffle_off_poll(c, self);
     if (!self || self != rs_ai_self || !rs_ai_widget) return;
     uint32_t ring = self + 752, guard = 0, w = 0;   /* (still in this screen's list) */
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) if (n - 4 == rs_ai_widget) { w = rs_ai_widget; break; }
@@ -3822,6 +3827,10 @@ void prehook_race_setup_update(ctx_t *c) {
  * ModSpot or the menus, so a booth room or another player's room never shuffles. MNR_SHUFFLE=0 leaves the row out. */
 static uint32_t shuffle_val;          /* guest u32: the row's value (0 = Off), kept between race setups */
 static volatile int shuffle_armed;    /* the online race setup with the row was the last one shown */
+static volatile int shuffle_off_armed;   /* the offline race setup with the row was the last one shown */
+static volatile int game_online;      /* (defined with the state tracking below) */
+static uint32_t shuffle_off_screen;
+static void shuffle_off_new_round(void);
 static int shuffle_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_SHUFFLE"); on = !(e && *e == '0'); }
@@ -3833,14 +3842,15 @@ static uint32_t rs_call(ctx_t *t, uint32_t fn, uint32_t a, uint32_t b) {
 void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateList's call */
     if ((uint32_t)c->lr != 0x7155D0u || !shuffle_on()) return;
     uint32_t screen = ARG32(0) - 736, ring = screen + 752, guard = 0;
-    int online = 0;
+    int online = 0, offline = 0;
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
         uint32_t w = n - 4;
         if (ld_u32(w + 188) == screen + 400 && ld_u32(w + 192) == 0x01380258u) online = 1;
+        if (ld_u32(w + 188) == screen + 0x178 && ld_u32(w + 192) == 0x013801F8u) offline = 1;   /* the AI racers row */
         if (shuffle_val && ld_u32(w + 188) == shuffle_val) return;   /* already there */
     }
-    shuffle_armed = 0;
-    if (!online) return;
+    shuffle_armed = 0; shuffle_off_armed = 0;
+    if (!online && !offline) return;
     static uint32_t labels, tag, s_empty, s_class, s_caption;
     if (!labels) {
         static const char *v[] = {"Off", "All Tracks", "Hearted Tracks", "Hearted Creators", "This Creator"};
@@ -3868,8 +3878,9 @@ void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateLi
     st_u32(w + 12, 0x4385ACCDu); st_u32(w + 16, 0x428C0000u);
     uint32_t node = w + 4, tail = ld_u32(ring);
     st_u32(tail + 4, node); st_u32(node, tail); st_u32(node + 4, ring); st_u32(ring, node);
-    shuffle_armed = 1;
-    static int nlog; if (nlog++ < 4) printf("[shuffle] race setup 0x%08x: Track Shuffle row (current %u)\n", screen, ld_u32(shuffle_val));
+    if (online) shuffle_armed = 1;
+    else { shuffle_off_armed = 1; shuffle_off_screen = screen; shuffle_off_new_round(); }
+    static int nlog; if (nlog++ < 4) printf("[shuffle] %s race setup 0x%08x: Track Shuffle row (current %u)\n", online ? "online" : "offline", screen, ld_u32(shuffle_val));
 }
 void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEventSettingsUpdate (this, settings 0x14C) */
     uint32_t ev = ARG32(1);
@@ -3877,6 +3888,140 @@ void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEve
     uint32_t pool = (shuffle_armed && shuffle_val) ? ld_u32(shuffle_val) : 0;
     st_u32(ev + 0x78, pool <= 4 ? pool : 0);
     if (pool) { static int nlog; if (nlog++ < 8) printf("[shuffle] event settings sent with Track Shuffle pool %u (track %u)\n", pool, ld_u32(ev + 0x40)); }
+}
+
+/* Offline Track Shuffle (single-player race setup: the row comes after Difficulty). With no room to deal a series, the
+ * PC picks one track at a time: the next track of the player's pool comes from the server (PLGarage
+ * mnrpc/shuffle/next, the same order as online), the game downloads it with its own creation download (as a room's
+ * series tracks: FUN_004e30d8 request, our callback), and when the race loads (EnterRace_LoadTrack 0x48D9C0) its
+ * race settings get that track (+720 = creation id; FUN_0064f4e0 finds its file). The next one is fetched while this
+ * race runs. A track that isn't ready in time, or no answer from the server, leaves the race on the chosen track.
+ * DLC tracks are in the pool when this PC has DLC licences (DRM-*.EDAT); without any, the server leaves them out.
+ * "This Creator" starts on the chosen track (the creator's), then the creator's other tracks. */
+enum { SO_IDLE, SO_FETCHING, SO_PICKED, SO_DOWNLOADING, SO_READY, SO_NONE };
+static volatile uint32_t so_id, so_pool, so_hint, so_last;
+static char so_name[96];
+static uint32_t so_cb, so_req, so_str;
+#define SO_TRACKS_MGR() ld_u32(ld_u32(0x0137F3E0u) + 20)   /* the creation manager FUN_0064f4e0 looks tracks up in */
+
+static int so_has_dlc(void) {
+    static int h = -1;
+    if (h < 0) {
+        h = 0;
+        char p[PLAT_PATH_MAX];
+        for (int i = 1; i <= 80 && !h; i++) {
+            snprintf(p, sizeof p, "%s" PSEP "hdd0" PSEP "game" PSEP "BCUS98167" PSEP "USRDIR" PSEP "DRM-%d.EDAT", mnr_root_dir(), i);
+            FILE *f = fopen(p, "rb"); if (f) { h = 1; fclose(f); }
+        }
+    }
+    return h;
+}
+static int so_server(char *buf, size_t n) {   /* PLGarage on the launcher's server (MNR_HOSTS), port 10050 */
+    const char *e = getenv("MNR_SHUFFLE_SERVER");
+    if (e && *e) { snprintf(buf, n, "%s", e); return 1; }
+    const char *h = getenv("MNR_HOSTS"), *eq = h ? strchr(h, '=') : NULL;
+    if (!eq) return 0;
+    size_t l = strcspn(eq + 1, ";, ");
+    if (!l || l > 45) return 0;
+    snprintf(buf, n, "%.*s:10050", (int)l, eq + 1);
+    return 1;
+}
+static int so_fetch(void *arg) {
+    (void)arg;
+    char srv[64], user[200] = "", path[512];
+    const char *u = getenv("MNR_NP_ID");
+    for (size_t i = 0, o = 0; u && u[i] && o + 4 < sizeof user; i++) {
+        unsigned char ch = (unsigned char)u[i];
+        if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.') user[o++] = (char)ch;
+        else o += (size_t)snprintf(user + o, sizeof user - o, "%%%02X", ch);
+    }
+    snprintf(path, sizeof path, "/mnrpc/shuffle/next?user=%s&pool=%u&track=%u&dlc=%d", user, so_pool, so_hint, so_has_dlc());
+    uint8_t *b = NULL;
+    int n = so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
+    uint32_t id = 0; so_name[0] = 0;
+    if (n > 0) {
+        char *t = malloc((size_t)n + 1); memcpy(t, b, (size_t)n); t[n] = 0;
+        const char *q = strstr(t, "\"id\":");
+        if (q) id = (uint32_t)strtoul(q + 5, NULL, 10);
+        q = strstr(t, "\"name\":\"");
+        if (q) { q += 8; size_t o = 0; while (*q && *q != '"' && o + 1 < sizeof so_name) { if (*q == '\\' && q[1]) q++; so_name[o++] = *q++; } so_name[o] = 0; }
+        free(t);
+    }
+    free(b);
+    if (id) { so_id = id; printf("[shuffle] offline: next track %u \"%s\" (pool %u)\n", id, so_name, so_pool); so_state = SO_PICKED; }
+    else { printf("[shuffle] offline: no track from the server (%s)\n", n < 0 ? "no answer" : "nothing in the pool"); so_state = SO_NONE; }
+    return 0;
+}
+static void so_fetch_start(void) {
+    if (so_state != SO_IDLE) return;
+    so_state = SO_FETCHING;
+    if (!plat_thread_create(NULL, so_fetch, NULL, 1 << 20, 0)) so_state = SO_NONE;
+}
+static int so_on_hdd(ctx_t *t, uint32_t id, char *path, size_t n) {   /* the track's file is known to the game */
+    t->r[3] = so_str; t->r[4] = SO_TRACKS_MGR(); t->r[5] = id; call_guest(t, 0x0064F4E0u);
+    uint32_t len = ld_u32(so_str + 16), data = ld_u32(so_str + 12);
+    if (path) snprintf(path, n, "%s", len && data ? (const char *)gp(data) : "");
+    t->r[3] = so_str; call_guest(t, 0x001D4BE4u);
+    return len != 0;
+}
+static void so_dl_done(ctx_t *c) {   /* the download's callback: (handle r3:r4, the creation r5, context r6, 1 = downloaded r7) */
+    uint32_t cr = (uint32_t)c->r[5]; int ok = (uint32_t)c->r[7] == 1, added = 0;
+    if (ok && cr) {   /* as TrackDownloadedCallback (0x4A66B4): hand the creation to the game's list (FUN_0066fea8(creation, 1)) */
+        if (!so_name[0]) snprintf(so_name, sizeof so_name, "%s", (const char *)gp(cr + 680));
+        ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+        t.r[3] = cr; t.r[4] = 1; call_guest(&t, 0x0066FEA8u); added = (uint32_t)t.r[3] != 0;
+    }
+    printf("[shuffle] offline: download of %u \"%s\" %s\n", so_id, so_name, !ok ? "failed" : added ? "done" : "done, but the game didn't take it");
+    so_state = ok && added ? SO_READY : SO_NONE;
+}
+static void so_tick(ctx_t *c) {   /* SO_PICKED, on the game thread: download the picked track unless the game has it */
+    so_state = SO_DOWNLOADING;
+    if (!so_cb) {
+        so_cb = host_register(so_dl_done, "shuffle_downloaded");
+        so_req = gmalloc(64); so_str = gmalloc(64);
+        for (uint32_t i = 0; i < 64; i += 4) { st_u32(so_req + i, 0); st_u32(so_str + i, 0); }
+    }
+    ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+    char path[300];
+    if (so_on_hdd(&t, so_id, path, sizeof path)) { printf("[shuffle] offline: %u is already here (%s)\n", so_id, path); so_state = SO_READY; return; }
+    for (uint32_t i = 0; i < 16; i += 4) st_u32(so_req + i, 0);
+    for (uint32_t i = 112; i < 128; i += 4) st_u32((uint32_t)t.r[1] + i, 0);   /* the two stack arguments (+116, +124) */
+    t.r[3] = so_req; t.r[4] = so_id; t.r[5] = 0; t.r[6] = so_cb; t.r[7] = 0; t.r[8] = t.r[9] = t.r[10] = 1;
+    call_guest(&t, 0x004E30D8u);
+    int ok = 0; for (uint32_t i = 0; i < 16; i += 4) if (ld_u32(so_req + i)) ok = 1;
+    printf("[shuffle] offline: downloading %u %s\n", so_id, ok ? "started" : "refused (not signed in?)");
+    if (!ok) so_state = SO_NONE;
+}
+static void shuffle_off_new_round(void) {   /* the offline race setup with the row was shown */
+    if (so_state == SO_NONE) so_state = SO_IDLE;
+}
+static void shuffle_off_poll(ctx_t *c, uint32_t screen) {   /* the race setup's update: follow the row's value */
+    (void)c;
+    if (!shuffle_off_armed || screen != shuffle_off_screen || !shuffle_val) return;
+    uint32_t pool = ld_u32(shuffle_val);
+    if (pool != so_pool) {   /* a new pool: forget the old pick (a download in flight finishes on its own) */
+        so_pool = pool; so_hint = 0;
+        if (so_state != SO_FETCHING && so_state != SO_DOWNLOADING) so_state = SO_IDLE;
+    }
+    if (pool >= 1 && pool <= 3) so_fetch_start();   /* This Creator needs the chosen track: from the first race */
+}
+void prehook_enter_race_track(ctx_t *c) {   /* EnterRace_LoadTrack (helper): race settings at helper+112, track +720 */
+    uint32_t rs = ld_u32(ARG32(0) + 112);
+    if (!rs || !shuffle_off_armed || game_online || !shuffle_val) return;
+    uint32_t pool = ld_u32(shuffle_val), cur = ld_u32(rs + 720);
+    if (!pool || pool > 4) return;
+    if (pool == 4 && !so_hint && cur != so_last) so_hint = cur;
+    if (so_state == SO_READY) {
+        ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+        char path[300];
+        if (so_on_hdd(&t, so_id, path, sizeof path)) {
+            st_u32(rs + 720, so_id); so_last = so_id;
+            printf("[shuffle] offline race: track %u \"%s\" instead of %u (%s)\n", so_id, so_name, cur, path);
+        } else printf("[shuffle] offline race: track %u isn't in the game's list after its download; racing %u\n", so_id, cur);
+        so_state = SO_IDLE;
+    } else printf("[shuffle] offline race: the next track isn't ready (state %d); racing the chosen track %u\n", so_state, cur);
+    if (so_state == SO_NONE) so_state = SO_IDLE;
+    so_fetch_start();   /* the next one, while this race runs */
 }
 
 /* Last Kart Standing: the game's lastKartStandingLogic is an empty placeholder (its body was removed; the mode table
@@ -4154,7 +4299,7 @@ static void pcst_log(ctx_t *c, const char *f) {
         if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
-                 || !strncmp(s, "EnterShopCentral", 16)) { game_online = 0; shuffle_armed = 0; }
+                 || !strncmp(s, "EnterShopCentral", 16)) { game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; }
     } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) game_online = 1;
     if (!pcst_on()) return;
     #define PCST_ARG(k) ((uint32_t)c->r[3 + (k)] ? (const char *)gp((uint32_t)c->r[3 + (k)]) : "")
