@@ -81,15 +81,26 @@ void native_project_points(ctx_t *c) {
  * all y < lo, or when its signed area * scale (absolute unless flags & 1) is below the threshold. hi, lo, scale and
  * threshold come from the table at 0x7C0A98. Kept triangles' indices are written to out. */
 static uint32_t cull_triangles(uint32_t flags, uint32_t n, uint8_t *out, uint32_t in, uint32_t verts) {
+    /* each vertex is one vector load; the bound tests are vector compares combined as bit masks (no chain of branches);
+     * kept triangles go to a staging buffer first, written unconditionally, then copied out (out gets exactly the
+     * kept triangles, as from the original) */
     const double scale = ld_f32(0x7C0A98u), thresh = ld_f32(0x7C0AA4u);
     const float hi = ld_f32(0x7C0A9Cu), lo = ld_f32(0x7C0AA0u);
+    const __m128 vhi = _mm_set1_ps(hi), vlo = _mm_set1_ps(lo), z = _mm_setzero_ps();
+    static __thread uint8_t *stage; static __thread size_t cap;
+    if ((size_t)n * 6 + 6 > cap) { cap = (size_t)n * 6 + 4096; free(stage); stage = malloc(cap); }
+    const uint8_t *ip = gp(in);
     uint32_t kept = 0;
-    for (uint32_t t = 0; t < n; t++, in += 6) {
-        uint32_t i0 = ld_u16(in), i1 = ld_u16(in + 2), i2 = ld_u16(in + 4);
-        uint32_t a = verts + i0 * 16, b = verts + i1 * 16, d = verts + i2 * 16;
-        float ax = ld_f32(a), ay = ld_f32(a + 4), aw = ld_f32(a + 12);
-        float bx = ld_f32(b), by = ld_f32(b + 4), bw = ld_f32(b + 12);
-        float dx = ld_f32(d), dy = ld_f32(d + 4), dw = ld_f32(d + 12);
+    for (uint32_t t = 0; t < n; t++, ip += 6) {
+        uint16_t raw[3]; memcpy(raw, ip, 6);
+        uint32_t i0 = __builtin_bswap16(raw[0]), i1 = __builtin_bswap16(raw[1]), i2 = __builtin_bswap16(raw[2]);
+        __m128 A = ldg(gp(verts + i0 * 16)), B = ldg(gp(verts + i1 * 16)), D = ldg(gp(verts + i2 * 16));
+        int whi = _mm_movemask_ps(_mm_cmpgt_ps(A, vhi)) & _mm_movemask_ps(_mm_cmpgt_ps(B, vhi)) & _mm_movemask_ps(_mm_cmpgt_ps(D, vhi));
+        int wlo = _mm_movemask_ps(_mm_cmpnge_ps(A, vlo)) & _mm_movemask_ps(_mm_cmpnge_ps(B, vlo)) & _mm_movemask_ps(_mm_cmpnge_ps(D, vlo));
+        int wbad = (_mm_movemask_ps(_mm_cmpngt_ps(A, z)) | _mm_movemask_ps(_mm_cmpngt_ps(B, z)) | _mm_movemask_ps(_mm_cmpngt_ps(D, z))) & 8;
+        float ax = _mm_cvtss_f32(A), ay = _mm_cvtss_f32(_mm_shuffle_ps(A, A, 1));
+        float bx = _mm_cvtss_f32(B), by = _mm_cvtss_f32(_mm_shuffle_ps(B, B, 1));
+        float dx = _mm_cvtss_f32(D), dy = _mm_cvtss_f32(_mm_shuffle_ps(D, D, 1));
         /* the scalar area exactly as the original's double-precision registers (each result rounded to single) */
         double f3 = ax, f4 = ay, f5 = by, f6 = dx, f7 = bx, f8 = dy;
         f5 = (double)(float)(f5 - f4);
@@ -100,18 +111,13 @@ static uint32_t cull_triangles(uint32_t flags, uint32_t n, uint8_t *out, uint32_
         f3 = (double)(float)(f3 * f4 - f5);
         f3 = (double)(float)(f3 * scale);
         if (!(flags & 1)) f3 = fabs(f3);
-        int keep;
-        if (!(aw > 0.0f) || !(bw > 0.0f) || !(dw > 0.0f)) keep = 1;
-        else if (ax > hi && bx > hi && dx > hi) keep = 0;
-        else if (!(ax >= lo) && !(bx >= lo) && !(dx >= lo)) keep = 0;
-        else if (ay > hi && by > hi && dy > hi) keep = 0;
-        else if (!(ay >= lo) && !(by >= lo) && !(dy >= lo)) keep = 0;
-        else keep = !(f3 < thresh);
-        if (keep) {
-            uint16_t w[3] = {(uint16_t)__builtin_bswap16((uint16_t)i0), (uint16_t)__builtin_bswap16((uint16_t)i1), (uint16_t)__builtin_bswap16((uint16_t)i2)};
-            memcpy(out + 6 * kept, w, 6); kept++;
-        }
+        /* as the original: kept if any w <= 0; else dropped when all x > hi, all x < lo, all y > hi or all y < lo,
+         * or when the area is below the threshold */
+        int keep = wbad || (!((whi | wlo) & 3) && !(f3 < thresh));
+        memcpy(stage + 6 * kept, raw, 6);
+        kept += keep;
     }
+    memcpy(out, stage, (size_t)kept * 6);
     return kept;
 }
 void native_cull_triangles(ctx_t *c) {
@@ -138,33 +144,49 @@ static inline __m128i bsw32(__m128i v) { return _mm_shuffle_epi8(v, _mm_setr_epi
 static inline __m128i ldv(uint32_t a) { return bsw32(_mm_loadu_si128((const __m128i *)gp(a))); }   /* 4 guest words, host order */
 static uint32_t convert_verts(uint8_t *out, uint32_t src, uint32_t bytes, uint32_t fmt, uint32_t stride) {   /* -> bytes written */
     /* half path, per lane as the vector code: e = ((h & m1536) >> 10) - 15 + c1504, w = (h & m1552) << s1456 |
-     * (e & m1488) << s1472 | (h & m1520) << s1440; the left shifts by per-lane amounts as multiplies by 1 << s */
+     * (e & m1488) << s1472 | (h & m1520) << s1440. The shifts are per lane; when every lane of a shift is the same (the
+     * game's table) it is one shift instruction, otherwise a multiply by 1 << s. A vertex is read with one 8- or
+     * 16-byte load (all but the last vertex of the call, whose extra bytes might not be mapped) */
     const __m128i m1552 = ldv(0xDFF9F0u), m1536 = ldv(0xDFFA00u), m1520 = ldv(0xDFFA10u), c1504 = ldv(0xDFFA20u), m1488 = ldv(0xDFFA30u);
     const __m128i m31 = _mm_set1_epi32(31), m15 = _mm_set1_epi32(-15);
-    __m128i p1472, p1456, p1440;
+    __m128i p1472, p1456, p1440, n1472, n1456, n1440; int uniform;
     { uint32_t s1472[4], s1456[4], s1440[4], q[3][4];
       _mm_storeu_si128((__m128i *)s1472, _mm_and_si128(ldv(0xDFFA40u), m31)); _mm_storeu_si128((__m128i *)s1456, _mm_and_si128(ldv(0xDFFA50u), m31));
       _mm_storeu_si128((__m128i *)s1440, _mm_and_si128(ldv(0xDFFA60u), m31));
       for (int i = 0; i < 4; i++) { q[0][i] = 1u << s1472[i]; q[1][i] = 1u << s1456[i]; q[2][i] = 1u << s1440[i]; }
-      p1472 = _mm_loadu_si128((__m128i *)q[0]); p1456 = _mm_loadu_si128((__m128i *)q[1]); p1440 = _mm_loadu_si128((__m128i *)q[2]); }
+      p1472 = _mm_loadu_si128((__m128i *)q[0]); p1456 = _mm_loadu_si128((__m128i *)q[1]); p1440 = _mm_loadu_si128((__m128i *)q[2]);
+      uniform = 1; for (int i = 1; i < 4; i++) uniform &= s1472[i] == s1472[0] && s1456[i] == s1456[0] && s1440[i] == s1440[0];
+      n1472 = _mm_cvtsi32_si128((int)s1472[0]); n1456 = _mm_cvtsi32_si128((int)s1456[0]); n1440 = _mm_cvtsi32_si128((int)s1440[0]); }
     const __m128i expo = _mm_set1_epi32(0x7F800000), mant = _mm_set1_epi32(0x7FFFFF), qbit = _mm_set1_epi32(0x400000);
+    const __m128i hsh = _mm_setr_epi8(1, 0, -1, -1, 3, 2, -1, -1, 5, 4, -1, -1, -1, -1, -1, -1), hw = _mm_setr_epi32(0, 0, 0, 15360);
+    const __m128i one = _mm_setr_epi32(0, 0, 0, 0x3F800000);
     uint32_t chunk_max = ld_u32(0xE000A8u), o = 0;
     int32_t left = (int32_t)bytes;
     while (left != 0) {
         uint32_t n = (int64_t)left - (int64_t)chunk_max < 0 ? (uint32_t)left : chunk_max;
         uint32_t cnt = div_u32(n, stride);
+        int last_chunk = (int64_t)left - (int64_t)n == 0;
         const uint8_t *s = gp(src);
         for (uint32_t k = 0; k < cnt; k++, o += 16) {
             __m128i w;
+            int wide = !(last_chunk && k + 1 == cnt);   /* not the call's last vertex: reading past it is safe */
             if (fmt == 2) {
-                uint16_t h[3]; memcpy(h, s, 6); s += 6;
-                __m128i in = _mm_setr_epi32(__builtin_bswap16(h[0]), __builtin_bswap16(h[1]), __builtin_bswap16(h[2]), 15360);
+                __m128i in;
+                if (wide) in = _mm_or_si128(_mm_shuffle_epi8(_mm_loadl_epi64((const __m128i *)s), hsh), hw);
+                else { uint16_t h[3]; memcpy(h, s, 6); in = _mm_setr_epi32(__builtin_bswap16(h[0]), __builtin_bswap16(h[1]), __builtin_bswap16(h[2]), 15360); }
+                s += 6;
                 __m128i e = _mm_add_epi32(_mm_add_epi32(_mm_srli_epi32(_mm_and_si128(in, m1536), 10), m15), c1504);
-                e = _mm_mullo_epi32(_mm_and_si128(e, m1488), p1472);
-                w = _mm_or_si128(_mm_or_si128(_mm_mullo_epi32(_mm_and_si128(in, m1552), p1456), e), _mm_mullo_epi32(_mm_and_si128(in, m1520), p1440));
+                if (uniform)
+                    w = _mm_or_si128(_mm_or_si128(_mm_sll_epi32(_mm_and_si128(in, m1552), n1456), _mm_sll_epi32(_mm_and_si128(e, m1488), n1472)),
+                                     _mm_sll_epi32(_mm_and_si128(in, m1520), n1440));
+                else {
+                    e = _mm_mullo_epi32(_mm_and_si128(e, m1488), p1472);
+                    w = _mm_or_si128(_mm_or_si128(_mm_mullo_epi32(_mm_and_si128(in, m1552), p1456), e), _mm_mullo_epi32(_mm_and_si128(in, m1520), p1440));
+                }
             } else {   /* through lfs/stfs: a signalling NaN comes back quiet */
-                uint32_t f[4]; memcpy(f, s, 12); f[3] = 0x0000803Fu; s += 12;
-                w = bsw32(_mm_loadu_si128((const __m128i *)f));
+                if (wide) w = _mm_blend_epi16(bsw32(_mm_loadu_si128((const __m128i *)s)), one, 0xC0);
+                else { uint32_t f[4]; memcpy(f, s, 12); f[3] = 0x0000803Fu; w = bsw32(_mm_loadu_si128((const __m128i *)f)); }
+                s += 12;
                 __m128i nan = _mm_andnot_si128(_mm_cmpeq_epi32(_mm_and_si128(w, mant), _mm_setzero_si128()), _mm_cmpeq_epi32(_mm_and_si128(w, expo), expo));
                 w = _mm_or_si128(w, _mm_and_si128(nan, qbit));
             }
@@ -263,3 +285,44 @@ static int allow_remix(void) {
 void remix_check_track(ctx_t *restrict c) { if (allow_remix()) c->r[3] = 1; else f_00703f88_orig(c); }
 void remix_check_kart(ctx_t *restrict c) { if (allow_remix()) c->r[3] = 1; else f_007a8218_orig(c); }
 void remix_check_mod(ctx_t *restrict c) { if (allow_remix()) c->r[3] = 1; else f_006ef134_orig(c); }
+
+/* 0x961058 memcpy(dst r3, src r4, n r5) -> r3 = dst (low 32 bits), and 0x96161c memmove (same arguments): the game's
+ * libc copies, about 8% of the qTask workers' time. The originals copy forward or backward by the low address bits and
+ * clear destination cache lines first; for ranges that don't overlap every order gives the same bytes. Overlapping
+ * memcpy ranges (undefined in C) and huge sizes run the original. MNR_NATIVE_VERIFY=1 runs the original and checks
+ * the bytes and the returned r3. */
+void f_00961058_orig(ctx_t *restrict c);
+void f_0096161c_orig(ctx_t *restrict c);
+static void native_copy(ctx_t *restrict c, int move, void (*orig)(ctx_t *restrict), const char *what) {
+    int m = native_mode();
+    uint32_t d = (uint32_t)c->r[3], s = (uint32_t)c->r[4]; uint64_t n = c->r[5];
+    int overlap = n && (uint64_t)d < (uint64_t)s + n && (uint64_t)s < (uint64_t)d + n;
+    if (m == 0 || n > 0x10000000u || (overlap && !move)) { orig(c); return; }
+    if (m == 1) { if (n) memmove(gp(d), gp(s), n); c->r[3] = d; return; }
+    static long calls[2], bad[2];
+    uint8_t *want = malloc(n + 1); memmove(want, gp(s), n);
+    orig(c);
+    int ok = (uint32_t)c->r[3] == d && c->r[3] >> 32 == 0 && !memcmp(gp(d), want, n);
+    if (!ok && bad[move] < 5) printf("[native] %s(0x%08x, 0x%08x, %llu): original returned 0x%llx\n", what, d, s, (unsigned long long)n, (unsigned long long)c->r[3]);
+    verify_report(what, &calls[move], &bad[move], ok);
+    free(want);
+}
+void native_memcpy(ctx_t *restrict c) { native_copy(c, 0, f_00961058_orig, "memcpy 0x961058"); }
+void native_memmove(ctx_t *restrict c) { native_copy(c, 1, f_0096161c_orig, "memmove 0x96161c"); }
+
+/* 0x96BD98 memset(dst r3, value r4 (low byte), n r5) -> r3 unchanged: about 5% of the main thread in races */
+void f_0096bd98_orig(ctx_t *restrict c);
+void native_memset(ctx_t *restrict c) {
+    int m = native_mode();
+    uint32_t d = (uint32_t)c->r[3]; uint64_t n = c->r[5]; uint8_t v = (uint8_t)c->r[4];
+    if (m == 0 || n > 0x10000000u || (uint64_t)d + n > 0x100000000ull) { f_0096bd98_orig(c); return; }
+    if (m == 1) { memset(gp(d), v, n); return; }
+    static long calls, bad;
+    uint64_t r3 = c->r[3];
+    f_0096bd98_orig(c);
+    int ok = c->r[3] == r3; uint64_t i = 0;
+    for (; ok && i < n; i++) ok = gp(d)[i] == v;
+    if (!ok && bad < 8) printf("[native] memset(0x%08x, 0x%02x, %llu): r3 0x%llx -> 0x%llx, byte %llu is 0x%02x (another thread writing there?)\n",
+                               d, v, (unsigned long long)n, (unsigned long long)r3, (unsigned long long)c->r[3], (unsigned long long)(i ? i - 1 : 0), i ? gp(d)[i - 1] : 0);
+    verify_report("memset 0x96BD98", &calls, &bad, ok);
+}

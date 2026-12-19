@@ -134,3 +134,7 @@ a59e0c prehook_game_printf pre
 # ... and its picture: the day's track's preview (host.c, booth_fetch / booth_show)
 70b128 hook_demodome_open native
 70b4cc prehook_demodome_msg pre
+# libc copies (native.c): host memmove for ranges that do not overlap (memcpy) / always (memmove); MNR_NATIVE_OFF=1 the originals
+961058 native_memcpy native
+96161c native_memmove native
+96bd98 native_memset native

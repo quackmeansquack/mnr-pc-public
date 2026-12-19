@@ -24,12 +24,12 @@ static void prog_call(const spu_prog_t *p, spu_t *s) {
     static __thread spu_t *c; if (!c) c = malloc(sizeof *c);
     memcpy(c, s, sizeof *s);
     spu_vmode = 1; spu_vhash = 0xCBF29CE484222325ull; spu_vn = 0; memset(spu_vch, 0, sizeof spu_vch);
-    spu_vrep = verify == 3; spu_vlog_n = spu_vlog_pos = spu_vlog_miss = 0;   /* =3: the compiled run reads what the shadow read */
+    spu_vrep = verify >= 3; spu_vlog_n = spu_vlog_pos = spu_vlog_miss = 0;   /* =3: the compiled run reads what the shadow read (=4: both interpreted, as =2) */
     uint64_t nsteps = 0;
     for (uint64_t n = 0; !c->stopped && c->pc >= p->lo && c->pc < p->hi && n < 200000000; n++) { step(c); nsteps++; }
     uint64_t h1 = spu_vhash; uint32_t n1 = spu_vn, ch1[32]; memcpy(ch1, spu_vch, sizeof ch1);
     spu_vmode = 2; spu_vhash = 0xCBF29CE484222325ull; spu_vn = 0; memset(spu_vch, 0, sizeof spu_vch);
-    if (verify == 2) { for (uint64_t n = 0; !s->stopped && s->pc >= p->lo && s->pc < p->hi && n < 200000000; n++) step(s); }   /* =2: both on the interpreter (checks the check) */
+    if (verify == 2 || verify == 4) { for (uint64_t n = 0; !s->stopped && s->pc >= p->lo && s->pc < p->hi && n < 200000000; n++) step(s); }   /* =2: both on the interpreter (checks the check) */
     else p->fn(s);
     spu_vmode = 0; spu_vrep = 0;
     static volatile long runs, bad, misses; if (spu_vlog_miss) PLAT_ATOMIC_INC(&misses);
