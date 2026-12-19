@@ -105,6 +105,42 @@ Players who join an online room with one of these modes need this version. These
 in the original game, so expect rough edges (split screen is untested so far). To get the game's own race setup back
 (Pure and Action only), add `MNR_EXTRA_MODES=0` under Settings > Advanced > Extra environment switches.
 
+## Track Shuffle
+
+Track Shuffle races random community tracks from a pool you choose, one after another. Each track is downloaded for
+you, so you don't need any of them installed first, and a track doesn't come back until you've raced the whole pool.
+
+**How to use it**
+
+1. In the launcher, keep **Online** on, with the server set to `mnr.quackcraft.net`. Shuffle gets its tracks from the
+   MNR PC server, in single player too.
+2. Start a **Single-Player Race**, or host an **Online Casual Race**, and pick any track.
+3. In **Race Settings**, go down to the last row, **Track Shuffle**, and press left or right to choose a pool. Then
+   start the race. Set the row back to **Off** to race normally.
+
+**Pools**
+
+| Pool | Tracks |
+|---|---|
+| **All Tracks** | any community track on the server |
+| **Hearted Tracks** | the tracks you've hearted in the game |
+| **Hearted Creators** | every track by the players you've hearted |
+| **This Creator** | tracks by whoever made the track you picked |
+
+**How it plays**
+
+- **Online rooms:** the host picks the pool. The room races a run of up to 10 tracks back to back, and everyone in
+  the room downloads them automatically. When the run is over, the server deals the next one.
+- **Single player:** one track at a time. The next track downloads while you race the one before. Your first race
+  needs a few seconds in Race Settings to download its track. If a track isn't ready in time, you race the track you
+  picked. Restarting a race gives you the next track.
+- With **This Creator** in single player, the first race is on the track you picked, then the creator's other tracks.
+- Tracks that use DLC parts are in the pool only if you have DLC installed.
+- A pool with nothing in it (no hearts yet) leaves you on the track you picked. Downloaded tracks stay in your game.
+
+To hide the row, add `MNR_SHUFFLE=0` under Settings > Advanced > Extra environment switches. Servers of your own need
+the PLGarage add-on and the Bombd patch in `server/` (see [server/README.md](server/README.md)).
+
 ## The MNR PC server
 
 The launcher plays on **mnr.quackcraft.net** by default: a private ModNation server (PLGarage for the web side,

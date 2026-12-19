@@ -154,6 +154,34 @@ dl.facts dd{margin:0;color:var(--text)}
 .step code{font-size:12.5px;color:var(--yellow);word-break:break-all}
 /* boards */
 .boards{display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:18px;margin-top:36px}
+.boards.tt{margin-top:0}
+.hots{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:30px}
+.hot{display:grid;grid-template-columns:150px 1fr;gap:20px;align-items:start;background:linear-gradient(135deg,#2a1a0b,var(--card) 60%);border:1px solid #4a3216;border-radius:22px;padding:22px}
+.hot.comm{background:linear-gradient(135deg,#0d1d30,var(--card) 60%);border-color:#1d3a5c}
+.hot .board{grid-column:1/-1}
+.hot .img{aspect-ratio:1;border-radius:14px;background:#232634 center/cover}
+.hot h3{font:800 italic 32px/1 var(--head);text-transform:uppercase;margin:6px 0 6px;overflow-wrap:anywhere}
+.hot .clock{margin:12px 0 8px}.hot .clock b{display:block;font:800 italic 26px/1 var(--head);color:var(--yellow)}
+.hot .clock span{font-size:14px;color:var(--mute)}
+.small{font-size:14px}
+.tthead{display:flex;align-items:center;gap:18px;flex-wrap:wrap;margin:40px 0 14px}
+.tthead h3{font:800 italic 26px var(--head);text-transform:uppercase;margin:0}
+.ttrack{display:flex;align-items:center;gap:12px;margin-bottom:12px}
+.ttrack .thumb{flex:none;width:54px;height:54px;border-radius:10px;background:#232634 center/cover}
+.ttrack .t{min-width:0}.ttrack .t b{display:block;font:700 20px var(--head);text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ttrack .t span{font-size:14px;color:var(--mute)}
+.thumb.flag,.hot .img.flag{display:grid;place-items:center;font-size:26px}.hot .img.flag{font-size:80px}
+.ptitle{font:800 italic 20px var(--head);text-transform:uppercase;margin:0 0 10px}
+#pTimesBox{margin-bottom:22px}
+.hhist{margin-top:18px;background:var(--card);border:1px solid var(--line, #2a2d3a);border-radius:18px;padding:18px 20px}
+.hhist h4{font:800 italic 20px var(--head);text-transform:uppercase;margin:0 0 10px}
+.hhist .day{display:grid;grid-template-columns:90px 1fr 1fr;gap:14px;align-items:center;padding:9px 0;border-top:1px solid #ffffff10}
+.hhist .day:first-of-type{border-top:0}
+.hhist .day .d{color:var(--mute);font-size:14px}
+.hhist .cell{min-width:0}.hhist .cell b{display:block;font:700 17px var(--head);text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hhist .cell span{font-size:14px;color:var(--mute)}.hhist .cell span em{font-style:normal;color:var(--yellow);font-weight:700}
+@media(max-width:960px){.hots{grid-template-columns:1fr}.hhist .day{grid-template-columns:1fr}}
+@media(max-width:520px){.hot{grid-template-columns:1fr}.hot .img{max-width:200px}}
 /* gallery */
 .gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px;margin-top:36px}
 .gallery img{width:100%;aspect-ratio:16/9;object-fit:cover;border-radius:12px;cursor:zoom-in;border:1px solid var(--line)}
@@ -186,7 +214,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
 <div class="notice" id="notice" hidden></div>
 <nav><div class="wrap">
   <a class="brand" href="#top"><img src="logo.png" alt="">MNR PC</a>
-  <div class="links"><a href="#server">Server</a><a href="#creations">Creations</a><a href="#leaderboards">Leaderboards</a><a href="#about">About</a><a href="#modes">Modes</a><a href="#start">Get started</a><a href="#news">News</a><a href="#faq">FAQ</a></div>
+  <div class="links"><a href="#server">Server</a><a href="#creations">Creations</a><a href="#leaderboards">Leaderboards</a><a href="#about">About</a><a href="#modes">Modes</a><a href="#shuffle">Shuffle</a><a href="#start">Get started</a><a href="#news">News</a><a href="#faq">FAQ</a></div>
   <span class="pill" id="navStatus"><span class="dot"></span><span>Checking server…</span></span>
 </div></nav>
 
@@ -275,6 +303,38 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <div class="kicker">Leaderboards</div>
   <h2>Top racers and creators</h2>
   <p class="lead">From online races and creations on this server. Players who hide their profile in game aren't listed.</p>
+  <div class="hots" id="hots" hidden>
+  <div class="hot" id="hot" hidden>
+    <div class="img" id="hotImg"></div>
+    <div class="info">
+      <div class="kicker" style="margin:0">Today's Hot Lap</div>
+      <h3 id="hotName"></h3>
+      <p class="mute" id="hotBy"></p>
+      <div class="clock"><b class="hotLeft">–</b><span>until a new track (midnight UTC)</span></div>
+      <p class="mute small">An official track. One lap, one try, ghosts only: the Hot Lap booth in the Modspot.</p>
+    </div>
+    <div class="board"><ul class="rows" id="hotBoard"></ul></div>
+  </div>
+  <div class="hot comm" id="booth" hidden>
+    <div class="img" id="boothImg"></div>
+    <div class="info">
+      <div class="kicker" style="margin:0">Today's Community Hot Lap</div>
+      <h3 id="boothName"></h3>
+      <p class="mute" id="boothBy"></p>
+      <div class="clock"><b class="hotLeft">–</b><span>until a new track (midnight UTC)</span></div>
+      <p class="mute small">A community track. Best laps from the Community Hot Laps booth in the Modspot.</p>
+    </div>
+    <div class="board"><ul class="rows" id="boothBoard"></ul></div>
+  </div>
+  </div>
+  <div class="hhist" id="hotHist" hidden><h4>Past days</h4><div id="hotHistRows"></div></div>
+  <div class="tthead">
+    <h3>Time Trial best times</h3>
+    <label class="search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>
+      <input id="ttq" type="search" placeholder="Search tracks or players" aria-label="Search Time Trial times"></label>
+  </div>
+  <div class="count" id="ttCount"></div>
+  <div class="boards tt" id="tt"></div>
   <div class="boards" id="boards"></div>
 </div></section>
 
@@ -306,7 +366,28 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   </div>
 </div></section>
 
-<section id="start" class="alt"><div class="wrap">
+<section id="shuffle" class="alt"><div class="wrap">
+  <div class="kicker">New</div>
+  <h2>Track Shuffle: a new track every race</h2>
+  <p class="lead">Can't decide what to race? Let the server pick for you. Track Shuffle races random community tracks from a pool you choose, one after another, and downloads each one for you, so you don't need any of them installed first. A track doesn't come back until you've raced the whole pool. It works in single player and when you host an online room.</p>
+  <img src="shuffle.jpg" alt="Race Settings with the Track Shuffle row set to All Tracks" loading="lazy" style="display:block;width:100%;max-width:520px;margin:34px auto 0;border-radius:var(--r);border:1px solid var(--line)">
+  <div class="grid3 steps" style="margin-top:50px">
+    <div class="step"><h3>Turn on Online</h3><p>In the launcher, keep <b>Online</b> on and the server set to <code>mnr.quackcraft.net</code>. Shuffle gets its tracks from the server, even in single player.</p></div>
+    <div class="step"><h3>Open Race Settings</h3><p>Start a <b>Single-Player Race</b>, or host an <b>Online Casual Race</b>. Pick any track, then go down to the last row of Race Settings: <b>Track Shuffle</b>.</p></div>
+    <div class="step"><h3>Choose a pool and go</h3><p>Press left or right to choose a pool (below), then <b>Start Race</b>. Set it back to <b>Off</b> to race normally again.</p></div>
+  </div>
+  <div class="grid3" style="margin-top:40px">
+    <div class="feat"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></div><h3>All Tracks</h3><p>Any community track on the server, thousands of them, from brand-new uploads to the archive.</p></div>
+    <div class="feat"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/></svg></div><h3>Hearted Tracks</h3><p>Only the tracks you've hearted. Heart tracks in the game while you browse creations to build your own playlist.</p></div>
+    <div class="feat"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0"/><path d="M19 8.5a2 2 0 0 0-3 0 2 2 0 0 0 0 3l3 2.5 3-2.5a2 2 0 0 0 0-3 2 2 0 0 0-3 0z"/></svg></div><h3>Hearted Creators</h3><p>Every track by the players you've hearted. Heart a creator's profile in the game and their tracks join the pool.</p></div>
+    <div class="feat"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></div><h3>This Creator</h3><p>Tracks by whoever made the track you picked. Find a track you love, then race the rest of that creator's work.</p></div>
+    <div class="feat"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg></div><h3>Online rooms</h3><p>The host picks the pool. The room races a run of up to 10 tracks back to back, and everyone in the room downloads them automatically. When the run is over, the next one is dealt.</p></div>
+    <div class="feat"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg></div><h3>Single player</h3><p>One track at a time: the next track downloads while you race the one before. Your first race needs a few seconds in Race Settings to download its track. If a track isn't ready in time, you race the track you picked instead. Restarting a race gives you the next track.</p></div>
+  </div>
+  <div class="note"><span>&#9432;</span><span><b>Good to know:</b> tracks that use DLC parts are in the pool only if you have DLC installed. With <b>This Creator</b> in single player, your first race is on the track you picked (it's theirs anyway), then the creator's other tracks follow. A pool with nothing in it yet (no hearts) leaves you on the track you picked. Downloaded tracks stay in your game.</span></div>
+</div></section>
+
+<section id="start"><div class="wrap">
   <div class="kicker">Get started</div>
   <h2>Racing in three steps</h2>
   <div class="grid3 steps" style="margin-top:50px">
@@ -323,14 +404,14 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <div class="gallery" id="shots"></div>
 </div></section>
 
-<section id="news"><div class="wrap">
+<section id="news" class="alt"><div class="wrap">
   <div class="kicker">What's new</div>
   <h2>Updates</h2>
   <p class="lead">The launcher installs these by itself. Full notes are on <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/releases">GitHub</a>.</p>
   <div class="news" id="releases"></div>
 </div></section>
 
-<section id="faq" class="alt"><div class="wrap">
+<section id="faq"><div class="wrap">
   <div class="kicker">FAQ</div>
   <h2>Questions</h2>
   <details><summary>Is this free?</summary><p>Yes. The launcher and the PC rebuild are free and open source. You bring your own copy of the game.</p></details>
@@ -339,6 +420,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <details><summary>How do I play online?</summary><p>Create a free RPCN account in the launcher, then choose online play in game. The launcher connects to mnr.quackcraft.net for you.</p></details>
   <details><summary>How do I install a creation I downloaded here?</summary><p>Open the launcher's Creations tab, choose Install from file and pick the .mnrcreation file. It then shows up in game with your other downloads.</p></details>
   <details><summary>How do I get my creations on the site?</summary><p>Share them in game while you're online. They appear under Shared on the server within a minute.</p></details>
+  <details><summary>How do I use Track Shuffle?</summary><p>Keep Online on in the launcher. In Race Settings (single player, or an online room you host), set the last row, <b>Track Shuffle</b>, to a pool: All Tracks, Hearted Tracks, Hearted Creators or This Creator. Each race then gets a random track from that pool, downloaded for you. See <a class="link" href="#shuffle">Shuffle</a>.</p></details>
   <details><summary>What are the extra race modes?</summary><p>Last Kart Standing, Thug Race, Score Attack, Time Trial and Hot Lap. Pick them in race setup, like any other race type. Four were already in the game's code, just hidden from race setup; Last Kart Standing was rebuilt from scratch. See <a class="link" href="#modes">Modes</a>.</p></details>
   <details><summary>Where do I report bugs?</summary><p>In the #bug-reports forum on the <a class="link" href="https://discord.gg/CkDggKNHsM">Discord</a>, or as an issue on <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/issues">GitHub</a>.</p></details>
 </div></section>
@@ -366,6 +448,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
 <dialog id="dlgP"><div class="sheet player"><button class="x" data-close aria-label="Close">×</button>
   <header><span class="av" id="pAv"></span><div><h3 id="pName"></h3><div class="mute" id="pSub"></div></div></header>
   <div class="pstats" id="pStats"></div>
+  <div id="pTimesBox" hidden><h4 class="ptitle">Best times</h4><ul class="rows" id="pTimes"></ul></div>
   <div class="cards" id="pCards"></div>
   <div class="acts" style="margin-top:18px"><button class="btn ghost small" id="pShare">Copy link</button></div>
 </div></dialog>
@@ -478,6 +561,9 @@ async function openPlayer(name) {
     add(nf.format(p.miles), 'mod miles'); add(p.drift + 's', 'longest drift'); add(p.hang + 's', 'longest hang time'); }
   add(nf.format(p.uploaded), 'creations shared'); if (p.archive) add(nf.format(p.archive), 'in the archive');
   add(nf.format(p.downloads), 'downloads of their creations');
+  const times = p.times || []; $('pTimesBox').hidden = !times.length; $('pTimes').replaceChildren();
+  for (const t of times) { const li = el('li'), n = el('span', 'grow'); n.append(el('span', null, t.track.name), el('span', 'sub', ` · #${t.rank} of ${t.of}`));
+    li.append(el('span', 'tag ' + (t.mode == 'Hot Lap' ? 't-KART' : 't-TRACK'), t.mode), n, el('span', 'end', laptime(t.time))); $('pTimes').append(li); }
   const cards = $('pCards'); cards.replaceChildren();
   try { const r = await api('/api/creations' + query({ source: 'all', creator: p.name, sort: 'downloads', per_page: 24 }));
     r.creations.forEach(c => cards.append(card(c))); } catch {}
@@ -534,6 +620,62 @@ async function loadBoards() {
   host.append(p);
 }
 
+/* race times */
+function laptime(s) { if (!s) return '–'; const m = Math.floor(s / 60), r = (s - m * 60).toFixed(3).padStart(6, '0'); return `${m}:${r}`; }
+function timeRow(e) { const li = el('li'), n = el('span', 'grow'); n.append(playerLink(e.name));
+  li.append(el('span', 'rank', e.rank), avatar(e.name), n, el('span', 'end', laptime(e.time))); return li; }
+function trackBy(t) { return t.official ? 'Official track' : t.archive ? `From the archive · by ${t.creator}` : `Shared by ${t.creator}`; }
+let hotEnds = 0;
+function hotTick() { if (!hotEnds) return; const left = hotEnds - Date.now() / 1000;
+  const t = left > 60 ? ago(left) : left > 0 ? 'under a minute' : 'any moment';
+  document.querySelectorAll('.hotLeft').forEach(b => b.textContent = t); }
+function hotCard(p, track, board) {   // p: 'hot' or 'booth'
+  $(p).hidden = !track; if (!track) return;
+  const img = $(p + 'Img');
+  img.style.backgroundImage = track.has_preview ? `url(${pic(track.id)})` : ''; img.className = track.has_preview ? 'img' : 'img flag'; img.textContent = track.has_preview ? '' : '🏁';
+  $(p + 'Name').textContent = track.name; $(p + 'By').textContent = trackBy(track);
+  const ul = $(p + 'Board'); ul.replaceChildren();
+  if (!board.length) ul.append(empty('No times yet. Set the first one!'));
+  board.slice(0, 10).forEach(e => ul.append(timeRow(e)));
+}
+async function loadHotLap() {
+  let h; try { h = await api('/api/hotlap'); } catch { return; }
+  $('hots').hidden = !h.track && !h.booth;
+  hotEnds = h.ends - (h.now - Date.now() / 1000); hotTick();
+  hotCard('hot', h.track, h.board || []); hotCard('booth', h.booth, h.booth_board || []);
+  const hist = (h.history || []).slice(0, 7), host = $('hotHistRows'); host.replaceChildren();
+  $('hotHist').hidden = !hist.length;
+  for (const d of hist) {
+    const row = el('div', 'day');
+    row.append(el('span', 'd', new Date(d.day + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })));
+    const cell = (kind, t, who, empty) => { const c = el('div', 'cell'); c.append(el('b', '', t ? `${kind} ${t.name}` : '–'));
+      const s = el('span'); if (who) { s.append(`${who.name} · `); s.append(el('em', '', laptime(who.time))); } else s.textContent = empty;
+      c.append(s); return c; };
+    row.append(cell('🔥', d.track, d.winner, 'No times'), cell('🎪', d.booth, d.best, 'No laps yet'));
+    host.append(row);
+  }
+}
+let ttTimer;
+async function loadTimes() {
+  const q = $('ttq').value.trim(); let r;
+  try { r = await api('/api/times' + query({ query: q })); } catch { $('ttCount').textContent = "Times can't be reached right now."; return; }
+  const host = $('tt'); host.replaceChildren();
+  $('ttCount').textContent = r.total ? `${nf.format(r.total)} track${r.total == 1 ? '' : 's'} with times` + (r.total > r.tracks.length ? `, ${r.tracks.length} shown` : '') : '';
+  if (!r.total) host.append(empty(q ? 'No Time Trial times match that search.' : 'No Time Trial times yet. Race one online and yours will be the first.'));
+  for (const t of r.tracks) {
+    const p = el('div', 'panel'), head = el('div', 'ttrack'), th = el('div', 'thumb'), info = el('div', 't'), ul = el('ul', 'rows');
+    if (t.has_preview) th.style.backgroundImage = `url(${pic(t.id)})`; else { th.classList.add('flag'); th.textContent = '🏁'; }
+    info.append(el('b', null, t.name), el('span', 'sub', trackBy(t)));
+    head.append(th, info); p.append(head, ul);
+    t.top.forEach(e => ul.append(timeRow(e)));
+    if (t.times > t.top.length) { const more = el('button', 'plink', `All ${t.times} times`); more.style.cssText = 'color:var(--yellow);margin-top:10px;font-size:15px';
+      more.onclick = async () => { try { const b = await api('/api/times?track=' + t.id); ul.replaceChildren(...b.board.map(timeRow)); more.remove(); } catch {} };
+      p.append(more); }
+    host.append(p);
+  }
+}
+$('ttq').oninput = () => { clearTimeout(ttTimer); ttTimer = setTimeout(loadTimes, 300); };
+
 /* gallery */
 async function loadGallery() {
   try {
@@ -579,6 +721,7 @@ function route() {
 addEventListener("hashchange", route);
 loadServer(); setInterval(loadServer, 30000);
 loadCreations(true); heroAndSpotlight(); loadBoards(); loadGallery(); loadReleases(); route();
+loadHotLap(); loadTimes(); setInterval(hotTick, 15000); setInterval(loadHotLap, 120000);
 </script>
 </body>
 </html>

@@ -21,7 +21,8 @@ PLGarage gets one added file, and none of its own code is changed. Bombd gets th
 host's game sends the pool with its race settings, and Bombd makes the room a series of the pool's tracks, which
 PLGarage deals (`mnrpc/shuffle`: all tracks, the host's hearted tracks, tracks by players the host hearted, or the
 picked track's creator; no track repeats until the pool has run out). When the series is over, the next one is dealt.
-Players download each track as for any series. The second,
+Players download each track as for any series. Single-player Shuffle needs only PLGarage: the game asks
+`mnrpc/shuffle/next` (public; `dlc=0` leaves out tracks with DLC parts) for one track at a time. The second,
 `bombd/coming-attractions-booth.patch`, gives the Modspot's Coming Attractions booth (the game's DLC Demo booth) the
 server's track of the day, which PLGarage picks (`mnrpc/booth`): an archive Top Track or a track uploaded to the server,
 every other day. The Hot Lap booth gets an official track every day. The first, `bombd/extra-race-modes.patch`, is for
