@@ -4532,6 +4532,29 @@ static void ghosts_without_data(ctx_t *c) {
         }
     }
 }
+/* Restart in a race with a rolling start (Hot Lap; Time Trial): GameStateKart_Race::OnNISComplete (0x499EF8, state in r3,
+ * race setup at state+0x70) notes each kart's position for a restart (0x5A01B4: the kart's transform into its race
+ * component +0x340) only on its standing-start path. Offline (setup+0x1E4 == 1) with a rolling start (setup+0x2F4) it starts
+ * the karts' clocks and returns first, so a restart put every kart at a position never written (NaN): the karts fell
+ * out of the world ("Drowning"). Hot Lap was online only on the PS3, with no restart. The positions are noted here as
+ * the other path does, once (state+0x34, which that path clears too). */
+void prehook_nis_complete(ctx_t *c) {
+    uint32_t st = (uint32_t)c->r[3];
+    if (st < 0x10000) return;
+    uint32_t s = ld_u32(st + 0x70);
+    if (s < 0x10000 || ld_u32(s + 0x1E4) != 1 || !ld_u8(s + 0x2F4) || !ld_u8(st + 0x34)) return;
+    ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    const uint32_t head = 0x014F3D08u, end = head - 0x20C;   /* the race components' list (as at 0x49A0D8) */
+    int n = 0;
+    for (uint32_t comp = ld_u32(head + 4) - 0x20C, guard = 0; comp != end && comp >= 0x10000 && guard < 64; guard++) {
+        uint32_t next = ld_u32(comp + 0x20C + 4) - 0x20C;
+        c->r[3] = comp; call_guest(c, 0x005A01B4u); n++;
+        comp = next;
+    }
+    *c = sv;
+    st_u8(st + 0x34, 0);
+    static int nlog; if (nlog++ < 4) printf("[modes] rolling start: %d kart position(s) noted for a restart\n", n);
+}
 void prehook_race_finished(ctx_t *c) {
     if (tt_race) { ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15; ghosts_without_data(c); *c = sv; }
     static int on = -1;
