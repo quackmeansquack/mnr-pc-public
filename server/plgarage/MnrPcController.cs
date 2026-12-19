@@ -517,6 +517,75 @@ namespace GameServer.Controllers.MnrPc
         }
     }
 
+    /// <summary>Track Shuffle pools and their order. The order is kept per user and pool in mnrpc.shuffle.json beside
+    /// the app ("&lt;user&gt;|&lt;pool&gt;[|creator]" -&gt; the tracks still to come), so a track comes back only once every other
+    /// track of the pool has been dealt; tracks gone from the pool since (deleted, banned, unhearted) are skipped.</summary>
+    public static class MnrPcShuffle
+    {
+        public const int PoolAll = 1, PoolHeartedTracks = 2, PoolHeartedCreators = 3, PoolCreator = 4;
+        static readonly object Lock = new();
+        static string StateFile => Path.Combine(AppContext.BaseDirectory, "mnrpc.shuffle.json");
+
+        public static List<int> PoolIds(Database db, string user, int pool, int track, out string key)
+        {
+            key = $"{user.ToLowerInvariant()}|{pool}";
+            var tracks = db.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3 && c.Type == PlayerCreationType.TRACK
+                && c.ModerationStatus != ModerationStatus.BANNED && c.ModerationStatus != ModerationStatus.ILLEGAL);
+            int uid = db.Users.Where(u => u.Username == user).Select(u => u.UserId).FirstOrDefault();
+            switch (pool)
+            {
+                case PoolAll: break;
+                case PoolHeartedTracks:
+                    var hearted = db.HeartedPlayerCreations.Where(h => h.UserId == uid).Select(h => h.HeartedPlayerCreationId);
+                    tracks = tracks.Where(c => hearted.Contains(c.PlayerCreationId));
+                    break;
+                case PoolHeartedCreators:
+                    var creators = db.HeartedProfiles.Where(h => h.UserId == uid && h.IsMNR).Select(h => h.HeartedUserId);
+                    tracks = tracks.Where(c => creators.Contains(c.PlayerId));
+                    break;
+                case PoolCreator:
+                    int by = db.PlayerCreations.Where(c => c.PlayerCreationId == track).Select(c => c.PlayerId).FirstOrDefault();
+                    key += $"|{by}";
+                    tracks = tracks.Where(c => c.PlayerId == by && by != 0);
+                    break;
+                default: return new List<int>();
+            }
+            if (uid == 0 && pool != PoolAll && pool != PoolCreator) return new List<int>();
+            return tracks.Select(c => c.PlayerCreationId).ToList();
+        }
+
+        public static List<(int Id, string Name)> Next(Database db, string user, int pool, int track, int count)
+        {
+            var ids = PoolIds(db, user, pool, track, out string key);
+            if (ids.Count == 0) return new();
+            var inPool = new HashSet<int>(ids);
+            var picked = new List<int>();
+            lock (Lock)
+            {
+                Dictionary<string, List<int>> st;
+                try { st = File.Exists(StateFile) ? JsonSerializer.Deserialize<Dictionary<string, List<int>>>(File.ReadAllText(StateFile)) ?? new() : new(); }
+                catch (Exception) { st = new(); }
+                var queue = st.GetValueOrDefault(key) ?? new List<int>();
+                queue.RemoveAll(i => !inPool.Contains(i));
+                while (picked.Count < Math.Min(count, ids.Count))
+                {
+                    if (queue.Count == 0)
+                    {   // a new round: every track of the pool once, in a new order (not starting with the last one dealt)
+                        queue = ids.OrderBy(_ => Random.Shared.Next()).ToList();
+                        if (queue.Count > 1 && picked.Count > 0 && queue[0] == picked[^1]) (queue[0], queue[^1]) = (queue[^1], queue[0]);
+                    }
+                    int next = queue[0]; queue.RemoveAt(0);
+                    if (!picked.Contains(next)) picked.Add(next);
+                }
+                st[key] = queue;
+                File.WriteAllText(StateFile, JsonSerializer.Serialize(st));
+            }
+            var names = db.PlayerCreations.Where(c => picked.Contains(c.PlayerCreationId)).Select(c => new { c.PlayerCreationId, c.Name })
+                .ToDictionary(c => c.PlayerCreationId, c => c.Name ?? "");
+            return picked.Select(i => (i, names.GetValueOrDefault(i, ""))).ToList();
+        }
+    }
+
     public class MnrPcController(Database database, IUGCStorage storage) : Controller
     {
         /// <summary>What this server adds to stock PLGarage (the launcher reads it).</summary>
@@ -609,6 +678,20 @@ namespace GameServer.Controllers.MnrPc
             if (line.Length > 80) line = line[..80];
             return Json(new { id = c.PlayerCreationId, name = c.Name, creator = by, kind = st!.BoothKind, line,
                               best = best == null ? null : MnrPcHotLapBoard.LapTime(best.Value.time), best_by = best?.who });
+        }
+
+        /// <summary>Track Shuffle, for Bombd (answered on the server itself only): GET /mnrpc/shuffle?user=&lt;name&gt;&amp;pool=
+        /// 1..4&amp;track=&lt;id&gt;&amp;count=10. The next tracks of the user's pool, in a random order that doesn't repeat a
+        /// track until the pool has run out (per user and pool, MnrPcShuffle). Pools: 1 every community track, 2 the
+        /// tracks the user has hearted, 3 tracks by the players the user has hearted, 4 tracks by the creator of
+        /// <paramref name="track"/> (the track the host picked). An empty list when the pool has no tracks.</summary>
+        [HttpGet]
+        [Route("mnrpc/shuffle")]
+        public IActionResult Shuffle(string user, int pool, int track = 0, int count = 10)
+        {
+            if (!FromHere(HttpContext)) return NotFound();
+            count = Math.Clamp(count, 1, 10);
+            return Json(MnrPcShuffle.Next(database, user ?? "", pool, track, count).Select(t => new { id = t.Id, name = t.Name }));
         }
 
         [HttpGet]

@@ -3807,6 +3807,78 @@ void prehook_race_setup_update(ctx_t *c) {
     static int nlog; if (nlog++ < 8) printf("[modes] race setup: AI count from %u (race type %u, now %u AI)\n", lo, type, ld_u32(self + 0x178));
 }
 
+/* ------------------------------------------------------------------ Track Shuffle */
+/* The online race setup (the one with the Visibility row: value screen+400, labels 0x1380258) gets one more row,
+ * "Track Shuffle": Off, All Tracks, Hearted Tracks, Hearted Creators, This Creator. The host's game sends the choice to
+ * Bombd in the event settings' unused word +0x78 (server/bombd/track-shuffle.patch), and the room then races a series
+ * of the pool's tracks, dealt by the server (PLGarage mnrpc/shuffle), each downloaded by every player like any series
+ * track. "This Creator" = tracks by the creator of the track the host picked.
+ * The row is built the way UIScreenRaceSetup::populateList (0x714448) builds its toggle rows: a 212-byte
+ * WidgetSlotToggle (operator new 0x1D7F80 with the function's tag), base vtable 0x141F958 then 0x141FDF8, the strings
+ * +28 and +56 (""), +84 (empty), +112 (the class name), +160 (the caption); the value pointer +188, labels +192, lowest
+ * +196, highest +200, +204 = 1, layout floats +12/+16; linked at the end of the ring at screen+752 (node = widget+4).
+ * It's added just before the list is handed to the UI (0x6B2E20 called from 0x7155D0). The choice is kept for the
+ * session (guest word shuffle_val); it's sent only while armed: from that race setup until the player is back in the
+ * ModSpot or the menus, so a booth room or another player's room never shuffles. MNR_SHUFFLE=0 leaves the row out. */
+static uint32_t shuffle_val;          /* guest u32: the row's value (0 = Off), kept between race setups */
+static volatile int shuffle_armed;    /* the online race setup with the row was the last one shown */
+static int shuffle_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("MNR_SHUFFLE"); on = !(e && *e == '0'); }
+    return on;
+}
+static uint32_t rs_call(ctx_t *t, uint32_t fn, uint32_t a, uint32_t b) {
+    t->r[3] = a; t->r[4] = b; call_guest(t, fn); return (uint32_t)t->r[3];
+}
+void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateList's call */
+    if ((uint32_t)c->lr != 0x7155D0u || !shuffle_on()) return;
+    uint32_t screen = ARG32(0) - 736, ring = screen + 752, guard = 0;
+    int online = 0;
+    for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
+        uint32_t w = n - 4;
+        if (ld_u32(w + 188) == screen + 400 && ld_u32(w + 192) == 0x01380258u) online = 1;
+        if (shuffle_val && ld_u32(w + 188) == shuffle_val) return;   /* already there */
+    }
+    shuffle_armed = 0;
+    if (!online) return;
+    static uint32_t labels, tag, s_empty, s_class, s_caption;
+    if (!labels) {
+        static const char *v[] = {"Off", "All Tracks", "Hearted Tracks", "Hearted Creators", "This Creator"};
+        labels = gmalloc(5 * 4);
+        for (unsigned i = 0; i < 5; i++) st_u32(labels + 4 * i, gstrdup(v[i], strlen(v[i])));
+        shuffle_val = gmalloc(4); st_u32(shuffle_val, 0);
+        tag = gstrdup("UIScreenRaceSetup::populateList", 31);
+        s_empty = gstrdup("", 0); s_class = gstrdup("WidgetSlotToggle", 16); s_caption = gstrdup("Track Shuffle", 13);
+    }
+    ctx_t t = *c; t.r[1] -= 1024;
+    uint32_t w = rs_call(&t, 0x001D7F80u, 212, tag);
+    if (!w) return;
+    for (uint32_t i = 0; i < 212; i += 4) st_u32(w + i, 0);
+    st_u32(w + 0, 0x0141F958u);
+    st_u32(w + 4, w + 4); st_u32(w + 8, w + 4);
+    rs_call(&t, 0x001D959Cu, w + 28, s_empty);
+    rs_call(&t, 0x001D959Cu, w + 56, s_empty);
+    rs_call(&t, 0x001D770Cu, w + 84, 0);
+    rs_call(&t, 0x001D959Cu, w + 112, s_class);
+    st_u8(w + 153, 1);
+    st_u32(w + 0, 0x0141FDF8u);
+    rs_call(&t, 0x001D959Cu, w + 160, s_caption);
+    if (ld_u32(shuffle_val) > 4) st_u32(shuffle_val, 0);
+    st_u32(w + 188, shuffle_val); st_u32(w + 192, labels); st_u32(w + 196, 0); st_u32(w + 200, 4); st_u32(w + 204, 1); st_u32(w + 208, 0);
+    st_u32(w + 12, 0x4385ACCDu); st_u32(w + 16, 0x428C0000u);
+    uint32_t node = w + 4, tail = ld_u32(ring);
+    st_u32(tail + 4, node); st_u32(node, tail); st_u32(node + 4, ring); st_u32(ring, node);
+    shuffle_armed = 1;
+    static int nlog; if (nlog++ < 4) printf("[shuffle] race setup 0x%08x: Track Shuffle row (current %u)\n", screen, ld_u32(shuffle_val));
+}
+void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEventSettingsUpdate (this, settings 0x14C) */
+    uint32_t ev = ARG32(1);
+    if (!ev) return;
+    uint32_t pool = (shuffle_armed && shuffle_val) ? ld_u32(shuffle_val) : 0;
+    st_u32(ev + 0x78, pool <= 4 ? pool : 0);
+    if (pool) { static int nlog; if (nlog++ < 8) printf("[shuffle] event settings sent with Track Shuffle pool %u (track %u)\n", pool, ld_u32(ev + 0x40)); }
+}
+
 /* Last Kart Standing: the game's lastKartStandingLogic is an empty placeholder (its body was removed; the mode table
  * points the race type at the plain race logic), so the PC build supplies one, in Lua, run in the gameplay script's
  * own state when a race mode's setup calls GameplayInitDriver (every mode does, once per kart). Each time the leader
@@ -4082,7 +4154,7 @@ static void pcst_log(ctx_t *c, const char *f) {
         if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
-                 || !strncmp(s, "EnterShopCentral", 16)) game_online = 0;
+                 || !strncmp(s, "EnterShopCentral", 16)) { game_online = 0; shuffle_armed = 0; }
     } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) game_online = 1;
     if (!pcst_on()) return;
     #define PCST_ARG(k) ((uint32_t)c->r[3 + (k)] ? (const char *)gp((uint32_t)c->r[3 + (k)]) : "")

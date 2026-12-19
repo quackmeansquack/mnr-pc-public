@@ -1,0 +1,145 @@
+diff --git a/Bombd/Core/SimServer.cs b/Bombd/Core/SimServer.cs
+index b804562..fdb8f07 100644
+--- a/Bombd/Core/SimServer.cs
++++ b/Bombd/Core/SimServer.cs
+@@ -59,6 +59,9 @@ public class SimServer
+     private GenericSyncObject<StartingGrid> _startingGrid;
+     private GenericSyncObject<EventSettings>? _raceSettings;
+     private GenericSyncObject<SeriesInfo>? _seriesInfo;
++    // MNR PC: Track Shuffle: the host's settings (with the pool) and name, while the room shuffles
++    private EventSettings? _shuffleHost;
++    private string _shuffleUser = string.Empty;
+     
+     public SimServer(ServerType type, GameRoom room, int owner, bool isRanked, bool isSeries)
+     {
+@@ -366,6 +369,25 @@ public class SimServer
+         }
+     }
+ 
++    /// <summary>MNR PC: Track Shuffle: makes (or refills) the room's series from the host's pool and returns its first
++    /// race, or null when the pool has no tracks (the room then races the host's own track).</summary>
++    private EventSettings? ShuffleSeries(EventSettings host, string user)
++    {
++        var series = WebApiManager.GetShuffleSeries(user, host);
++        if (series == null)
++        {
++            Logger.LogInfo<SimServer>($"Track Shuffle: no tracks in pool {host.ShufflePool} for {user}");
++            return null;
++        }
++        _shuffleHost = host;
++        _shuffleUser = user;
++        IsSeries = true;
++        if (_seriesInfo == null) _seriesInfo = CreateSystemSyncObject(series, NetObjectType.SeriesInfo);
++        else _seriesInfo.Value = series;
++        Logger.LogInfo<SimServer>($"Track Shuffle: pool {host.ShufflePool} for {user}: {string.Join(", ", series.Events.Select(e => e.CreationId))}");
++        return series.Events[0];
++    }
++
+     private void UpdateVotePackage()
+     {
+         if (_raceSettings == null) return;
+@@ -1387,6 +1409,21 @@ public class SimServer
+                     _seriesInfo = CreateSystemSyncObject(series, NetObjectType.SeriesInfo);
+                     settings = series.Events[0];
+                 }
++                // MNR PC: Track Shuffle: the host's race setup asked for a pool; the room races a series of its tracks
++                // (each player downloads them as for any series), and a new series of the pool's next tracks after that
++                else if (settings.ShufflePool is >= 1 and <= 4 && ShuffleSeries(settings, player.Username) is { } shuffled)
++                    settings = shuffled;
++                else if (_shuffleHost != null)
++                {   // the host turned Track Shuffle off: back to one race at a time on the host's track
++                    _shuffleHost = null;
++                    if (_seriesInfo != null)
++                    {
++                        _syncObjects.Remove(_seriesInfo.Guid);
++                        SendSyncObjectMessage(_seriesInfo, NetObjectMessageType.Remove);
++                        _seriesInfo = null;
++                    }
++                    IsSeries = false;
++                }
+ 
+                 // Since we got new settings, we should update the room attributes for matchmaking
+                 Room.UpdateAttributes(settings);
+@@ -1926,8 +1963,14 @@ public class SimServer
+                                     BroadcastPlayerState();
+                                     SetCurrentGameroomState(RoomState.None);
+                                 
++                                    // MNR PC: Track Shuffle: the pool's next tracks
++                                    if (_shuffleHost != null && _raceSettings != null && ShuffleSeries(_shuffleHost, _shuffleUser) is { } next)
++                                    {
++                                        _raceSettings.Value = next;
++                                        Room.UpdateAttributes(next);
++                                    }
+                                     // Reset back to the first series race
+-                                    if (_seriesInfo != null && _raceSettings != null)
++                                    else if (_seriesInfo != null && _raceSettings != null)
+                                         _raceSettings.Value = _seriesInfo.Value.Events[0];
+                                     
+                                     // Reset the voting package
+diff --git a/Bombd/Core/WebApiManager.cs b/Bombd/Core/WebApiManager.cs
+index 2ba1ec9..b216f5e 100644
+--- a/Bombd/Core/WebApiManager.cs
++++ b/Bombd/Core/WebApiManager.cs
+@@ -129,6 +129,39 @@ public class WebApiManager
+         return settings;
+     }
+ 
++    /// <summary>MNR PC: a Track Shuffle series: the next tracks of the host's pool from {ApiURL}/mnrpc/shuffle (PLGarage
++    /// keeps the order, so tracks don't repeat until the pool runs out), each with the host's own settings (laps, speed,
++    /// race type, AI, players). Null when the pool has no tracks or the server doesn't answer.</summary>
++    public static SeriesInfo? GetShuffleSeries(string user, EventSettings host)
++    {
++        string json = MakeRequest($"{BombdConfig.Instance.ApiURL}/mnrpc/shuffle?user={Uri.EscapeDataString(user)}&pool={host.ShufflePool}&track={host.CreationId}&count={SeriesInfo.MaxEvents}");
++        if (string.IsNullOrEmpty(json)) return null;
++        var info = new SeriesInfo(Platform.ModNation);
++        try
++        {
++            using var doc = JsonDocument.Parse(json);
++            foreach (var t in doc.RootElement.EnumerateArray())
++            {
++                if (!t.TryGetProperty("id", out var id) || !id.TryGetInt32(out int creation) || creation <= 0) continue;
++                info.Events.Add(new EventSettings(Platform.ModNation)
++                {
++                    CreationId = creation,
++                    TrackName = t.TryGetProperty("name", out var n) && n.GetString() is { Length: > 0 } s ? s : host.TrackName,
++                    RaceType = host.RaceType, KartSpeed = host.KartSpeed, NumLaps = host.NumLaps, AiEnabled = host.AiEnabled,
++                    OwnerNetcodeUserId = host.OwnerNetcodeUserId, Private = host.Private, IsRanked = host.IsRanked,
++                    MinHumans = host.MinHumans, MaxHumans = host.MaxHumans, KartParkHome = host.KartParkHome,
++                    CareerEventIndex = host.CareerEventIndex, SeriesEventIndex = info.Events.Count, ShufflePool = host.ShufflePool,
++                });
++            }
++        }
++        catch (Exception)
++        {
++            Logger.LogError<WebApiManager>("Failed to parse the Track Shuffle tracks from the Web API");
++            return null;
++        }
++        return info.Events.Count == 0 ? null : info;
++    }
++
+     public static CoiInfo GetCircleOfInfluence()
+     {
+         var coi = new CoiInfo
+diff --git a/Bombd/Types/Network/Objects/EventSettings.cs b/Bombd/Types/Network/Objects/EventSettings.cs
+index cc3b117..0e0b192 100644
+--- a/Bombd/Types/Network/Objects/EventSettings.cs
++++ b/Bombd/Types/Network/Objects/EventSettings.cs
+@@ -40,6 +40,9 @@ public class EventSettings : INetworkReadable, INetworkWritable
+     public int NumLaps = 3;
+     public string KartParkHome = string.Empty;
+     public string TrackName = "T1_ModCircuit";
++    // MNR PC: Track Shuffle (0 off, 1 all tracks, 2 hearted tracks, 3 hearted creators' tracks, 4 the picked track's
++    // creator), sent by the PC game's race setup in the event settings' unused word at 0x78. Not written back.
++    public int ShufflePool;
+ 
+     public EventSettings(Platform platform)
+     {
+@@ -95,7 +98,7 @@ public class EventSettings : INetworkReadable, INetworkWritable
+             Private = reader.ReadInt32() == 1; // 0x2d4
+             CareerEventIndex = reader.ReadInt32(); // 0x2d8
+             SeriesEventIndex = reader.ReadInt32(); // 0x2dc
+-            reader.Offset += 4; // 0x2dc
++            ShufflePool = reader.ReadInt32(); // 0x78: MNR PC Track Shuffle (0 in the game's own settings)
+             MinHumans = reader.ReadInt32();
+             MaxHumans = reader.ReadInt32();
+             reader.Offset += 4;

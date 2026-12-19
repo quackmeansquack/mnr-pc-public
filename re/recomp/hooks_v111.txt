@@ -102,6 +102,12 @@ a59e0c prehook_game_printf pre
 4a84a4 prehook_race_finished pre
 # The race setup screen's update: Time Trial and Hot Lap allow 0 AI (prehook_race_setup_update in host.c)
 718190 prehook_race_setup_update pre
+
+# Track Shuffle (host.c): the online race setup's "Track Shuffle" row, added just before populateList hands the
+# list to the UI (0x6B2E20 from 0x7155D0), and the chosen pool put in the event settings the host sends
+# (NetGameSessionManager::SendEventSettingsUpdate, word +0x78)
+6b2e20 prehook_rs_list_commit pre
+4e8c54 prehook_send_event_settings pre
 # GameStateKart_Race::OnNISComplete: a rolling-start race (Hot Lap) notes the karts' positions for a restart too (host.c)
 499ef8 prehook_nis_complete pre
 59da80 hook_kart_set_finished native

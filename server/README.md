@@ -16,7 +16,12 @@ Two open-source programs, plus the patch below:
 | PLGarage | The web side: sign-in, profiles, creations, leaderboards (TCP 10050) | [jackcaver/PLGarage](https://github.com/jackcaver/PLGarage) | `68a228b` |
 | Bombd | Matchmaking and the race rooms (TCP 10412, 10501, 10505, 10510, 10513, 10514, 13452; UDP 50002) | [ennuo/Bombd](https://github.com/ennuo/Bombd) | `d7ab87c` |
 
-PLGarage gets one added file, and none of its own code is changed. Bombd gets two small patches. The second,
+PLGarage gets one added file, and none of its own code is changed. Bombd gets three small patches. The third,
+`bombd/track-shuffle.patch`, is for Track Shuffle, the race setup's option to race random tracks from a pool: the
+host's game sends the pool with its race settings, and Bombd makes the room a series of the pool's tracks, which
+PLGarage deals (`mnrpc/shuffle`: all tracks, the host's hearted tracks, tracks by players the host hearted, or the
+picked track's creator; no track repeats until the pool has run out). When the series is over, the next one is dealt.
+Players download each track as for any series. The second,
 `bombd/coming-attractions-booth.patch`, gives the Modspot's Coming Attractions booth (the game's DLC Demo booth) the
 server's track of the day, which PLGarage picks (`mnrpc/booth`): an archive Top Track or a track uploaded to the server,
 every other day. The Hot Lap booth gets an official track every day. The first, `bombd/extra-race-modes.patch`, is for
@@ -109,6 +114,7 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    cd ~/srv/PLGarage/GameServer && dotnet publish -c Release -o ~/srv/plgarage-app
    cd ~/srv/Bombd && git apply ~/srv/mnr/bombd/extra-race-modes.patch
    git apply ~/srv/mnr/bombd/coming-attractions-booth.patch
+   git apply ~/srv/mnr/bombd/track-shuffle.patch
    dotnet publish Bombd -c Release -o ~/srv/bombd-app
    ```
    The DATA folder is in your own game copy, where the launcher set the game up.
