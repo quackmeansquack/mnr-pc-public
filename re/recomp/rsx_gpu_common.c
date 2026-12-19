@@ -585,7 +585,14 @@ static void sh_list_add(int kind, uint64_t key, const void *head, uint32_t hn, c
     if (sh_seen_add(key)) {
         plat_mkdir("shadercache");
         FILE *f = fopen(SH_LIST, "ab");
-        if (f) { uint8_t h[8] = {(uint8_t)kind}; uint32_t sz = hn + bn; memcpy(h + 4, &sz, 4); fwrite(h, 8, 1, f); fwrite(head, hn, 1, f); fwrite(body, bn, 1, f); fclose(f); }
+        uint32_t sz = hn + bn; uint8_t *rec = f ? malloc(8 + (size_t)sz) : NULL;
+        if (rec) {   /* one write per record, unbuffered: two games appending at once can't interleave a record */
+            memset(rec, 0, 8); rec[0] = (uint8_t)kind; memcpy(rec + 4, &sz, 4);
+            if (hn) memcpy(rec + 8, head, hn);
+            if (bn) memcpy(rec + 8 + hn, body, bn);
+            setvbuf(f, NULL, _IONBF, 0); fwrite(rec, 8 + (size_t)sz, 1, f); free(rec);
+        }
+        if (f) fclose(f);
     }
     plat_rwlock_unlock(&sh_list_lock);
 }
@@ -610,7 +617,7 @@ static int sh_precompile(void *arg) {   /* the startup pass over the list */
     long done = 0, built = 0; double t0 = plat_seconds();
     for (long o = 0; src && prog && vp && o + 8 <= n; ) {
         int kind = d[o]; uint32_t sz; memcpy(&sz, d + o + 4, 4); const uint8_t *p = d + o + 8;
-        if (o + 8 + (long)sz > n) break;
+        if ((kind != 1 && kind != 2) || sz > (uint32_t)(n - o - 8)) break;   /* a damaged record (two games appending at once): stop */
         o += 8 + sz;
         int ps = 0, ok = 0;
         if (kind == 1 && sz >= 8) {
