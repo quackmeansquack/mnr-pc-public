@@ -72,6 +72,8 @@ system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead.
   the free camera (which also hides the button hints), and F12 saves the picture as a PNG at the resolution the game
   draws at (Settings > Graphics > Resolution), without the FPS counter or chat. The keys can be changed under
   Settings > Controls.
+- **Mods:** the launcher's Mods page imports mods (`.mnrmod`, `.zip` or PS3 `.pkg` mod packages) and sets their load
+  order. To make your own, see [MODDING.md](MODDING.md).
 - **Field of view:** Settings > Graphics > Field of view widens the race camera and the game's other cameras.
 
 ## Extra race modes (experimental)
