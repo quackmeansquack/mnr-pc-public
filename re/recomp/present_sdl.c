@@ -221,6 +221,13 @@ static int window_thread(void *p) {
     int headless = p != NULL;
     int vulkan = present_sdl_mode == PRESENT_SDL_VULKAN;
     SDL_SetAppMetadata("ModNation Racers", NULL, "mnr-pc");
+#ifdef __APPLE__
+    if (vulkan) {   /* SDL loads Vulkan itself for the window's surface: the MoltenVK next to the game, which the game links */
+        char exe[PLAT_PATH_MAX]; int n = plat_exe_path(exe, sizeof exe);
+        char *slash = n > 0 ? strrchr(exe, '/') : NULL;
+        if (slash && (size_t)(slash - exe) + 20 < sizeof exe) { strcpy(slash + 1, "libMoltenVK.dylib"); SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, exe); }
+    }
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         printf("[present] SDL_Init failed: %s: running without a window\n", SDL_GetError()); fflush(stdout);
         PLAT_ATOMIC_STORE(&win_state, -1); return 0;
@@ -264,6 +271,19 @@ static int window_thread(void *p) {
     }
     return 0;
 }
+
+#ifdef __APPLE__
+/* macOS (Cocoa) accepts windows and event pumping only on the process's main thread: rsx_present asks for the window,
+ * and the main thread (host.c main, which otherwise just waits for the guest's main thread) runs window_thread itself */
+static volatile int main_req;   /* 0: none yet; 1: windowed; 2: headless */
+int present_sdl_main_thread(plat_thread_t *guest) {
+    for (;;) {
+        int r = PLAT_ATOMIC_LOAD(&main_req);
+        if (r) return window_thread(r == 2 ? (void *)1 : NULL);
+        if (plat_thread_wait(guest, 10)) return 0;
+    }
+}
+#endif
 
 /* ---------------------------------------------------------------------------------------------- API */
 void *present_sdl_window(void) { return PLAT_ATOMIC_LOAD(&win_state) == 2 ? win : NULL; }
@@ -328,7 +348,11 @@ void rsx_present(uint32_t buffer) {
         if (rsx_gpu_select() == 1) present_sdl_mode = PRESENT_SDL_VULKAN;   /* (rsx_use_gpu: Vulkan unless MNR_RSX=sw) */
         if (!headless || present_sdl_mode == PRESENT_SDL_VULKAN) {   /* (a Vulkan backend presents into a hidden window when headless) */
             win_state = 1;
+#ifdef __APPLE__
+            PLAT_ATOMIC_STORE(&main_req, headless ? 2 : 1);
+#else
             if (!plat_thread_create(NULL, window_thread, (void *)(intptr_t)headless, 1 << 20, 0)) win_state = -1;
+#endif
         }
         if (present_sdl_mode == PRESENT_SDL_VULKAN && rsx_gpu_init(present_sdl_wait_window(5000)) != 0) {   /* on this (the RSX) thread */
             printf("[present] Vulkan could not start: using the software renderer\n"); fflush(stdout);

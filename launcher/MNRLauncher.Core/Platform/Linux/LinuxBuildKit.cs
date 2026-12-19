@@ -16,11 +16,16 @@ namespace MNRLauncher.Core.Platform.Linux;
 static class LinuxBuildKit
 {
     const string ZigVersion = "0.17.1";
-    const string ZigUrl = "https://ziglang.org/download/" + ZigVersion + "/zig-x86_64-linux-" + ZigVersion + ".tar.xz";
-    const string ZigSha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a";
-    const string KitName = "mnr-linux-kit-1";
-    const string KitUrl = "https://github.com/quackmeansquack/mnr-pc-public/releases/download/linux-kit-1/" + KitName + ".tar.xz";
-    const string KitSha256 = "678f6e4d0332b99e3eba8f837c8b3e178a81e145f43b3cc85102a24cf0a7505d";
+    static bool Arm => LinuxPlatform.Arm64;
+    static string ZigArch => Arm ? "aarch64" : "x86_64";
+    static string ZigUrl => "https://ziglang.org/download/" + ZigVersion + "/zig-" + ZigArch + "-linux-" + ZigVersion + ".tar.xz";
+    static string ZigSha256 => Arm ? ZigSha256Arm64 : "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a";
+    const string ZigSha256Arm64 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795";
+    // ARM64 (experimental): the same kit built for aarch64 (build_kit.sh in an arm64 container)
+    static string KitName => Arm ? "mnr-linux-kit-arm64-1" : "mnr-linux-kit-1";
+    static string KitUrl => "https://github.com/quackmeansquack/mnr-pc-public/releases/download/" + (Arm ? "linux-kit-arm64-1" : "linux-kit-1") + "/" + KitName + ".tar.xz";
+    static string KitSha256 => Arm ? KitSha256Arm64 : "678f6e4d0332b99e3eba8f837c8b3e178a81e145f43b3cc85102a24cf0a7505d";
+    const string KitSha256Arm64 = "KIT_ARM64_SHA256";
 
     const string DirName = "linux-kit";
     const string StampName = ".mnr-kit";
@@ -70,7 +75,7 @@ static class LinuxBuildKit
         var tmp = dir + ".new";
         if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
         Directory.CreateDirectory(Path.Combine(tmp, "zig"));
-        await Untar(paths[0], Path.Combine(tmp, "zig"), strip: 1, ct);   // zig-x86_64-linux-<v>/... -> zig/...
+        await Untar(paths[0], Path.Combine(tmp, "zig"), strip: 1, ct);   // zig-<arch>-linux-<v>/... -> zig/...
         await Untar(paths[1], tmp, strip: 1, ct);                         // mnr-linux-kit-N/{include,lib,licenses,...}
 
         var bin = Directory.CreateDirectory(Path.Combine(tmp, "bin")).FullName;
@@ -81,7 +86,7 @@ static class LinuxBuildKit
             "K=\"$(dirname \"$(readlink -f \"$0\")\")\"\n" +
             "export ZIG_GLOBAL_CACHE_DIR=\"${ZIG_GLOBAL_CACHE_DIR:-$K/cache}\" ZIG_LOCAL_CACHE_DIR=\"${ZIG_LOCAL_CACHE_DIR:-$K/cache}\"\n" +
             "for a; do shift; case \"$a\" in -Wl,--thinlto-jobs=*) ;; *) set -- \"$@\" \"$a\";; esac; done   # (Zig picks the thread count itself)\n" +
-            "exec \"$K/zig/zig\" cc -target x86_64-linux-gnu.2.35 -isystem \"$K/include\" -L \"$K/lib\" -Wl,-rpath,'$ORIGIN' \"$@\"\n");
+            $"exec \"$K/zig/zig\" cc -target {ZigArch}-linux-gnu.2.35 -isystem \"$K/include\" -L \"$K/lib\" -Wl,-rpath,'$ORIGIN' \"$@\"\n");
         File.WriteAllText(Path.Combine(tmp, StampName), Stamp);
 
         if (Directory.Exists(dir)) Directory.Delete(dir, true);

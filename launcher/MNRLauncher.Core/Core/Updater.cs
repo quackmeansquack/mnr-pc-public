@@ -365,7 +365,7 @@ public static class Updater
 
     /// <summary>
     /// Takes the launcher executable out of a .tar.gz (the entry named <paramref name="fileName"/>, at the top or inside one
-    /// folder) and writes it to <paramref name="dest"/>. The archive's other files (.desktop file, icon, README) are left alone.
+    /// folder, or macOS's &lt;name&gt;.app/Contents/MacOS/&lt;fileName&gt;) and writes it to <paramref name="dest"/>. The archive's other files (.desktop file, icon, README) are left alone.
     /// </summary>
     public static async Task ExtractLauncher(string tarGz, string fileName, string dest, CancellationToken ct = default)
     {
@@ -377,7 +377,8 @@ public static class Updater
             if (e.EntryType is not (System.Formats.Tar.TarEntryType.RegularFile or System.Formats.Tar.TarEntryType.V7RegularFile)) continue;
             var name = e.Name.Replace('\\', '/');
             if (name.StartsWith("./")) name = name[2..];
-            if (name != fileName && !(name.EndsWith("/" + fileName, StringComparison.Ordinal) && name.Count(c => c == '/') == 1)) continue;
+            if (name != fileName && !(name.EndsWith("/" + fileName, StringComparison.Ordinal) && name.Count(c => c == '/') == 1)
+                && !name.EndsWith(".app/Contents/MacOS/" + fileName, StringComparison.Ordinal)) continue;   // (macOS: the executable inside MNRLauncher.app)
             if (e.DataStream == null) continue;
             await using (var o = File.Create(dest)) await e.DataStream.CopyToAsync(o, ct);
             return;

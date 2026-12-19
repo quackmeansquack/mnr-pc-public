@@ -36,11 +36,11 @@ public static class GameRunner
         return null;
     }
 
-    /// <summary>The game is translated to x86-64 code: an ARM PC (Linux; Windows on ARM runs the x64 build through its own
-    /// emulation) can't run it. Null on x86-64.</summary>
+    /// <summary>The game builds for x86-64 and ARM64 (ARM64: Linux and macOS, experimental; Windows on ARM runs the x64
+    /// build through its own emulation). Null on those.</summary>
     public static string? NotX64Problem() =>
-        !OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture != Architecture.X64
-            ? $"The game is built for x86-64 processors; this PC has a {RuntimeInformation.OSArchitecture} one."
+        !OperatingSystem.IsWindows() && RuntimeInformation.OSArchitecture is not (Architecture.X64 or Architecture.Arm64)
+            ? $"The game builds for x86-64 and ARM64 processors; this PC has a {RuntimeInformation.OSArchitecture} one."
             : null;
 
     /// <summary>

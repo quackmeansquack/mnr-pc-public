@@ -4,6 +4,8 @@
 # out/mnr-linux-kit-N.tar.xz, the release download the launcher's Setup fetches (LinuxBuildKit.cs: KitUrl, KitSha256);
 # the compiler itself is Zig, which the launcher downloads from ziglang.org.
 #   mkdir -p ~/buildkit && cp build_kit.sh ~/buildkit/ && docker run --rm -v ~/buildkit:/w ubuntu:22.04 bash /w/build_kit.sh
+# ARM64 on an x86 PC through QEMU user emulation (apt install qemu-user-static binfmt-support; slow: hours):
+#   docker run --rm --platform linux/arm64 -e KIT=mnr-linux-kit-arm64-1 -v ~/buildkit-arm64:/w ubuntu:22.04 bash /w/build_kit.sh
 set -euo pipefail
 SDL_VER=3.4.22
 SHADERC_VER=v2026.5
@@ -17,7 +19,7 @@ apt-get install -y -qq --no-install-recommends ca-certificates git curl xz-utils
 apt-get install -y -qq --no-install-recommends cmake > /dev/null
 cmake --version | head -1
 
-KIT=mnr-linux-kit-1
+KIT=${KIT:-mnr-linux-kit-1}   # ARM64 (handhelds, experimental): KIT=mnr-linux-kit-arm64-1, run with docker --platform linux/arm64 (see above)
 K=/w/out/$KIT; rm -rf /w/out; mkdir -p $K/include $K/lib $K/licenses /w/src
 cd /w/src
 

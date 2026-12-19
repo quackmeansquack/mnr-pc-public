@@ -10,10 +10,12 @@ namespace MNRLauncher.Core.Platform.Linux;
 [UnsupportedOSPlatform("windows")]
 public sealed class LinuxPlatform : IPlatform
 {
+    /// <summary>An ARM64 PC (handhelds, Raspberry Pi class boards; experimental): its own launcher, build kit and game build.</summary>
+    public static bool Arm64 => System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64;
     public OsKind Os => OsKind.Linux;
-    public string Rid => "linux-x64";
-    public string BuildTarget => "linux";
-    public string GameExeRelative => Path.Combine("out_v111_linux", "mnr");
+    public string Rid => Arm64 ? "linux-arm64" : "linux-x64";
+    public string BuildTarget => Arm64 ? "linux-arm64" : "linux";
+    public string GameExeRelative => Path.Combine(Arm64 ? "out_v111_linux_arm64" : "out_v111_linux", "mnr");
     public string LauncherFileName => "MNRLauncher";
     public bool HasGameConsoleWindow => false;
     public Encoding IniEncoding { get; } = new UTF8Encoding(false);

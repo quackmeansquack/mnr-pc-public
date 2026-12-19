@@ -32,9 +32,14 @@ APP_DIR = os.path.join(ROOT, 'launcher', 'app_public')   # build output (not in 
 DRY_OUT = os.path.join(WORK, 'dry_run')
 WIN_EXE = 'MNRLauncher.exe'
 LINUX_TAR = 'MNRLauncher-linux-x64.tar.gz'
+def tar_name(rid): return f'MNRLauncher-{rid}.tar.gz'   # Linux and macOS launchers: a .tar.gz each
 LINUX_PKG = os.path.join(ROOT, 'launcher', 'linux')   # the tarball's extra files: .desktop, icon, README, install script
 LINUX_FOLDER = 'MNRLauncher'   # what the tarball extracts to
-RIDS = ['win-x64', 'linux-x64']
+RIDS = ['win-x64', 'linux-x64', 'linux-arm64']   # built here (dotnet publish cross-compiles them)
+# macOS launchers (experimental) are built and ad-hoc signed on a Mac: .github/workflows/mac-launcher.yml makes
+# MNRLauncher-osx-arm64.tar.gz / -osx-x64.tar.gz (MNRLauncher.app) and their executables' SHA-256; --mac-launchers <dir>
+# adds them to the release
+MAC_RIDS = ['osx-arm64', 'osx-x64']
 README = """# ModNation Racers PC (public edition)
 
 A native Windows and Linux version of ModNation Racers (PS3, 1.11) made from your own copy of the game.
@@ -142,9 +147,24 @@ def build_launchers(version, build_out):
         if rid == 'win-x64':
             res[rid] = {'path': exe, 'asset': WIN_EXE, 'size': os.path.getsize(exe), 'sha256': pr.sha256(exe)}
         else:
-            tgz = os.path.join(build_out, LINUX_TAR)
+            tgz = os.path.join(build_out, tar_name(rid))
             make_linux_tarball(exe, tgz)
-            res[rid] = {'path': tgz, 'asset': LINUX_TAR, 'size': os.path.getsize(tgz), 'sha256': pr.sha256(tgz), 'exeSha256': pr.sha256(exe)}
+            res[rid] = {'path': tgz, 'asset': tar_name(rid), 'size': os.path.getsize(tgz), 'sha256': pr.sha256(tgz), 'exeSha256': pr.sha256(exe)}
+    return res
+
+
+def mac_launchers(mac_dir, version):
+    """The macOS launchers mac-launcher.yml built for this version: {rid: asset} as build_launchers returns them."""
+    res = {}
+    for rid in MAC_RIDS:
+        tgz, sha = os.path.join(mac_dir, tar_name(rid)), os.path.join(mac_dir, f'MNRLauncher-{rid}.exe.sha256')
+        if not os.path.isfile(tgz) or not os.path.isfile(sha):
+            sys.exit(f'--mac-launchers: {tar_name(rid)} or its .exe.sha256 is missing in {mac_dir}')
+        want = os.path.join(mac_dir, 'version.txt')
+        if os.path.isfile(want) and open(want).read().strip() != version:
+            sys.exit(f'--mac-launchers: built for version {open(want).read().strip()}, this release is {version} (run mac-launcher.yml with --version {version})')
+        res[rid] = {'path': tgz, 'asset': tar_name(rid), 'size': os.path.getsize(tgz), 'sha256': pr.sha256(tgz),
+                    'exeSha256': open(sha).read().split()[0].lower()}
     return res
 
 
@@ -228,12 +248,14 @@ def main():
     ap.add_argument('--no-build', action='store_true', help="with --dry-run: don't build the launchers (the manifest shows placeholders)")
     ap.add_argument('--no-source', action='store_true', help="don't push the source tree")
     ap.add_argument('--keep-launcher', action='store_true', help="the release keeps the previous release's launchers")
+    ap.add_argument('--mac-launchers', metavar='DIR', help='the macOS launchers mac-launcher.yml built (its artifact, unpacked); without it the release keeps the previous macOS launchers')
+    ap.add_argument('--version', help='the release version (default: now, YYYY.MM.DD.HHMM); the macOS launchers are built with it first')
     ap.add_argument('--out', help=f'where the launchers are built (default launcher/app_public; with --dry-run {os.path.relpath(DRY_OUT, ROOT)})')
     args = ap.parse_args()
     if args.no_build and not args.dry_run:
         sys.exit('--no-build only goes with --dry-run.')
     pr.REPO = repo = args.repo
-    version = time.strftime('%Y.%m.%d.%H%M')
+    version = args.version or time.strftime('%Y.%m.%d.%H%M')
     tag = f'v{version}'
     out = os.path.abspath(args.out) if args.out else (DRY_OUT if args.dry_run else APP_DIR)
     tok = None if args.dry_run else pr.token()   # (a dry run never reads or writes GitHub)
@@ -273,13 +295,14 @@ def main():
         src = public_files.source_files()
         print(f'{len(src)} files in the repository source tree')
         built = {} if args.no_build else build_launchers(version, out)
+        if args.mac_launchers: built.update(mac_launchers(args.mac_launchers, version))
         manifest = {'version': version, 'notes': args.notes,
                     'packs': [{'name': 'runtime', 'files': f'({len(entries)} files)', 'release': tag, 'asset': 'runtime.zip',
                                'size': '(zip built at upload)', 'sha256': '(zip built at upload)'}]}
         launchers = {}
-        for rid in RIDS:
+        for rid in RIDS + MAC_RIDS:
             a = built.get(rid)
-            asset = WIN_EXE if rid == 'win-x64' else LINUX_TAR
+            asset = WIN_EXE if rid == 'win-x64' else tar_name(rid)
             launchers[rid] = launcher_entry(tag, a) if a else {'release': tag, 'asset': asset, 'size': '(not built)', 'sha256': '(not built)'}
             print('launcher asset ' + rid + ': ' + (f"{a['path']} ({a['size']:,} bytes)" if a else asset + ' (not built: --no-build)'))
         pr.set_launchers(manifest, launchers)
@@ -295,6 +318,7 @@ def main():
     if not args.no_source:
         push_source(repo, tok, version, args.notes)
     built = {} if args.keep_launcher else build_launchers(version, out)
+    if args.mac_launchers: built.update(mac_launchers(args.mac_launchers, version))
     # per platform: a launcher whose executable is the previous release's keeps its entry (and its upload)
     l_changed = {rid: rid not in prev_l or exe_sha(prev_l[rid]) != (built[rid].get('exeSha256') or built[rid]['sha256'])
                  for rid in built}
@@ -320,7 +344,7 @@ def main():
     else:
         manifest['packs'].append(old)
     launchers = {}
-    for rid in RIDS:
+    for rid in RIDS + MAC_RIDS:
         if rid not in built:   # --keep-launcher: whatever the previous release had for this platform
             if rid in prev_l: launchers[rid] = prev_l[rid]
         elif l_changed[rid]:

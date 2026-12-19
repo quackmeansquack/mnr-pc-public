@@ -2,7 +2,7 @@ using System.Text;
 
 namespace MNRLauncher.Core.Platform;
 
-public enum OsKind { Windows, Linux }
+public enum OsKind { Windows, Linux, MacOS }
 
 /// <summary>Everything the launcher does differently on Windows and Linux. Core code asks <see cref="Platform.Current"/>
 /// instead of calling Win32, the registry, DPAPI, explorer.exe or xdg-open itself; nothing here touches a UI framework
@@ -12,11 +12,11 @@ public interface IPlatform
     OsKind Os { get; }
 
     /// <summary>The .NET runtime identifier of this launcher build, which also names its update asset:
-    /// "win-x64" or "linux-x64" (the manifest's "launchers" map, PORTING_LAUNCHER.md "Updater").</summary>
+    /// "win-x64", "linux-x64", "linux-arm64", "osx-arm64" or "osx-x64" (the manifest's "launchers" map, PORTING_LAUNCHER.md "Updater").</summary>
     string Rid { get; }
 
     // ------------------------------------------------------------------------------------------------ the game build
-    /// <summary>build.py's --target for this OS: "windows" or "linux".</summary>
+    /// <summary>build.py's --target for this OS and processor: "windows", "linux", "linux-arm64", "macos-arm64" or "macos-x64".</summary>
     string BuildTarget { get; }
 
     /// <summary>The game executable, relative to re/recomp: "out_v111/mnr.exe" (Windows), "out_v111_linux/mnr" (Linux).
@@ -85,8 +85,9 @@ public static class Platform
 {
     static IPlatform? current;
 
-    /// <summary>WindowsPlatform on Windows, LinuxPlatform elsewhere.</summary>
-    public static IPlatform Current => current ??= OperatingSystem.IsWindows() ? new Windows.WindowsPlatform() : new Linux.LinuxPlatform();
+    /// <summary>WindowsPlatform on Windows, MacPlatform on macOS, LinuxPlatform elsewhere.</summary>
+    public static IPlatform Current => current ??= OperatingSystem.IsWindows() ? new Windows.WindowsPlatform()
+        : OperatingSystem.IsMacOS() ? new Mac.MacPlatform() : new Linux.LinuxPlatform();
 
     /// <summary>Replaces the platform (tests, or a fake for screenshots). Call before anything uses Current.</summary>
     public static void Use(IPlatform platform) => current = platform;

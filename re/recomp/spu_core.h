@@ -9,7 +9,7 @@
  * store and guest memory, so results land where the PPU expects them; tag status reads report every
  * transfer as complete. These task programs don't call into the SPURS kernel (nothing below LS
  * 0x3000), which keeps the environment small. */
-#include <immintrin.h>
+#include "simd.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -243,8 +243,10 @@ static void wrch(spu_t *s, uint32_t ch, uint32_t v) {
 }
 
 /* ------------------------------------------------------------------ helpers */
+#if defined(__SSSE3__) || defined(MNR_SIMD_PORT)
 #ifdef __SSSE3__
 #include <tmmintrin.h>
+#endif
 /* q_t words are host-endian numbers holding big-endian bytes: SPU byte i sits at host byte i ^ 3.
  * Byte permutations go through a "big-endian byte vector" (byte i at position i) and pshufb. */
 static inline __attribute__((always_inline)) Q_ABI __m128i q_be(q_t q) { return _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)q.w), _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)); }

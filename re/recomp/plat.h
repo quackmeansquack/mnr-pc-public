@@ -51,6 +51,13 @@ extern "C" {
     __atomic_compare_exchange_n(plat_p_, &plat_e_, (__typeof__(*plat_p_))(xchg), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
     plat_e_; })
 #define PLAT_FENCE()                 __atomic_thread_fence(__ATOMIC_SEQ_CST)          /* full barrier (MemoryBarrier) */
+#if defined(__x86_64__) || defined(__i386__)
+#define PLAT_PAUSE()                 __builtin_ia32_pause()                          /* spin-wait hint (YieldProcessor) */
+#elif defined(__aarch64__)
+#define PLAT_PAUSE()                 __asm__ volatile("yield")
+#else
+#define PLAT_PAUSE()                 ((void)0)
+#endif
 
 /* ------------------------------------------------------------------ lock types (embeddable) */
 #ifdef _WIN32
@@ -63,7 +70,11 @@ typedef struct { void *p[5]; } plat_mutex_t;     /* CRITICAL_SECTION (40 bytes o
 typedef struct { pthread_rwlock_t l; } plat_rwlock_t;      /* all-zero == PTHREAD_RWLOCK_INITIALIZER (glibc, musl) */
 typedef struct { volatile uint32_t seq; uint32_t pad; } plat_cond_t;   /* futex sequence counter: waits on a mutex or an rwlock */
 typedef struct { pthread_mutex_t m; } plat_mutex_t;        /* PTHREAD_MUTEX_RECURSIVE, set by plat_mutex_init */
+#ifdef __APPLE__
+#define PLAT_RWLOCK_INIT {{0}}   /* (macOS's PTHREAD_RWLOCK_INITIALIZER isn't zero: the futex lock overlaid on it needs zeros) */
+#else
 #define PLAT_RWLOCK_INIT {PTHREAD_RWLOCK_INITIALIZER}
+#endif
 #define PLAT_COND_INIT   {0, 0}
 #endif
 

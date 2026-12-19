@@ -1,4 +1,7 @@
-/* plat_posix.c: plat.h for Linux (pthreads, futex, clock_gettime, mmap/mprotect, SIGSEGV/SIGTRAP).
+/* plat_posix.c: plat.h for Linux and macOS (pthreads, futex / __ulock, clock_gettime, mmap/mprotect, SIGSEGV/SIGTRAP).
+ * macOS differences (__APPLE__): address waits use __ulock_wait/__ulock_wake (the kernel's futex, used by libc++ and
+ * the Swift runtime); condvar deadlines are CLOCK_REALTIME; thread CPU time and ids come from Mach; the executable path
+ * from dyld; write watching is always version 1 (mprotect + signal: SIGBUS or SIGSEGV); no single-stepping.
  *
  * Design notes (see also PORTING.md "plat_posix.c notes"):
  *  - plat_rwlock_t: NOT a pthread_rwlock. A zero-filled pthread_rwlock_t is always reader-preferring (glibc cannot apply
@@ -15,7 +18,13 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <limits.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach-o/dyld.h>
+#include <sys/sysctl.h>
+#else
 #include <linux/futex.h>
+#endif
 #include <pthread.h>
 #include <sched.h>
 #include <setjmp.h>
@@ -24,14 +33,49 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#ifndef __APPLE__
 #include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 #include "plat.h"
+#ifdef __APPLE__
+#define st_mtim st_mtimespec   /* (macOS names the stat times differently) */
+#endif
 
 /* ------------------------------------------------------------------ address waits (futex), signal-safe */
 static void ms_to_ts(uint32_t ms, struct timespec *ts) { ts->tv_sec = ms / 1000; ts->tv_nsec = (long)(ms % 1000) * 1000000L; }
 
+#ifdef __APPLE__
+/* (declared by no public header; stable since macOS 10.12) */
+extern int __ulock_wait(uint32_t operation, void *addr, uint64_t value, uint32_t timeout_us);
+extern int __ulock_wake(uint32_t operation, void *addr, uint64_t wake_value);
+#define UL_COMPARE_AND_WAIT 1
+#define ULF_WAKE_ALL 0x100
+#define ULF_NO_ERRNO 0x01000000
+int plat_wait32(volatile void *addr, uint32_t expected, uint32_t ms) {
+    /* timeout in microseconds, 0 = forever: a wait longer than ~71 minutes is cut into pieces */
+    int64_t end = ms == PLAT_INFINITE ? 0 : plat_ticks() + (int64_t)ms * 1000000;
+    for (;;) {
+        if (*(volatile uint32_t *)addr != expected) return 1;
+        uint32_t us = 0;
+        if (ms != PLAT_INFINITE) {
+            int64_t left = end - plat_ticks();
+            if (left <= 0) return 0;
+            us = left / 1000 > 0xFFFFFFFE ? 0xFFFFFFFE : (uint32_t)(left / 1000) + 1;
+        }
+        int r = __ulock_wait(UL_COMPARE_AND_WAIT | ULF_NO_ERRNO, (void *)addr, expected, us);
+        if (r >= 0) return 1;                       /* woken (maybe spuriously: callers recheck their condition) */
+        if (r == -ETIMEDOUT && ms != PLAT_INFINITE && plat_ticks() >= end) return 0;
+        if (r != -EINTR && r != -ETIMEDOUT) return 1;   /* EFAULT etc.: let the caller recheck */
+    }
+}
+static void futex_wake_n(volatile void *addr, int n) {
+    int saved = errno;
+    __ulock_wake(UL_COMPARE_AND_WAIT | ULF_NO_ERRNO | (n > 1 ? ULF_WAKE_ALL : 0), (void *)addr, 0);
+    errno = saved;
+}
+#else
 int plat_wait32(volatile void *addr, uint32_t expected, uint32_t ms) {
     struct timespec ts;
     int saved = errno, r = 1;
@@ -47,6 +91,7 @@ static void futex_wake_n(volatile void *addr, int n) {
     syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAKE_PRIVATE, n, NULL, NULL, 0);
     errno = saved;
 }
+#endif
 void plat_wake32_one(volatile void *addr) { futex_wake_n(addr, 1); }
 void plat_wake32_all(volatile void *addr) { futex_wake_n(addr, INT_MAX); }
 
@@ -161,8 +206,13 @@ void plat_local_time(plat_datetime_t *t) {
 }
 
 /* absolute CLOCK_MONOTONIC deadline for pthread_cond_timedwait (condvars below use CLOCK_MONOTONIC) */
+#ifdef __APPLE__
+#define COND_CLOCK CLOCK_REALTIME   /* (macOS condvars have no clock attribute) */
+#else
+#define COND_CLOCK CLOCK_MONOTONIC
+#endif
 static void deadline_after_ms(uint32_t ms, struct timespec *ts) {
-    clock_gettime(CLOCK_MONOTONIC, ts);
+    clock_gettime(COND_CLOCK, ts);
     ts->tv_sec += ms / 1000;
     ts->tv_nsec += (long)(ms % 1000) * 1000000L;
     if (ts->tv_nsec >= 1000000000L) { ts->tv_sec++; ts->tv_nsec -= 1000000000L; }
@@ -176,7 +226,9 @@ static int sync_init(pthread_mutex_t *m, pthread_cond_t *c) {
     pthread_condattr_t a;
     if (pthread_mutex_init(m, NULL)) return 0;
     pthread_condattr_init(&a);
+#ifndef __APPLE__
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+#endif
     int rc = pthread_cond_init(c, &a);
     pthread_condattr_destroy(&a);
     if (rc) { pthread_mutex_destroy(m); return 0; }
@@ -279,11 +331,19 @@ static __thread plat_thread_t *tls_cur;          /* plat_thread_create thread: i
 static pthread_key_t other_key;                  /* threads not made by plat: lazily created handle, unref'd at thread exit */
 static pthread_once_t other_once = PTHREAD_ONCE_INIT;
 
+#ifdef __APPLE__
+static int os_tid(void) { uint64_t id = 0; pthread_threadid_np(NULL, &id); return (int)id; }
+#else
 static int os_tid(void) { return (int)syscall(SYS_gettid); }
+#endif
 static void thread_unref(plat_thread_t *t) { if (PLAT_ATOMIC_DEC(&t->refs) == 0) free(t); }
 static void thread_note_self(plat_thread_t *t) {
+#ifdef __APPLE__
+    PLAT_ATOMIC_STORE(&t->clk, (int)pthread_mach_thread_np(pthread_self()));   /* (the Mach thread port: thread_info) */
+#else
     clockid_t clk;
     if (pthread_getcpuclockid(pthread_self(), &clk) == 0) PLAT_ATOMIC_STORE(&t->clk, (int)clk);
+#endif
     PLAT_ATOMIC_STORE(&t->tid, os_tid());
 }
 static void fault_thread_init(void);   /* per-thread alternate signal stack (faults section at the end) */
@@ -370,15 +430,27 @@ void plat_thread_set_priority(plat_thread_t *t, int prio) {
         if (PLAT_ATOMIC_LOAD(&t->done)) return;
     }
     int saved = errno;
+#ifdef __APPLE__
+    (void)tid; (void)nice_v;   /* (macOS: no per-thread nice value; the scheduler's defaults) */
+#else
     if (tid) setpriority(PRIO_PROCESS, (id_t)tid, nice_v);
+#endif
     errno = saved;
 }
 uint64_t plat_thread_cpu_100ns(plat_thread_t *t) {
     struct timespec ts;
     if (!t || PLAT_ATOMIC_LOAD(&t->done)) return 0;
     int clk = PLAT_ATOMIC_LOAD(&t->clk);
+#ifdef __APPLE__
+    (void)ts;
+    thread_basic_info_data_t bi; mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+    if (!clk || thread_info((thread_act_t)clk, THREAD_BASIC_INFO, (thread_info_t)&bi, &n) != KERN_SUCCESS) return 0;
+    return ((uint64_t)bi.user_time.seconds + bi.system_time.seconds) * 10000000ULL +
+           ((uint64_t)bi.user_time.microseconds + bi.system_time.microseconds) * 10ULL;
+#else
     if (!clk || clock_gettime((clockid_t)clk, &ts) != 0) return 0;
     return (uint64_t)ts.tv_sec * 10000000ULL + (uint64_t)ts.tv_nsec / 100;
+#endif
 }
 uint64_t plat_process_cpu_100ns(void) {
     struct timespec ts;
@@ -397,7 +469,17 @@ static void sleep_ns(uint64_t ns) {
     uint64_t t = (uint64_t)dl.tv_nsec + ns % 1000000000ULL;
     dl.tv_sec += (time_t)(ns / 1000000000ULL + t / 1000000000ULL);
     dl.tv_nsec = (long)(t % 1000000000ULL);
+#ifdef __APPLE__
+    for (;;) {   /* (no clock_nanosleep: relative sleeps until the deadline) */
+        struct timespec now, rel; clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t left = (int64_t)(dl.tv_sec - now.tv_sec) * 1000000000LL + (dl.tv_nsec - now.tv_nsec);
+        if (left <= 0) break;
+        rel.tv_sec = (time_t)(left / 1000000000LL); rel.tv_nsec = (long)(left % 1000000000LL);
+        if (nanosleep(&rel, NULL) == 0) break;
+    }
+#else
     while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &dl, NULL) == EINTR) {}
+#endif
 }
 void plat_sleep_ms(uint32_t ms) { if (ms == 0) sched_yield(); else sleep_ns((uint64_t)ms * 1000000ULL); }
 void plat_sleep_us(uint32_t us) { if (us == 0) sched_yield(); else sleep_ns((uint64_t)us * 1000ULL); }   /* hrtimers: precise */
@@ -433,10 +515,21 @@ int plat_rename(const char *from, const char *to) { return rename(from, to) == 0
 int plat_fopen_busy(void) { return 0; }
 int plat_exe_path(char *buf, size_t cap) {
     if (!cap) return 0;
+#ifdef __APPLE__
+    char raw[PLAT_PATH_MAX]; uint32_t rl = sizeof raw;
+    if (_NSGetExecutablePath(raw, &rl) != 0) return 0;
+    char full[PATH_MAX];
+    if (!realpath(raw, full)) return 0;
+    size_t n = strlen(full);
+    if (n >= cap) return 0;
+    memcpy(buf, full, n + 1);
+    return (int)n;
+#else
     ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
     if (n <= 0) return 0;
     buf[n] = 0;
     return (int)n;
+#endif
 }
 
 /* FindFirstFile pattern: '*' and '?' only, ASCII case-insensitive, everything else literal (no [] or \ escapes, so not
@@ -504,6 +597,12 @@ uint64_t plat_mem_total(void) {
     return pages > 0 && ps > 0 ? (uint64_t)pages * (uint64_t)ps : 0;
 }
 int plat_cpu_name(char *buf, size_t cap) {
+#ifdef __APPLE__
+    size_t len = cap;
+    if (!cap || sysctlbyname("machdep.cpu.brand_string", buf, &len, NULL, 0) != 0) return 0;
+    buf[cap - 1] = 0;
+    return (int)strlen(buf);
+#endif
     static const char *const keys[] = { "model name", "Model Name", "Hardware", "Processor", "cpu model" };
     char line[512], name[256];
     int found = 0;
@@ -659,13 +758,25 @@ int plat_utf8_to_utf16(const char *s, uint16_t *out, int cap) {
  * Other threads (SDL, drivers) have none and run the handler on their own stack, which is fine except for a stack
  * overflow (the kernel then kills the process with SIGSEGV: no report, but no loop either). */
 #include <dlfcn.h>
+#include <sys/ioctl.h>
+#ifdef __APPLE__
+#include <sys/ucontext.h>
+#ifndef MAP_STACK
+#define MAP_STACK 0
+#endif
+#else
 #include <link.h>
 #include <ucontext.h>
-#include <sys/ioctl.h>
 #include <linux/fs.h>
 #include <linux/userfaultfd.h>
+#endif
 
-#define WW_SHIFT 12
+/* Write-watch granularity: the host's page size (4 KB on x86 and most ARM Linux; 16 KB on Apple Silicon and some ARM
+ * kernels, 64 KB on a few). Set once, before the first reservation. Callers still see PLAT_WW_PAGE (4 KB) pages:
+ * plat_ww_collect reports each written host page as its 4 KB pieces. */
+static unsigned ww_shift = 12;
+#define WW_SHIFT ww_shift
+#define WW_PAGE ((size_t)1 << ww_shift)
 #define WW_MAXRES 4
 #define WW_BATCH 32         /* bitmap words (32 x 64 pages = 8 MB) one collect step locks and protects together */
 #define ALT_STACK (128u << 10)
@@ -691,9 +802,7 @@ static void spin_lock(uint32_t *l) {
     while (__atomic_exchange_n(l, 1, __ATOMIC_ACQUIRE)) {
         while (__atomic_load_n(l, __ATOMIC_RELAXED)) {
             if (++spins >= 64) { sched_yield(); spins = 0; }   /* sched_yield: a syscall, signal-safe */
-#if defined(__x86_64__) || defined(__i386__)
-            else __builtin_ia32_pause();
-#endif
+            else PLAT_PAUSE();
         }
     }
 }
@@ -749,7 +858,7 @@ static int ww_pages(const wwres_t *r, uintptr_t a, size_t size, size_t *p0, size
     uintptr_t lo = a < r->base ? r->base : a, hi = a + size < a || a + size > r->end ? r->end : a + size;
     if (!size || lo >= hi) return 0;
     *p0 = (lo - r->base) >> WW_SHIFT;
-    *p1 = (hi - r->base + PLAT_WW_PAGE - 1) >> WW_SHIFT;
+    *p1 = (hi - r->base + WW_PAGE - 1) >> WW_SHIFT;
     return 1;
 }
 
@@ -781,6 +890,10 @@ static int ww_set_prot(wwres_t *r, size_t p0, size_t p1, int prot, int commit) {
     return ok;
 }
 
+#ifdef __APPLE__   /* (no userfaultfd: version 1 only) */
+static int ww_kern_register(uintptr_t a, size_t size) { (void)a; (void)size; return 0; }
+static void ww_kern_scan(wwres_t *r, size_t p0, size_t p1) { (void)r; (void)p0; (void)p1; }
+#else
 /* version 2 (see above): set up once, then register the reservation; 0 = version 1 for it */
 static int ww_kern_register(uintptr_t a, size_t size) {
     static int tried;
@@ -799,7 +912,7 @@ static int ww_kern_register(uintptr_t a, size_t size) {
     struct uffdio_register reg = {{a, size}, UFFDIO_REGISTER_MODE_WP, 0};
     if (ioctl(ww_uffd, UFFDIO_REGISTER, &reg)) return 0;
     struct pm_scan_arg q;   /* the ioctl works on this range (an old kernel: version 1) */
-    memset(&q, 0, sizeof q); q.size = sizeof q; q.start = a; q.end = a + 4096; q.return_mask = PAGE_IS_WRITTEN; q.category_mask = PAGE_IS_WRITTEN;
+    memset(&q, 0, sizeof q); q.size = sizeof q; q.start = a; q.end = a + WW_PAGE; q.return_mask = PAGE_IS_WRITTEN; q.category_mask = PAGE_IS_WRITTEN;
     struct page_region pr; q.vec = (uint64_t)(uintptr_t)&pr; q.vec_len = 1;
     if (ioctl(ww_pagemap, PAGEMAP_SCAN, &q) < 0) { struct uffdio_range ur = {a, size}; ioctl(ww_uffd, UFFDIO_UNREGISTER, &ur); return 0; }
     static int said; if (!said++) printf("[plat] write watch: kernel-tracked (userfaultfd async write-protect + PAGEMAP_SCAN)\n");
@@ -827,10 +940,12 @@ static void ww_kern_scan(wwres_t *r, size_t p0, size_t p1) {
         at = q.walk_end;
     }
 }
+#endif
 
 void *plat_mem_reserve(size_t size, unsigned flags) {
     if (!size) return NULL;
-    size = (size + PLAT_WW_PAGE - 1) & ~(size_t)(PLAT_WW_PAGE - 1);
+    if (!PLAT_ATOMIC_LOAD(&ww_nres)) { size_t ps = plat_page_size(); if (ps >= 4096 && !(ps & (ps - 1))) ww_shift = (unsigned)__builtin_ctzll(ps); }
+    size = (size + WW_PAGE - 1) & ~(WW_PAGE - 1);
     void *p = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return NULL;
     if (!(flags & PLAT_MEM_WRITE_WATCH)) return p;
@@ -857,7 +972,7 @@ int plat_mem_commit(void *addr, size_t size) { return plat_mem_protect(addr, siz
 
 /* Signal-safe. prot -1 = commit. Parts of the range outside a watched reservation get a plain mprotect. */
 int plat_mem_protect(void *addr, size_t size, int prot) {
-    uintptr_t a = (uintptr_t)addr & ~(uintptr_t)(PLAT_WW_PAGE - 1), e = (uintptr_t)addr + size;
+    uintptr_t a = (uintptr_t)addr & ~(uintptr_t)(WW_PAGE - 1), e = (uintptr_t)addr + size;
     int commit = prot < 0, p = commit ? PLAT_PROT_RW : prot;
     if (!size) return commit ? 1 : 0;
     wwres_t *r = ww_find(a);
@@ -876,11 +991,13 @@ int plat_mem_protect(void *addr, size_t size, int prot) {
 }
 
 int plat_ww_collect(void *addr, size_t size, void **pages, size_t *count) {
-    size_t cap = *count, n = 0, p0, p1;
+    size_t cap4 = *count, n = 0, p0, p1, sub = WW_PAGE / PLAT_WW_PAGE;   /* 4 KB pieces per host page */
+    size_t cap = cap4 / sub;   /* host pages that fit (each reported as `sub` pieces) */
     *count = 0;
     uintptr_t a = (uintptr_t)addr;
     wwres_t *r = ww_find(a);
     if (!r || a + size < a || a + size > r->end) return 0;   /* GetWriteWatch fails outside a write-watch region */
+    size_t n4 = 0;
     if (!size || !cap) return 1;
     if (!ww_pages(r, a, size, &p0, &p1)) return 1;
     if (r->kern) ww_kern_scan(r, p0, p1);
@@ -908,11 +1025,17 @@ int plat_ww_collect(void *addr, size_t size, void **pages, size_t *count) {
             if (take[i] & ~fail[i]) PLAT_ATOMIC_AND(&r->dirty[w + i], ~(take[i] & ~fail[i]));
         unlock_words(r, w, nb);
         for (size_t i = 0; i < nb; i++)
-            for (uint64_t d = take[i]; d; d &= d - 1)
-                pages[n++] = (void *)(r->base + (((w + i) * 64 + (size_t)__builtin_ctzll(d)) << WW_SHIFT));
+            for (uint64_t d = take[i]; d; d &= d - 1) {
+                uintptr_t pg = r->base + (((w + i) * 64 + (size_t)__builtin_ctzll(d)) << WW_SHIFT);
+                for (size_t k = 0; k < sub; k++) {   /* (pieces outside the asked range are left out) */
+                    uintptr_t q = pg + k * PLAT_WW_PAGE;
+                    if (q + PLAT_WW_PAGE > a && q < a + size) pages[n4++] = (void *)q;
+                }
+                n++;
+            }
         w += nb;
     }
-    *count = n;
+    *count = n4;
     return 1;
 }
 
@@ -994,20 +1117,56 @@ static int ww_fault(wwres_t *r, uintptr_t a) {
     spin_lock(&r->lock[w]);
     if (r->rw[w] & b) {                                      /* else the user protected it (watchpoint ...): theirs */
         PLAT_ATOMIC_OR(&r->dirty[w], b);                     /* dirty BEFORE writable */
-        ok = mprotect((void *)(r->base + (pg << WW_SHIFT)), PLAT_WW_PAGE, PROT_READ | PROT_WRITE) == 0;
+        ok = mprotect((void *)(r->base + (pg << WW_SHIFT)), WW_PAGE, PROT_READ | PROT_WRITE) == 0;
     }
     spin_unlock(&r->lock[w]);
     return ok;
 }
 
 /* ---- faults */
-#if defined(__x86_64__)
+#if defined(__APPLE__) && defined(__aarch64__)
+#define UC_PC(uc)   ((uintptr_t)(uc)->uc_mcontext->__ss.__pc)
+#define UC_SP(uc)   ((uintptr_t)(uc)->uc_mcontext->__ss.__sp)
+/* ESR (as on Linux): data abort WnR = write; instruction abort = fetch */
+static uintptr_t UC_ERR(ucontext_t *uc) {
+    uint64_t esr = uc->uc_mcontext->__es.__esr; unsigned ec = (unsigned)(esr >> 26) & 0x3F;
+    return ec == 0x24 || ec == 0x25 ? ((esr & 0x40) ? 2 : 0) : ec == 0x20 || ec == 0x21 ? 0x10 : 0;
+}
+#elif defined(__APPLE__)
+#define UC_PC(uc)   ((uintptr_t)(uc)->uc_mcontext->__ss.__rip)
+#define UC_SP(uc)   ((uintptr_t)(uc)->uc_mcontext->__ss.__rsp)
+#define UC_ERR(uc)  ((uintptr_t)(uc)->uc_mcontext->__es.__err)   /* x86 page-fault error code */
+#elif defined(__x86_64__)
 #define UC_PC(uc)   ((uintptr_t)(uc)->uc_mcontext.gregs[REG_RIP])
 #define UC_SP(uc)   ((uintptr_t)(uc)->uc_mcontext.gregs[REG_RSP])
 #define UC_ERR(uc)  ((uintptr_t)(uc)->uc_mcontext.gregs[REG_ERR])   /* page-fault error code: 2 = write, 0x10 = fetch */
 #define UC_FLAGS(uc) ((uc)->uc_mcontext.gregs[REG_EFL])
+#define HAVE_SINGLE_STEP 1
+#elif defined(__aarch64__)
+#define UC_PC(uc)   ((uintptr_t)(uc)->uc_mcontext.pc)
+#define UC_SP(uc)   ((uintptr_t)(uc)->uc_mcontext.sp)
+#define UC_ERR(uc)  uc_err_arm64(uc)
+/* The kernel puts the fault's syndrome register (ESR_EL1) in the signal frame's extra records (esr_context, magic
+ * "ESR\1"). Data abort (EC 0x24/0x25): WnR, bit 6, = write. Instruction abort (EC 0x20/0x21) = fetch. Returned in the
+ * x86 page-fault code's bits (2 = write, 0x10 = fetch). */
+static uintptr_t uc_err_arm64(ucontext_t *uc) {
+    const uint8_t *p = (const uint8_t *)uc->uc_mcontext.__reserved, *end = p + sizeof uc->uc_mcontext.__reserved;
+    while (p + 8 <= end) {
+        uint32_t magic, size; memcpy(&magic, p, 4); memcpy(&size, p + 4, 4);
+        if (!magic || size < 8) break;
+        if (magic == 0x45535201u && size >= 16) {
+            uint64_t esr; memcpy(&esr, p + 8, 8);
+            unsigned ec = (unsigned)(esr >> 26) & 0x3F;
+            if (ec == 0x24 || ec == 0x25) return (esr & 0x40) ? 2 : 0;
+            if (ec == 0x20 || ec == 0x21) return 0x10;
+            return 0;
+        }
+        p += size;
+    }
+    return 2;   /* no syndrome record: treated as a write (the write-watch handler checks the page is a tracked rw page) */
+}
 #else
-#error "plat_posix.c faults: x86-64 only (ucontext register names)"
+#error "plat_posix.c faults: x86-64 and ARM64 only (ucontext register names)"
 #endif
 #define EFL_TF 0x100
 
@@ -1027,7 +1186,7 @@ static void fault_thread_init(void) {
     if (alt_mem) return;
     stack_t old;
     if (sigaltstack(NULL, &old) == 0 && !(old.ss_flags & SS_DISABLE)) return;   /* the thread has one already */
-    size_t guard = PLAT_WW_PAGE, len = guard + ALT_STACK;
+    size_t guard = plat_page_size(), len = guard + ALT_STACK;
     void *m = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
     if (m == MAP_FAILED) return;
     mprotect(m, guard, PROT_NONE);
@@ -1073,7 +1232,7 @@ static void fault_unhandled(int sig, plat_fault_t *f, siginfo_t *si, void *uc) {
         if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) { o->sa_sigaction(sig, si, uc); return; }
         if (!(o->sa_flags & SA_SIGINFO) && o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); return; }
     } else {
-        uint32_t me = (uint32_t)syscall(SYS_gettid), prev = PLAT_ATOMIC_CMPXCHG(&crash_tid, me, 0);
+        uint32_t me = (uint32_t)os_tid(), prev = PLAT_ATOMIC_CMPXCHG(&crash_tid, me, 0);
         if (prev != 0 && prev != me)   /* another thread is reporting: let it finish and end the process */
             for (int i = 0; i < 10; i++) plat_wait32(&crash_tid, prev, 1000);
         else fn(f);
@@ -1099,12 +1258,16 @@ static void fault_sig(int sig, siginfo_t *si, void *ucv) {
         f.is_write = (UC_ERR(uc) & 2) != 0; f.is_exec = (UC_ERR(uc) & 0x10) != 0;
         if (kernel) {
             wwres_t *r;
+#ifdef __APPLE__   /* (macOS reports a write to a read-only page as SIGBUS, sometimes SIGSEGV) */
+            if (f.is_write && (r = ww_find(a)) && ww_fault(r, a)) goto out;
+#else
             if (sig == SIGSEGV && si->si_code == SEGV_ACCERR && f.is_write && (r = ww_find(a)) && ww_fault(r, a)) goto out;
+#endif
             if (a + 65536 >= sp && a < sp + 4096) {   /* at/below the stack pointer: stack overflow (or a wild sp) */
                 char b[160]; size_t o = 0;
                 const char *m1 = "\n*** stack overflow on thread ", *m2 = " (fault address ", *m3 = ", sp ";
                 memcpy(b + o, m1, strlen(m1)); o += strlen(m1);
-                o += fmt_hex(b + o, (uintptr_t)syscall(SYS_gettid));
+                o += fmt_hex(b + o, (uintptr_t)(uint32_t)os_tid());
                 memcpy(b + o, m2, strlen(m2)); o += strlen(m2);
                 o += fmt_hex(b + o, a);
                 memcpy(b + o, m3, strlen(m3)); o += strlen(m3);
@@ -1117,12 +1280,15 @@ static void fault_sig(int sig, siginfo_t *si, void *ucv) {
             if (run_fault_fns(&f)) goto out;
         }
     } else if (sig == SIGTRAP) {
+#ifdef HAVE_SINGLE_STEP
         if (kernel && tls_step && ((UC_FLAGS(uc) & EFL_TF) || si->si_code == TRAP_TRACE)) {
             tls_step = 0;
             UC_FLAGS(uc) &= ~(greg_t)EFL_TF;
             f.kind = PLAT_FAULT_STEP; f.addr = NULL;
             if (run_fault_fns(&f)) goto out;
-        } else f.kind = PLAT_FAULT_OTHER;   /* int3 / breakpoint */
+        } else
+#endif
+        f.kind = PLAT_FAULT_OTHER;   /* int3 / breakpoint */
     } else f.kind = PLAT_FAULT_OTHER;      /* SIGILL, SIGFPE */
     fault_unhandled(sig, &f, si, uc);
 out:
@@ -1152,13 +1318,29 @@ int plat_fault_install(plat_fault_fn fn) {
     spin_unlock(&fault_fns_lock);
     return ok;
 }
-void plat_fault_single_step(plat_fault_t *f) {
+void plat_fault_single_step(plat_fault_t *f) {   /* (x86 only: the MNR_WATCH debugging aid; ARM user space has no trap flag) */
+#ifdef HAVE_SINGLE_STEP
     ucontext_t *uc = f->os;
     UC_FLAGS(uc) |= EFL_TF;
     tls_step = 1;
+#else
+    (void)f;
+#endif
 }
 void plat_crash_install(plat_crash_fn fn) { PLAT_ATOMIC_STORE(&crash_fn, fn); fault_setup(); }
 
+#ifdef __APPLE__
+/* macOS: the main image's ASLR slide gives the address atos/llvm-symbolizer want (atos -o mnr -l <load address> also works) */
+uint64_t plat_pc_to_exe_addr(const void *pc) {
+    uintptr_t p = (uintptr_t)pc;
+    Dl_info di;
+    if (dladdr(pc, &di) && di.dli_fbase) {
+        if (di.dli_fbase == (void *)_dyld_get_image_header(0)) return (uint64_t)(p - (uintptr_t)_dyld_get_image_vmaddr_slide(0));
+        return (uint64_t)(p - (uintptr_t)di.dli_fbase);
+    }
+    return (uint64_t)p;
+}
+#else
 /* The main executable: its ELF header (linker-defined) and program headers give the load bias (0 for -no-pie, where the
  * pc already IS the addr2line address) and its address range. Pure memory reads: signal-safe. */
 extern const ElfW(Ehdr) __ehdr_start __attribute__((weak, visibility("hidden")));
@@ -1182,4 +1364,5 @@ uint64_t plat_pc_to_exe_addr(const void *pc) {
     if (dladdr(pc, &di) && di.dli_fbase) return (uint64_t)(p - (uintptr_t)di.dli_fbase);
     return (uint64_t)p;
 }
+#endif
 #endif

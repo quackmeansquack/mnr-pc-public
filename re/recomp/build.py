@@ -1,7 +1,8 @@
 """Build the recompiled EBOOT + host into recomp/out*/mnr[.exe] with clang, in parallel.
 
-Usage: python -I build.py [--target windows|linux] [--regen] [--opt O1] [--jobs N] [--host-only [--errors N]]
+Usage: python -I build.py [--target windows|linux|linux-arm64|macos-arm64|macos-x64] [--regen] [--opt O1] [--jobs N] [--host-only [--errors N]]
   --target     windows (llvm-mingw; cross-compiles from a Linux host) or linux (system clang, or $CC); default = this OS.
+               linux-arm64, macos-arm64, macos-x64 (experimental): $CC or clang; output out[_v111]_<target>/mnr.
                Windows output is out[_v111]/mnr.exe, Linux output is out[_v111]_linux/mnr (objects never mix).
   --regen      re-run ppu2c.py over the whole EBOOT text first
   --host-only  fast check: compile only the host runtime files (HOST_FILES) into out_hostcheck_<target>/; no
@@ -37,6 +38,7 @@ GAMES = {
 }
 TOOLS = os.path.join(os.path.dirname(RE), 'tools')
 LLVM_MINGW_URL = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/'
+MAC_LIBS = ['-lSDL3', '-lshaderc_shared', '-lMoltenVK']   # macOS: the game links MoltenVK (Vulkan on Metal) itself: no Vulkan loader
 LINUX_LIBS = ['-lSDL3', '-lshaderc_shared', '-lvulkan']   # SDL3 (present_sdl.c, input_sdl.c, audio_sdl.c, voice_sdl.c); shaderc (-lshaderc_shared: rsx_glsltest.c, the Vulkan backend's runtime compile); Vulkan (rsx_vk*.c)
 # Per-target compiler, extra compile flags, link flags, libraries, default exe name and output-dir suffix.
 if sys.platform == 'win32':
@@ -52,9 +54,23 @@ TARGETS = {
                     exe='mnr.exe', suffix=''),
     'linux': dict(cc=os.environ.get('CC') or 'clang', url=None, cflags=['-fno-pie'], ldflags=['-no-pie', '-pthread'],
                   libs=['-lm', '-ldl', *LINUX_LIBS], exe='mnr', suffix='_linux'),   # main stack: set up in C
+    # ARM64 Linux (handhelds, Raspberry Pi 4/5 class boards; experimental): the same build for aarch64. $CC: the build
+    # kit's script for Zig's clang -target aarch64-linux-gnu.2.35, or the system clang on an ARM Linux PC
+    'linux-arm64': dict(cc=os.environ.get('CC') or 'clang', url=None, cflags=['-fno-pie'], ldflags=['-no-pie', '-pthread'],
+                        libs=['-lm', '-ldl', *LINUX_LIBS], exe='mnr', suffix='_linux_arm64', arch='arm64'),
+    # macOS (experimental): Apple Silicon and Intel Macs. Apple's clang (Xcode command line tools), SDL3, shaderc and
+    # the Vulkan loader with MoltenVK (Vulkan on Metal). macOS programs are always position-independent
+    'macos-arm64': dict(cc=os.environ.get('CC') or 'clang', url=None, cflags=['-target', 'arm64-apple-macos11'],
+                        ldflags=['-target', 'arm64-apple-macos11', '-pthread', '-Wl,-rpath,@executable_path'],
+                        libs=['-lm', *MAC_LIBS], exe='mnr', suffix='_macos_arm64', arch='arm64'),
+    'macos-x64': dict(cc=os.environ.get('CC') or 'clang', url=None, cflags=['-target', 'x86_64-apple-macos10.15'],
+                      ldflags=['-target', 'x86_64-apple-macos10.15', '-pthread', '-Wl,-rpath,@executable_path'],
+                      libs=['-lm', *MAC_LIBS], exe='mnr', suffix='_macos_x64'),
 }
+# CPU baselines for ARM64 (--march auto): any ARMv8 Linux board (Cortex-A53/A55/A72 handhelds), Apple M1 and newer
+ARM_MARCH = {'linux-arm64': ['-mcpu=generic'], 'macos-arm64': ['-mcpu=apple-m1']}
 # The runtime/host sources + headers copied next to the generated code (single source of truth for build and --host-only)
-HOST_FILES = ['plat.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'present_sdl.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'input_sdl.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio_core.h', 'audio_core.c', 'audio.c', 'audio_sdl.c', 'pcsettings.h', 'pcsettings.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_glsl.h', 'rsx_glsl.c', 'rsx_glsltest.c', 'rsx_tex.h', 'rsx_gpu.h', 'rsx_gpu_common.c', 'rsx_d3d.c', 'rsx_vk.h', 'rsx_vk.c', 'rsx_vk_dev.c', 'rsx_vk_present.c', 'overlay_text.h', 'overlay_text.c', 'trophy.h', 'trophy.c', 'stb_truetype.h', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice_core.h', 'voice_core.c', 'voice.c', 'voice_sdl.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h', 'assets/sign_community_hot_laps.dxt1']
+HOST_FILES = ['plat.h', 'simd.h', 'simd_port.h', 'plat_sock.h', 'plat_win.c', 'plat_posix.c', 'runtime.h', 'vmx.h', 'host.h', 'host.c', 'rsx.h', 'rsx.c', 'present.h', 'present.c', 'present_sdl.c', 'rsx_shader.h', 'rsx_shader.c', 'rsx_render.c', 'png.h', 'png.c', 'imgenc.h', 'imgenc.c', 'input.h', 'input.c', 'input_sdl.c', 'net.h', 'net.c', 'p2p.h', 'p2p.c', 'native.c', 'audio.h', 'audio_core.h', 'audio_core.c', 'audio.c', 'audio_sdl.c', 'pcsettings.h', 'pcsettings.c', 'rsx_hlsl.h', 'rsx_hlsl.c', 'rsx_hlsltest.c', 'rsx_glsl.h', 'rsx_glsl.c', 'rsx_glsltest.c', 'rsx_tex.h', 'rsx_gpu.h', 'rsx_gpu_common.c', 'rsx_d3d.c', 'rsx_vk.h', 'rsx_vk.c', 'rsx_vk_dev.c', 'rsx_vk_present.c', 'overlay_text.h', 'overlay_text.c', 'trophy.h', 'trophy.c', 'stb_truetype.h', 'spu.h', 'spu.c', 'spu_core.h', 'voice.h', 'voice_core.h', 'voice_core.c', 'voice.c', 'voice_sdl.c', 'voice_celp.c', 'fwextract.h', 'fwextract.c', 'fwaes.h', 'fwaes.c', 'fwkeys.h', 'assets/sign_community_hot_laps.dxt1']
 CC = None          # the active target's compiler / extra compile flags (set in main)
 CFLAGS = []
 
@@ -72,6 +88,7 @@ def dep_mtime(path, seen=None):
 
 
 MARCH = 'x86-64-v2'   # (set in main: --march)
+TARGET = 'windows'    # (set in main: --target)
 
 
 def cpu_has_v3():
@@ -103,7 +120,7 @@ def compile_one(src, opt, lto):
     flags = ['-flto=thin'] if lto else []
     # CPU level (--march): x86-64-v2 runs on any x86-64 PC from ~2009 (SSE4.2; the VMX helpers in vmx.h have SSE versions
     # of their AVX2/FMA operations); x86-64-v3 adds AVX2/FMA. No FP contraction, so results match the Cell
-    flags = flags + [f'-march={MARCH}', '-mtune=haswell', '-ffp-contract=off']
+    flags = flags + (ARM_MARCH[TARGET] if TARGET in ARM_MARCH else [f'-march={MARCH}', '-mtune=haswell']) + ['-ffp-contract=off']
     pgo = PGO
     if PGO == ['-fprofile-generate'] and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
     p = subprocess.run([CC, f'-{opt}', '-g', '-w', '-fwrapv', *CFLAGS, *flags, *pgo, '-c', src, '-o', obj],
@@ -153,6 +170,14 @@ def host_only(args, g):
     return 1 if failed else 0
 
 
+def default_target():
+    import platform
+    arm = platform.machine().lower() in ('arm64', 'aarch64')
+    if sys.platform == 'win32': return 'windows'
+    if sys.platform == 'darwin': return 'macos-arm64' if arm else 'macos-x64'
+    return 'linux-arm64' if arm else 'linux'
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--regen', action='store_true')
@@ -165,8 +190,8 @@ def main():
     ap.add_argument('--lto', action='store_true', help='ThinLTO: cross-file inlining (objects *.lto.o)')
     ap.add_argument('--spu', action='store_true', help='recompile the SPU programs (spu2c.py) for this build')
     ap.add_argument('--game', default='v111', choices=sorted(GAMES), help='which EBOOT build: v100 (disc) or v111 (1.11 patch)')
-    ap.add_argument('--target', default='windows' if sys.platform == 'win32' else 'linux', choices=sorted(TARGETS),
-                    help='windows (llvm-mingw, cross-compiles on Linux) or linux (system clang / $CC); default: this OS')
+    ap.add_argument('--target', default=default_target(), choices=sorted(TARGETS),
+                    help='windows (llvm-mingw, cross-compiles on Linux), linux, linux-arm64, macos-arm64 or macos-x64 (system clang / $CC); default: this PC')
     ap.add_argument('--march', default='auto', choices=['auto', 'x86-64-v2', 'x86-64-v3'],
                     help='CPU level. auto (default): x86-64-v3 when building for this PC and its CPU has it (AVX2/FMA, about 8%% faster), '
                          'else x86-64-v2. Builds handed to other PCs (publish_release.py) must be x86-64-v2')
@@ -181,15 +206,17 @@ def main():
     if args.target == 'windows' and not os.path.exists(CC):
         sys.exit(f'build.py: the Windows compiler is missing: {CC}\n'
                  f'download {tg["url"]}\nand extract it into {TOOLS}')
-    if args.target == 'linux' and not shutil.which(CC):
+    if args.target != 'windows' and not shutil.which(CC):
         sys.exit(f'build.py: C compiler not found: {CC} (set $CC)')
-    if args.lto and args.target == 'linux' and not args.host_only and not shutil.which('ld.lld'):
+    if args.lto and args.target.startswith('linux') and not args.host_only and not shutil.which('ld.lld'):
         print('warning: ld.lld not found on PATH; ThinLTO needs it, building the linux target without --lto', flush=True)
         args.lto = False
     if args.opt is None: args.opt = 'O0' if args.host_only else 'O2'
-    global MARCH
-    native = args.target == ('windows' if sys.platform == 'win32' else 'linux')
+    global MARCH, TARGET
+    TARGET = args.target
+    native = args.target == default_target()
     MARCH = args.march if args.march != 'auto' else 'x86-64-v3' if native and cpu_has_v3() else 'x86-64-v2'
+    if tg.get('arch') == 'arm64': MARCH = ' '.join(ARM_MARCH[args.target])
     print(f'[march] {MARCH}', flush=True)
     if args.host_only: sys.exit(host_only(args, g))
     OUT = g['out'] + tg['suffix']
@@ -234,14 +261,14 @@ def main():
     objs = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith(suffix) and (args.lto or not f.endswith('.lto.o')))
     print('[stage] linking (optimising across files)' if args.lto else '[stage] linking', flush=True)
     lto_link = ['-flto=thin', f'-{args.opt}', f'-Wl,--thinlto-jobs={args.jobs}'] if args.lto else []
-    if args.lto and args.target == 'linux': lto_link.insert(0, '-fuse-ld=lld')   # (the system default, GNU ld, has no ThinLTO options)
+    if args.lto and args.target.startswith('linux'): lto_link.insert(0, '-fuse-ld=lld')   # (the system default, GNU ld, has no ThinLTO options)
     exe = args.exe or tg['exe']
     subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), '-g', *tg['ldflags'], *objs, *tg['libs'], '-o', os.path.join(OUT, exe)], check=True)
     # the Linux build kit's SDL3 and shaderc go next to the game, which finds them there ($ORIGIN): nothing to install
-    kit_libs = os.environ.get('MNR_RUNTIME_LIBS') if args.target == 'linux' else None
+    kit_libs = os.environ.get('MNR_RUNTIME_LIBS') if args.target != 'windows' else None
     if kit_libs:
         for f in os.listdir(kit_libs):
-            if '.so' in f and not f.startswith('libvulkan'):   # (Vulkan: the system's loader, which finds the GPU driver)
+            if ('.so' in f or f.endswith('.dylib')) and not (f.startswith('libvulkan') and args.target.startswith('linux')):   # (Linux: the system's Vulkan loader, which finds the GPU driver; macOS has none: the kit's loader and MoltenVK go with the game)
                 dst = os.path.join(OUT, f)
                 if os.path.lexists(dst): os.remove(dst)
                 src = os.path.join(kit_libs, f)

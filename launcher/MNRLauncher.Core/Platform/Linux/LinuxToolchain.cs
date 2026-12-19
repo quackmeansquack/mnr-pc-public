@@ -123,7 +123,7 @@ public sealed partial class LinuxToolchain : IToolchain
         var psi = new ProcessStartInfo("python3") { WorkingDirectory = recompDir, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         psi.ArgumentList.Add("-I");
         psi.ArgumentList.Add("build.py");
-        psi.ArgumentList.Add("--target"); psi.ArgumentList.Add("linux");
+        psi.ArgumentList.Add("--target"); psi.ArgumentList.Add(LinuxPlatform.Arm64 ? "linux-arm64" : "linux");
         foreach (var a in buildArgs) psi.ArgumentList.Add(a);
         if (UseKit)
         {   // build.py runs $CC, looks for ld.lld on PATH, and copies MNR_RUNTIME_LIBS next to the game

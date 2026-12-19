@@ -58,6 +58,7 @@ public static class BugReport
     static string OsName()
     {
         if (Plat.Current.Os == Platform.OsKind.Windows) return "Windows " + Environment.OSVersion.VersionString;
+        if (Plat.Current.Os == Platform.OsKind.MacOS) return "macOS " + Environment.OSVersion.Version;
         try
         {
             var line = File.ReadAllLines("/etc/os-release").FirstOrDefault(l => l.StartsWith("PRETTY_NAME=", StringComparison.Ordinal));

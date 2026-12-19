@@ -9,6 +9,10 @@ re/bin_v111/
 re/recomp/out_v111/
 re/recomp/out_linux/
 re/recomp/out_v111_linux/
+re/recomp/out_v111_linux_arm64/
+re/recomp/out_v111_macos_arm64/
+re/recomp/out_v111_macos_x64/
+re/recomp/out_cpuprobe/
 re/recomp/out_hostcheck_*/
 re/shadercache/
 /shadercache/

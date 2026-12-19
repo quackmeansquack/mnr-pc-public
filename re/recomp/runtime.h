@@ -61,6 +61,14 @@ static inline void st_u16le(uint32_t a, uint64_t v) { uint16_t x = (uint16_t)v; 
 static inline void st_f32(uint32_t a, float f) { uint32_t v; memcpy(&v, &f, 4); st_u32(a, v); }
 static inline void mem_zero(uint32_t a, uint32_t n) { memset(gp(a), 0, n); }
 
+/* --- sync / lwsync / eieio. x86 keeps stores in order and loads after loads already (TSO): the compiler must not move
+ * guest accesses across it, nothing more. ARM reorders like the Cell does, so the guest's barriers become real ones. */
+#if defined(__x86_64__) || defined(__i386__)
+#define PPC_SYNC() __asm__ volatile("" : : : "memory")
+#else
+#define PPC_SYNC() __atomic_thread_fence(__ATOMIC_SEQ_CST)
+#endif
+
 /* --- load-reserve / store-conditional as compare-and-swap against the value seen by the load */
 static inline uint64_t lwarx(struct ctx *c, uint32_t a) { c->res_addr = a; c->res_val = ld_u32(a); return c->res_val; }
 static inline uint64_t ldarx(struct ctx *c, uint32_t a) { c->res_addr = a; c->res_val = ld_u64(a); return c->res_val; }

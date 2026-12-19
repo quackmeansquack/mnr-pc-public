@@ -1,0 +1,67 @@
+# The macOS kit the launcher's Set up downloads (MacBuildKit.cs: KitUrl, KitSha256): the headers and universal
+# (Apple Silicon + Intel) libraries of SDL3 and shaderc, and MoltenVK (Vulkan on Metal, from its own release).
+# Run by hand; the result is the workflow's artifact, which goes on the macos-kit-N pre-release.
+name: macOS kit
+on:
+  workflow_dispatch:
+
+env:
+  KIT: mnr-macos-kit-1
+  SDL_VER: release-3.4.22
+  SHADERC_VER: v2026.5
+  MOLTENVK_VER: v1.4.2
+  VK_VER: v1.4.371
+
+jobs:
+  kit:
+    runs-on: macos-15
+    steps:
+      - name: Build
+        run: |
+          set -euo pipefail
+          brew install ninja > /dev/null
+          K="$RUNNER_TEMP/$KIT"; mkdir -p "$K/include/shaderc" "$K/lib" "$K/licenses"
+          cd "$RUNNER_TEMP"
+          COMMON="-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.15"
+
+          echo "== SDL $SDL_VER"
+          git clone -q --depth 1 -b "$SDL_VER" https://github.com/libsdl-org/SDL.git
+          cmake -S SDL -B b-sdl $COMMON -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$PWD/sdl" > /dev/null
+          cmake --build b-sdl > /dev/null && cmake --install b-sdl > /dev/null
+          cp -r sdl/include/SDL3 "$K/include/"
+          cp -P sdl/lib/libSDL3*.dylib "$K/lib/"
+          cp SDL/LICENSE.txt "$K/licenses/SDL3.txt"
+
+          echo "== shaderc $SHADERC_VER"
+          git clone -q --depth 1 -b "$SHADERC_VER" https://github.com/google/shaderc.git
+          (cd shaderc && python3 utils/git-sync-deps > /dev/null)
+          cmake -S shaderc -B b-shaderc $COMMON -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+                -DSPIRV_SKIP_TESTS=ON -DSPIRV_SKIP_EXECUTABLES=ON -DENABLE_GLSLANG_BINARIES=OFF > /dev/null
+          cmake --build b-shaderc --target shaderc_shared > /dev/null
+          cp shaderc/libshaderc/include/shaderc/*.h "$K/include/shaderc/"
+          cp -P b-shaderc/libshaderc/libshaderc_shared*.dylib "$K/lib/"
+          cp shaderc/LICENSE "$K/licenses/shaderc.txt"
+          cp shaderc/third_party/glslang/LICENSE.txt "$K/licenses/glslang.txt"
+          cp shaderc/third_party/spirv-tools/LICENSE "$K/licenses/SPIRV-Tools.txt"
+          cp shaderc/third_party/spirv-headers/LICENSE "$K/licenses/SPIRV-Headers.txt"
+
+          echo "== MoltenVK $MOLTENVK_VER, Vulkan headers $VK_VER (the same headers as the Linux kit)"
+          curl -sSfL -o mvk.tar "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VER/MoltenVK-macos.tar"
+          mkdir mvk && tar -xf mvk.tar -C mvk
+          MVK=$(find mvk -name libMoltenVK.dylib -path '*macOS*' | head -1); echo "MoltenVK: $MVK"; test -n "$MVK"
+          cp "$MVK" "$K/lib/"
+          find mvk -maxdepth 3 -name 'LICENSE*' | head -1 | xargs -I{} cp {} "$K/licenses/MoltenVK.txt"
+          git clone -q --depth 1 -b "$VK_VER" https://github.com/KhronosGroup/Vulkan-Headers.git
+          cp -r Vulkan-Headers/include/vulkan Vulkan-Headers/include/vk_video "$K/include/"
+          cp Vulkan-Headers/LICENSE.md "$K/licenses/Vulkan-Headers.txt"
+
+          # every library loads its siblings through @rpath (the game's own folder)
+          for f in "$K"/lib/*.dylib; do [ -L "$f" ] || { install_name_tool -id "@rpath/$(basename "$f")" "$f"; codesign -f -s - "$f"; }; done
+          printf 'SDL %s\nshaderc %s\nMoltenVK %s\nuniversal (arm64, x86_64), macOS 10.15+ (Apple Silicon: 11+)\n' "$SDL_VER" "$SHADERC_VER" "$MOLTENVK_VER" > "$K/VERSIONS.txt"
+          for f in "$K"/lib/*.dylib; do [ -L "$f" ] || { echo "$(basename "$f"): $(lipo -archs "$f")"; otool -L "$f" | tail -n +2 | grep -v /usr/lib/ | grep -v /System/ || true; }; done
+          tar -C "$RUNNER_TEMP" -cJf "$RUNNER_TEMP/$KIT.tar.xz" "$KIT"
+          shasum -a 256 "$RUNNER_TEMP/$KIT.tar.xz"; ls -la "$RUNNER_TEMP/$KIT.tar.xz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.KIT }}
+          path: ${{ runner.temp }}/${{ env.KIT }}.tar.xz

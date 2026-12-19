@@ -377,9 +377,9 @@ class Translator:
                 if fxm & (0x80 >> i):
                     m |= 0xF << (28 - 4 * i)
             return f'c->cr = (c->cr & ~0x{m:x}u) | ((uint32_t){R(rs)} & 0x{m:x}u);'
-        if xo in (598, 854) and self.gm:   # sync / lwsync / eieio: the compiler keeps memory accesses on their side
-            return 'GM_BARRIER(); /* sync */'
-        if xo in (54, 86, 246, 278, 470, 598, 854, 982):  # dcbst dcbf dcbtst dcbt dcbi sync eieio icbi
+        if xo in (598, 854):   # sync / lwsync / eieio: memory accesses stay on their side (runtime.h PPC_SYNC: a real fence on ARM)
+            return 'PPC_SYNC(); /* sync */'
+        if xo in (54, 86, 246, 278, 470, 982):  # dcbst dcbf dcbtst dcbt dcbi icbi
             return '/* cache/sync */'
         if xo == 1014:  # dcbz: zero a 128-byte cache line
             return f'mem_zero((uint32_t)({ra0(ra)} + {R(rb)}) & ~127u, 128);'

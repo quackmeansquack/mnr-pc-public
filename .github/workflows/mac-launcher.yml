@@ -1,0 +1,70 @@
+# The macOS launchers (experimental): MNRLauncher.app for Apple Silicon and for Intel, ad-hoc signed (an Apple Silicon
+# Mac runs only signed code; there is no paid Apple certificate, so the first start needs right-click > Open).
+# Run by hand with the release's version; launcher/publish_public.py --mac-launchers <the artifact> adds them.
+name: macOS launcher
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (YYYY.MM.DD.HHMM), the same publish_public.py --version gets'
+        required: true
+
+jobs:
+  launcher:
+    runs-on: macos-15
+    strategy:
+      matrix:
+        rid: [osx-arm64, osx-x64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build MNRLauncher.app
+        env:
+          VERSION: ${{ inputs.version }}
+          RID: ${{ matrix.rid }}
+        run: |
+          set -euo pipefail
+          ASM=$(echo "$VERSION" | awk -F. '{printf "%d.%d.%d.%d", $1, $2, $3, $4}')
+          dotnet publish launcher/MNRLauncher.Avalonia -c Release -p:Edition=Public -r "$RID" --self-contained true \
+            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \
+            -p:DebugType=none -p:Version="$ASM" -p:InformationalVersion="$VERSION" -o out
+          APP="$RUNNER_TEMP/pkg/MNRLauncher.app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp out/MNRLauncher "$APP/Contents/MacOS/"
+          # the icon: launcher/linux/mnr-launcher.png at every size iconutil wants
+          IS="$RUNNER_TEMP/icon.iconset"; mkdir -p "$IS"
+          for s in 16 32 128 256 512; do
+            sips -z $s $s launcher/linux/mnr-launcher.png --out "$IS/icon_${s}x${s}.png" > /dev/null
+            sips -z $((s*2)) $((s*2)) launcher/linux/mnr-launcher.png --out "$IS/icon_${s}x${s}@2x.png" > /dev/null
+          done
+          iconutil -c icns "$IS" -o "$APP/Contents/Resources/MNRLauncher.icns"
+          MIN=$([ "$RID" = osx-arm64 ] && echo 11.0 || echo 12.0)
+          cat > "$APP/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>ModNation Racers PC</string>
+            <key>CFBundleDisplayName</key><string>ModNation Racers PC</string>
+            <key>CFBundleIdentifier</key><string>net.quackcraft.mnrlauncher</string>
+            <key>CFBundleExecutable</key><string>MNRLauncher</string>
+            <key>CFBundleIconFile</key><string>MNRLauncher</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleVersion</key><string>$ASM</string>
+            <key>LSMinimumSystemVersion</key><string>$MIN</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSMicrophoneUsageDescription</key><string>Voice chat in online races.</string>
+          </dict></plist>
+          EOF
+          codesign --force --deep -s - "$APP"
+          codesign --verify --verbose "$APP"
+          mkdir -p dist
+          shasum -a 256 "$APP/Contents/MacOS/MNRLauncher" | awk '{print $1}' > "dist/MNRLauncher-$RID.exe.sha256"
+          tar -C "$RUNNER_TEMP/pkg" -czf "dist/MNRLauncher-$RID.tar.gz" MNRLauncher.app
+          echo "$VERSION" > dist/version.txt
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-launcher-${{ matrix.rid }}
+          path: dist/

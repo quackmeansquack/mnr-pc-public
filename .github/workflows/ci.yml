@@ -1,0 +1,68 @@
+# Compile checks for every system the game builds for, the portable SIMD test, and the launcher's tests.
+# No game files here: the game itself (the translated EBOOT) is only ever built on a player's PC, so CI compiles the
+# runtime (build.py --host-only) against the libraries' headers and runs the tests that need no game.
+name: CI
+on:
+  push:
+    branches: [main, 'port/**']
+  pull_request:
+  workflow_dispatch:
+
+env:
+  SDL_VER: release-3.4.22
+  VK_VER: v1.4.371
+  SHADERC_VER: v2026.5
+
+jobs:
+  runtime:
+    name: Runtime (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux }
+          - { os: ubuntu-24.04-arm, target: linux-arm64 }
+          - { os: macos-15, target: macos-arm64 }
+          - { os: macos-15, target: macos-x64 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Library headers (SDL3, Vulkan, shaderc)
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/inc/shaderc"
+          git clone -q --depth 1 -b "$SDL_VER" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          git clone -q --depth 1 -b "$VK_VER" https://github.com/KhronosGroup/Vulkan-Headers.git "$RUNNER_TEMP/vkh"
+          git clone -q --depth 1 -b "$SHADERC_VER" https://github.com/google/shaderc.git "$RUNNER_TEMP/shaderc"
+          cp -r "$RUNNER_TEMP/SDL/include/SDL3" "$RUNNER_TEMP/vkh/include/vulkan" "$RUNNER_TEMP/vkh/include/vk_video" "$RUNNER_TEMP/inc/"
+          cp "$RUNNER_TEMP"/shaderc/libshaderc/include/shaderc/*.h "$RUNNER_TEMP/inc/shaderc/"
+      - name: Compile the runtime
+        shell: bash
+        run: CPATH="$RUNNER_TEMP/inc" python3 -I re/recomp/build.py --target ${{ matrix.target }} --host-only --errors 40
+
+  simd:
+    name: Portable SIMD vs SSE
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare simd_port.h with the real SSE intrinsics
+        run: |
+          clang -O1 -msse4.2 -mavx2 -mfma -w re/recomp/tools_simd_test.c -o simd_test && ./simd_test
+          clang -O3 -msse4.2 -mavx2 -mfma -w re/recomp/tools_simd_test.c -o simd_test3 && ./simd_test3
+
+  launcher:
+    name: Launcher tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Test
+        run: dotnet run --project launcher/MNRLauncher.Core.Tests -c Release
+      - name: Build the launcher
+        run: dotnet build launcher/MNRLauncher.Avalonia -c Release

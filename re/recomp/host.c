@@ -717,7 +717,7 @@ static int profiler_thread(void *p) {
     }
     return 0;
 }
-#else
+#elif defined(__linux__)
 /* Linux: each registered thread gets a CPU-time timer (1 kHz of its own CPU time, SIGPROF to that thread); the
  * handler records the interrupted pc and its call stack into a ring. Every <seconds> the profiler appends the new
  * samples to mnr_profile.bin (records: u32 thread index, u32 depth, depth x u64 pc) and writes the thread names to
@@ -738,7 +738,11 @@ static void prof_sig(int sig, siginfo_t *si, void *ucv) {
     long i = PLAT_ATOMIC_INC(&prof_head) - 1;
     prof_rec_t *r = &prof_ring[i & (PROF_RING - 1)];
     void *bt[PROF_DEPTH + 4]; int n = backtrace(bt, PROF_DEPTH + 4);
+#if defined(__aarch64__)
+    uint64_t rip = (uint64_t)((ucontext_t *)ucv)->uc_mcontext.pc;
+#else
     uint64_t rip = (uint64_t)((ucontext_t *)ucv)->uc_mcontext.gregs[16 /* REG_RIP */];
+#endif
     int k = 0; while (k < n && (uint64_t)bt[k] != rip) k++;   /* skip the handler and the signal trampoline */
     if (k == n) { r->pc[0] = rip; r->n = 1; }
     else { int m = 0; for (; k < n && m < PROF_DEPTH; k++) r->pc[m++] = (uint64_t)bt[k]; r->n = (uint32_t)m; }
@@ -780,6 +784,10 @@ static void profiler_setup(void) {
     sigaction(SIGPROF, &sa, NULL);
     prof_on = 1;
 }
+#else   /* macOS: no per-thread CPU timers (MNR_PROFILE is a Windows and Linux debugging aid) */
+void prof_thread_start_(void) {}
+static int profiler_thread(void *p) { (void)p; return 0; }
+static void profiler_setup(void) { printf("[profile] MNR_PROFILE: not available on this system\n"); }
 #endif
 /* MNR_TIMELINE=<s> (debug): <s> seconds after the race began, record 3 s of every blocking call over 50 us on every
  * guest thread (what, caller, how long) and the command processor's waits and flips, then write mnr_timeline.txt:
@@ -1065,7 +1073,7 @@ static int64_t sync_spin_ticks(void) {
     return t;
 }
 #define SYNC_SPIN_UNTIL(cond) do { int64_t lim_ = sync_spin_ticks(); if (lim_ && !(cond)) { int64_t t0_ = plat_ticks(); \
-    do { for (int k_ = 0; k_ < 32; k_++) __builtin_ia32_pause(); } while (!(cond) && plat_ticks() - t0_ < lim_); } } while (0)
+    do { for (int k_ = 0; k_ < 32; k_++) PLAT_PAUSE(); } while (!(cond) && plat_ticks() - t0_ < lim_); } } while (0)
 typedef struct { plat_sema_t *h; } ksema_t;
 static void ksys_sema_create(ctx_t *c) {   /* (*sem_id, attr, initial, max) */
     ksema_t *s = calloc(1, sizeof *s);
@@ -7275,7 +7283,13 @@ static int guest_main(int argc, char **argv);   /* everything the process does o
  * stack) and the real main thread only waits for it and returns its exit code, as main used to return it. */
 static int guest_argc, guest_rc;
 static char **guest_argv;
-static int guest_thread(void *p) { (void)p; guest_rc = guest_main(guest_argc, guest_argv); return 0; }
+static int guest_thread(void *p) {
+    (void)p; guest_rc = guest_main(guest_argc, guest_argv);
+#ifdef __APPLE__
+    fflush(NULL); plat_exit_now(guest_rc);   /* (the main thread may be in the window loop, which never returns) */
+#endif
+    return 0;
+}
 #endif
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s EBOOT.elf [file.LBIN ...]\n", argv[0]); return 1; }
@@ -7289,7 +7303,14 @@ int main(int argc, char **argv) {
     guest_argc = argc; guest_argv = argv;
     plat_thread_t *t = NULL;
     if (!plat_thread_create(&t, guest_thread, NULL, 0, 0)) { fprintf(stderr, "cannot start the guest main thread\n"); return 1; }
+#ifdef __APPLE__
+    {   /* macOS: windows and their events belong to the main thread, which runs the game window once rsx_present asks */
+        int present_sdl_main_thread(plat_thread_t *guest);
+        present_sdl_main_thread(t);
+    }
+#else
     plat_thread_wait(t, PLAT_INFINITE);
+#endif
     plat_thread_release(t);
     return guest_rc;   /* (a guest exit() or plat_exit_now() ends the process from the guest thread before this) */
 #endif

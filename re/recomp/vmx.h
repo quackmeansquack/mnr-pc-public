@@ -4,7 +4,7 @@
  * word/float lanes are read and written through byte-swapping accessors. Every op computes into a
  * temporary first, so destination aliasing a source is safe. */
 #pragma once
-#include <immintrin.h>
+#include "simd.h"
 #define VINL static inline __attribute__((always_inline))
 
 typedef struct { uint8_t b[16]; } vec_t;
@@ -156,7 +156,7 @@ VINL void v_vsubfp(ctx_t *c, int d, int a, int b) { vx_stf(c, d, _mm_sub_ps(vx_f
 /* Fused multiply-add (one rounding, as the Cell). Without FMA hardware (the baseline build): in double precision,
  * where the product of two floats is exact, so only the sum is rounded (twice, to double then float: the same
  * result except in vanishingly rare ties). */
-#ifdef __FMA__
+#if defined(__FMA__) || defined(MNR_SIMD_PORT)
 VINL __m128 vx_fma(__m128 a, __m128 b, __m128 c) { return _mm_fmadd_ps(a, b, c); }
 #else
 VINL __m128 vx_fma(__m128 a, __m128 b, __m128 c) {

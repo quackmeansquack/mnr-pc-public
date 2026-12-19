@@ -614,10 +614,13 @@ int vk_create(void *window, int headless) {
         if (!nlayers) printf("[vk] MNR_VK_VALIDATE: VK_LAYER_KHRONOS_validation is not installed\n");
         if (has_ext(ie, nie, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) iext[niext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     }
+    /* macOS: Vulkan runs on Metal through MoltenVK, a "portability" driver the loader lists only when asked to */
+    int portability = has_ext(ie, nie, "VK_KHR_portability_enumeration");
+    if (portability) iext[niext++] = "VK_KHR_portability_enumeration";
     free(ie);
     uint32_t iver = VK_API_VERSION_1_0; vkEnumerateInstanceVersion(&iver);
     VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "ModNation Racers", 1, "mnr-pc", 1, iver >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2};
-    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app, nlayers, layers, niext, iext};
+    VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, portability ? 0x00000001 /* ENUMERATE_PORTABILITY_BIT_KHR */ : 0, &app, nlayers, layers, niext, iext};
     VkResult r = vkCreateInstance(&ici, NULL, &vk.inst);
     if (r != VK_SUCCESS) { printf("[vk] vkCreateInstance failed (%d)\n", (int)r); return -1; }
     if (validate && nlayers) {
@@ -671,6 +674,7 @@ int vk_create(void *window, int headless) {
     if (!has_ext(de, nde, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME)) { printf("[vk] %s lacks VK_KHR_push_descriptor\n", vk.props.deviceName); free(de); return -1; }
     dext[ndext++] = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
     if (vk.surface) dext[ndext++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    if (has_ext(de, nde, "VK_KHR_portability_subset")) dext[ndext++] = "VK_KHR_portability_subset";   /* (MoltenVK: must be enabled when offered) */
     if (!is13) {
         if (!has_ext(de, nde, VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME) || !has_ext(de, nde, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME)) {
             printf("[vk] %s: Vulkan 1.2 without dynamic rendering / extended dynamic state\n", vk.props.deviceName); free(de); return -1; }
