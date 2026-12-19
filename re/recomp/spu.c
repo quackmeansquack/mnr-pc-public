@@ -7,7 +7,14 @@ extern const spu_prog_t spu_progs[]; extern const int spu_nprogs;
 #include "spu.h"
 double spu_seconds; uint64_t spu_steps;
 int spu_run_task_inner(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg, uint64_t max_steps);
+static void spu_time_note(uint32_t elf, uint32_t entry, int64_t t0, int64_t t_run, int64_t t1);
 __thread int spu_vmode; __thread uint64_t spu_vhash; __thread uint32_t spu_vn, spu_vch[32];
+__thread int spu_vrep; __thread uint8_t *spu_vlog; __thread uint32_t spu_vlog_n, spu_vlog_pos, spu_vlog_miss; static __thread uint32_t spu_vlog_cap;
+void spu_vlog_put(uint32_t ea, const void *p, uint32_t n) {
+    uint32_t need = spu_vlog_n + 8 + ((n + 7) & ~7u);
+    if (need > spu_vlog_cap) { spu_vlog_cap = need * 2 + 65536; spu_vlog = realloc(spu_vlog, spu_vlog_cap); }
+    uint32_t h[2] = {ea, n}; memcpy(spu_vlog + spu_vlog_n, h, 8); memcpy(spu_vlog + spu_vlog_n + 8, p, n); spu_vlog_n = need;
+}
 /* Run a compiled program. MNR_SPU_VERIFY=1 (debug, slow): first interpret it on a copy of the state, with its
  * stores to guest memory held back, then run the compiled code for real, and report any difference in the
  * registers, local store, stores or events (the compiled code must do exactly what the interpreter does). */
@@ -17,14 +24,15 @@ static void prog_call(const spu_prog_t *p, spu_t *s) {
     static __thread spu_t *c; if (!c) c = malloc(sizeof *c);
     memcpy(c, s, sizeof *s);
     spu_vmode = 1; spu_vhash = 0xCBF29CE484222325ull; spu_vn = 0; memset(spu_vch, 0, sizeof spu_vch);
+    spu_vrep = verify == 3; spu_vlog_n = spu_vlog_pos = spu_vlog_miss = 0;   /* =3: the compiled run reads what the shadow read */
     uint64_t nsteps = 0;
     for (uint64_t n = 0; !c->stopped && c->pc >= p->lo && c->pc < p->hi && n < 200000000; n++) { step(c); nsteps++; }
     uint64_t h1 = spu_vhash; uint32_t n1 = spu_vn, ch1[32]; memcpy(ch1, spu_vch, sizeof ch1);
     spu_vmode = 2; spu_vhash = 0xCBF29CE484222325ull; spu_vn = 0; memset(spu_vch, 0, sizeof spu_vch);
     if (verify == 2) { for (uint64_t n = 0; !s->stopped && s->pc >= p->lo && s->pc < p->hi && n < 200000000; n++) step(s); }   /* =2: both on the interpreter (checks the check) */
     else p->fn(s);
-    spu_vmode = 0;
-    static volatile long runs, bad;
+    spu_vmode = 0; spu_vrep = 0;
+    static volatile long runs, bad, misses; if (spu_vlog_miss) PLAT_ATOMIC_INC(&misses);
     static struct { uint32_t elf; volatile long runs, kind[6]; } per[64]; static const char *kinds[6] = {"pc/stop", "stores/events", "registers", "local store", "reads", ""};
     int kind = s->pc != c->pc || s->stopped != c->stopped || s->stop_code != c->stop_code ? 0 : n1 != spu_vn || h1 != spu_vhash ? 1
              : memcmp(s->r, c->r, sizeof s->r) ? 2 : memcmp(s->ls, c->ls, LS_SIZE) ? 3 : -1;
@@ -38,7 +46,7 @@ static void prog_call(const spu_prog_t *p, spu_t *s) {
         printf("[spu verify]   channel writes compiled/interpreted:"); for (int k = 0; k < 32; k++) if (spu_vch[k] || ch1[k]) printf(" ch%d %u/%u", k, spu_vch[k], ch1[k]); printf("\n");
     }
     if (PLAT_ATOMIC_INC(&runs) % 50000 == 0) {
-        printf("[spu verify] %ld runs checked, %ld differed:\n", runs, bad);
+        printf("[spu verify] %ld runs checked, %ld differed (%ld read memory the shadow run did not):\n", runs, bad, misses);
         for (int i = 0; i < 64; i++) if (per[i].runs)
             printf("[spu verify]   0x%08x: %ld runs; pc/stop %ld, stores %ld, registers %ld, local store %ld, reads %ld\n", per[i].elf, per[i].runs, per[i].kind[0], per[i].kind[1], per[i].kind[2], per[i].kind[3], per[i].kind[4]);
     }
@@ -48,6 +56,7 @@ int spu_run_task(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg, uint
     int r = spu_run_task_inner(elf, arg, taskset_arg, max_steps);
     t1 = plat_ticks();
     spu_seconds += (double)(t1 - t0) / f;
+    spu_time_note(elf, 0, t0, t0, t1);
     return r;
 }
 volatile long spu_dma_count[4];
@@ -193,6 +202,34 @@ static int spu_run_from(spu_t *s, uint32_t elf, uint32_t pc, uint64_t max_steps)
     spu_steps += s->steps - start; spu_interp_note(elf, s->steps - start);
     return s->stopped == 1 && s->pc == 0 ? 0 : s->stopped ? -10 - s->stopped : -9;
 }
+/* MNR_SPU_TIME=1 (or MNR_SPUFUNC_TIME, benchmarks): time per SPU program every 10 s - qTask functions (elf, entry),
+ * tasks (entry 0) and jobs (entry 1) - with the part spent loading the local store (setup) and the calling threads */
+static void spu_time_note(uint32_t elf, uint32_t entry, int64_t t0, int64_t t_run, int64_t t1) {
+    static int on = -1; if (on < 0) on = getenv("MNR_SPU_TIME") != NULL || getenv("MNR_SPUFUNC_TIME") != NULL;
+    if (!on) return;
+    static struct { uint32_t elf, entry; double s, setup, mx; long n; unsigned long thr[8]; } t[96]; static int nt; static double last, wall0;
+    static plat_rwlock_t l = PLAT_RWLOCK_INIT;
+    double f = (double)plat_ticks_freq(), dt = (t1 - t0) / f, now = t1 / f;
+    unsigned long me = plat_thread_id();
+    plat_rwlock_lock(&l);
+    int i = 0; while (i < nt && !(t[i].elf == elf && t[i].entry == entry)) i++;
+    if (i == nt && nt < 96) { memset(&t[nt], 0, sizeof t[0]); t[nt].elf = elf; t[nt].entry = entry; nt++; }
+    if (i < 96) { t[i].s += dt; t[i].setup += (t_run - t0) / f; t[i].n++; if (dt > t[i].mx) t[i].mx = dt;
+        for (int k = 0; k < 8; k++) { if (t[i].thr[k] == me) break; if (!t[i].thr[k]) { t[i].thr[k] = me; break; } } }
+    if (!last) { last = wall0 = now; }
+    if (now - last > 10) {
+        double tot = 0; for (int k = 0; k < nt; k++) tot += t[k].s;
+        printf("[spuprog] %.1f s window: %.3f s of SPU programs (%.0f%% of one core)\n", now - last, tot, 100 * tot / (now - last));
+        for (int k = 0; k < nt; k++) if (t[k].n) {
+            int nth = 0; for (int q = 0; q < 8; q++) if (t[k].thr[q]) nth++;
+            printf("[spuprog]   %s %08x entry 0x%x: %.3f s (setup %.3f s) over %ld calls, avg %.1f us, max %.2f ms, %d threads\n",
+                   entry == 0 ? "" : "", t[k].elf, t[k].entry, t[k].s, t[k].setup, t[k].n, 1e6 * t[k].s / t[k].n, t[k].mx * 1000, nth);
+        }
+        for (int k = 0; k < nt; k++) { t[k].s = t[k].setup = t[k].mx = 0; t[k].n = 0; memset(t[k].thr, 0, sizeof t[k].thr); }
+        last = now;
+    }
+    plat_rwlock_unlock(&l);
+}
 /* One function of an SPU ELF, the way a qTask's SPU side calls it: fresh LS image, static constructors
  * (.init at the ELF's 0x3010), then entry(r3..r8 = regs[0..5]) on a stack at the top of LS. `scratch`
  * (an LS address) is zeroed first: the caller passes it in a register for the function's results.
@@ -208,7 +245,7 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
     static int serial = -1; static plat_rwlock_t serial_lock = PLAT_RWLOCK_INIT;   /* MNR_SPU_SERIAL=1: one SPU function at a time (debug) */
     if (serial < 0) serial = getenv("MNR_SPU_SERIAL") && *getenv("MNR_SPU_SERIAL") == '1';
     if (serial) plat_rwlock_lock(&serial_lock);
-    int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1;
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1, t_run = 0;
     {   /* MNR_SPU_DELAY_US=<us>[,<entry hex>]: sleep before the function (default entry 0x5a10, CullBucket) - timing test */
         static long us = -1, only; if (us < 0) { const char *e = getenv("MNR_SPU_DELAY_US"); us = e ? atol(e) : 0; only = e && strchr(e, ',') ? (long)strtoul(strchr(e, ',') + 1, NULL, 16) : 0x5a10; }
         if (us && (!only || entry == (uint32_t)only)) { int64_t fq = plat_ticks_freq(), a = plat_ticks(), b; do { plat_yield(); b = plat_ticks(); } while ((b - a) * 1000000 / fq < us); }
@@ -231,6 +268,7 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
         { static int on = -1; if (on < 0) on = getenv("MNR_OCC_RING") != NULL;
           if (on && !spu_func_trace && entry == 0x5a10) { spu_func_trace = 2; memset(&cull_acc, 0, sizeof cull_acc); } }
         long d0 = spu_dma_count[0], d1 = spu_dma_count[1], d2 = spu_dma_count[2], d3 = spu_dma_count[3];
+        t_run = plat_ticks();
         r = spu_run_from(s, elf, entry, max_steps);
         if (entry == 0x7fc0) spu_occ_note(regs);
         if (spu_func_trace == 2) cull_note(regs);
@@ -257,20 +295,7 @@ int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t reg
     }
     t1 = plat_ticks();
     spu_seconds += (double)(t1 - t0) / f;
-    {   /* MNR_SPUFUNC_TIME=1 (debug): time per SPU function, every 10 s */
-        static int on = -1; if (on < 0) on = getenv("MNR_SPUFUNC_TIME") != NULL;
-        static struct { uint32_t elf, entry; double s, mx; long n; } t[64]; static int nt; static double last; static plat_rwlock_t l = PLAT_RWLOCK_INIT;
-        if (on) {
-            double dt = (double)(t1 - t0) / f, now = (double)t1 / f;
-            plat_rwlock_lock(&l);
-            int i = 0; while (i < nt && !(t[i].elf == elf && t[i].entry == entry)) i++;
-            if (i == nt && nt < 64) { t[nt].elf = elf; t[nt].entry = entry; nt++; }
-            if (i < 64) { t[i].s += dt; t[i].n++; if (dt > t[i].mx) t[i].mx = dt; }
-            if (now - last > 10) { if (last) for (int k = 0; k < nt; k++) if (t[k].n) printf("[spufunctime] elf %08x entry 0x%x: %.2f s over %ld calls (max %.2f ms)\n", t[k].elf, t[k].entry, t[k].s, t[k].n, t[k].mx * 1000);
-                for (int k = 0; k < nt; k++) { t[k].s = t[k].mx = 0; t[k].n = 0; } last = now; }
-            plat_rwlock_unlock(&l);
-        }
-    }
+    spu_time_note(elf, entry, t0, t_run ? t_run : t1, t1);
     if (serial) plat_rwlock_unlock(&serial_lock);
     return r;
 }
@@ -403,6 +428,7 @@ int spu_run_job(uint32_t job, uint32_t desc_size) {
     s->r[1].w[0] = LS_SIZE - 16;
     s->r[0].w[0] = 0;
     s->pc = JOB_BIN + 0x10;
+    int64_t t_run = plat_ticks();
     for (int i = 0; i < spu_nprogs; i++)
         if (spu_progs[i].elf == bin) {   /* compiled ahead of time (spu2c.py): runs until the PC leaves the binary */
             prog_call(&spu_progs[i], s);
@@ -425,5 +451,6 @@ int spu_run_job(uint32_t job, uint32_t desc_size) {
     }
     t1 = plat_ticks();
     spu_job_seconds += (double)(t1 - t0) / f;
+    spu_time_note(bin, 1, t0, t_run, t1);
     return s->stopped == 1 ? 0 : s->stopped ? -10 - s->stopped : -9;
 }

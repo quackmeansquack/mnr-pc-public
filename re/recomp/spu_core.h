@@ -133,6 +133,19 @@ static inline void spu_vrec(uint32_t ea, const void *p, uint32_t n) {
     for (uint32_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
     spu_vhash = h; spu_vn++;
 }
+/* MNR_SPU_VERIFY=3: the shadow run records what its DMA reads from guest memory (spu_vlog) and the real run reads those
+ * same bytes back instead of memory, so other threads changing shared data between the two runs can't cause a difference */
+extern __thread int spu_vrep; extern __thread uint8_t *spu_vlog; extern __thread uint32_t spu_vlog_n, spu_vlog_pos, spu_vlog_miss;
+void spu_vlog_put(uint32_t ea, const void *p, uint32_t n);
+static inline void spu_dma_get(uint8_t *dst, uint32_t ea, uint32_t n) {
+    if (spu_vrep && spu_vmode == 1) { spu_vlog_put(ea, gp(ea), n); memcpy(dst, gp(ea), n); return; }
+    if (spu_vrep && spu_vmode == 2 && spu_vlog_pos + 8 + n <= spu_vlog_n) {
+        uint32_t h[2]; memcpy(h, spu_vlog + spu_vlog_pos, 8);
+        if (h[0] == ea && h[1] == n) { memcpy(dst, spu_vlog + spu_vlog_pos + 8, n); spu_vlog_pos += 8 + ((n + 7) & ~7u); return; }
+    }
+    if (spu_vrep && spu_vmode == 2) spu_vlog_miss++;
+    memcpy(dst, gp(ea), n);
+}
 static void mfc_cmd(spu_t *s, uint32_t cmd) {
     uint32_t op = cmd & 0xFF;
     spu_dma_count[(op & 0xF0) == 0x40 ? 0 : (op & 0xF0) == 0x20 ? ((op & 4) ? 2 : 1) : 3]++;
@@ -140,7 +153,7 @@ static void mfc_cmd(spu_t *s, uint32_t cmd) {
     if (spu_func_trace) spu_func_dma(s, op, ea, lsa, size);
     switch (op) {
     case 0x40: case 0x41: case 0x42:   /* GET, GETB, GETF */
-        if (size) memcpy(s->ls + lsa, gp(ea), size);
+        if (size) spu_dma_get(s->ls + lsa, ea, size);
         break;
     case 0x20: case 0x21: case 0x22:   /* PUT, PUTB, PUTF */
         if (spu_vmode) spu_vrec(ea, s->ls + lsa, size);
@@ -152,7 +165,7 @@ static void mfc_cmd(spu_t *s, uint32_t cmd) {
         uint32_t list = s->eal & LS_MASK & ~7u, n = size / 8;
         for (uint32_t i = 0; i < n; i++) {
             uint32_t ts = rd32(s, list + 8 * i) & 0x7FFF, el = rd32(s, list + 8 * i + 4);
-            if (op & 0x40) memcpy(s->ls + lsa, gp(el), ts);
+            if (op & 0x40) spu_dma_get(s->ls + lsa, el, ts);
             else { if (spu_vmode) spu_vrec(el, s->ls + lsa, ts); if (spu_vmode != 1 && spu_guard_ok(s, op, el, ts)) memcpy(gp(el), s->ls + lsa, ts); }
             lsa = (lsa + ts + 15) & ~15u & LS_MASK;   /* elements start on 16-byte LS boundaries (low bits follow EA for small ones) */
             if (rd32(s, list + 8 * i) & 0x80000000u) break;   /* stall-and-notify: treat as end */
@@ -161,6 +174,7 @@ static void mfc_cmd(spu_t *s, uint32_t cmd) {
     }
     case 0xD0: {                        /* GETLLAR: 128-byte line, read once (8-byte atomic loads) and kept as the reservation */
         const uint64_t *src = (const uint64_t *)gp(ea & ~127u);
+        if (spu_vrep && spu_vmode) spu_dma_get(s->rsv, ea & ~127u, 128); else
         for (int i = 0; i < 16; i++) { uint64_t v = __atomic_load_n(src + i, __ATOMIC_SEQ_CST); memcpy(s->rsv + 8 * i, &v, 8); }
         memcpy(s->ls + (lsa & ~127u), s->rsv, 128); s->rsv_ea = ea & ~127u;
         s->atomic_stat = 4;
@@ -324,7 +338,12 @@ static int unknown_reported;
 /* rf/pcp: the register file and next PC to work on. spu2c.py's blocks pass a local copy of just the registers a
  * block touches: a vector store into local store may alias anything in *s, so through the state's own array every
  * instruction reloaded and stored its registers in memory, while a block-local array stays in CPU registers. */
-static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, uint32_t *pcp, uint32_t w, uint32_t pc) {
+/* cl (constant in compiled code, 0 in the interpreter): operands already known to hold a float result (bit 0 ra, bit 1 rb,
+ * bit 2 rc), written by f2w4 earlier in the same block (spu2c.py). qf4 of such a value gives it back unchanged, so it is skipped */
+#define QF4A (cl & 1 ? _mm_castsi128_ps(QV(&A)) : qf4(&A))
+#define QF4B (cl & 2 ? _mm_castsi128_ps(QV(&B)) : qf4(&B))
+#define QF4C (cl & 4 ? _mm_castsi128_ps(QV(&C)) : qf4(&C))
+static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, uint32_t *pcp, uint32_t w, uint32_t pc, int cl) {
     uint32_t rt = w & 0x7F, ra = (w >> 7) & 0x7F, rb = (w >> 14) & 0x7F, rc;
     q_t *T = &rf[rt], A = rf[ra], B = rf[rb], R;
     uint32_t next = (pc + 4) & LS_MASK;
@@ -339,7 +358,7 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0xC: rc = rt; rt = (w >> 21) & 0x7F; { q_t C = rf[rc]; for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)((int32_t)(int16_t)A.w[i] * (int32_t)(int16_t)B.w[i] + (int32_t)C.w[i]); rf[rt] = R; } goto done;   /* mpya */
     case 0xD: case 0xE: case 0xF: {    /* fnms, fma, fms */
         rc = rt; rt = (w >> 21) & 0x7F; q_t C = rf[rc];
-        __m128 p = _mm_mul_ps(qf4(&A), qf4(&B)), cv = qf4(&C);
+        __m128 p = _mm_mul_ps(QF4A, QF4B), cv = QF4C;
         f2w4(&R, op4 == 0xE ? _mm_add_ps(p, cv) : op4 == 0xF ? _mm_sub_ps(p, cv) : _mm_sub_ps(cv, p));
         rf[rt] = R; goto done;
     }
@@ -460,7 +479,7 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x1B4: { uint32_t m = A.w[0]; for (int i = 0; i < 4; i++) R.w[i] = (m >> (3 - i)) & 1 ? ~0u : 0; *T = R; goto done; }   /* fsm */
     case 0x1B5: { uint32_t m = A.w[0]; for (int i = 0; i < 8; i++) qsh(&R, i, (m >> (7 - i)) & 1 ? 0xFFFF : 0); *T = R; goto done; }
     case 0x1B6: { R = fsm_bytes(A.w[0] & 0xFFFF); *T = R; goto done; }
-    case 0x1B8: f2w4(&R, _mm_div_ps(_mm_set1_ps(1.0f), qf4(&A))); *T = R; goto done;           /* frest (exact) */
+    case 0x1B8: f2w4(&R, _mm_div_ps(_mm_set1_ps(1.0f), QF4A)); *T = R; goto done;           /* frest (exact) */
     case 0x1B9: for (int i = 0; i < 4; i++) R.w[i] = f2w(1.0f / sqrtf(fabsf(qf(&A, i)))); *T = R; goto done;   /* frsqest (exact) */
     case 0x1C4: *T = ldq(s, A.w[0] + B.w[0]); goto done;                                /* lqx */
     case 0x1CC: *T = qrot_bytes(A, (int)((B.w[0] >> 3) & 15)); goto done;               /* rotqbybi */
@@ -505,10 +524,10 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x2B6: for (int i = 0; i < 8; i++) qsh(&R, i, (uint16_t)(int16_t)(int8_t)(qh(&A, i) & 0xFF)); *T = R; goto done;   /* xsbh */
     case 0x2C0: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] > B.w[i] ? ~0u : 0; *T = R; goto done;   /* clgt */
     case 0x2C1: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] & ~B.w[i]; *T = R; goto done;          /* andc */
-    case 0x2C2: m2w4(&R, _mm_cmpgt_ps(qf4(&A), qf4(&B))); *T = R; goto done;   /* fcgt */
-    case 0x2C4: f2w4(&R, _mm_add_ps(qf4(&A), qf4(&B))); *T = R; goto done;   /* fa */
-    case 0x2C5: f2w4(&R, _mm_sub_ps(qf4(&A), qf4(&B))); *T = R; goto done;   /* fs */
-    case 0x2C6: f2w4(&R, _mm_mul_ps(qf4(&A), qf4(&B))); *T = R; goto done;   /* fm */
+    case 0x2C2: m2w4(&R, _mm_cmpgt_ps(QF4A, QF4B)); *T = R; goto done;   /* fcgt */
+    case 0x2C4: f2w4(&R, _mm_add_ps(QF4A, QF4B)); *T = R; goto done;   /* fa */
+    case 0x2C5: f2w4(&R, _mm_sub_ps(QF4A, QF4B)); *T = R; goto done;   /* fs */
+    case 0x2C6: f2w4(&R, _mm_mul_ps(QF4A, QF4B)); *T = R; goto done;   /* fm */
     /* double precision: two doublewords, slot i = w[2i] (high) : w[2i+1] */
     #define QD(q, i) qd(&(q), i)
     #define SD(i, v) sd(&R, i, v)
@@ -541,7 +560,7 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x398: *T = splat(0); goto done;   /* fscrrd */
     case 0x3BA: goto done;                  /* fscrwr */
     case 0x3C0: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] == B.w[i] ? ~0u : 0; *T = R; goto done;   /* ceq */
-    case 0x3C2: m2w4(&R, _mm_cmpeq_ps(qf4(&A), qf4(&B))); *T = R; goto done;   /* fceq */
+    case 0x3C2: m2w4(&R, _mm_cmpeq_ps(QF4A, QF4B)); *T = R; goto done;   /* fceq */
     case 0x3C4: for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)((int32_t)(int16_t)A.w[i] * (int32_t)(int16_t)B.w[i]); *T = R; goto done;   /* mpy */
     case 0x3C5: for (int i = 0; i < 4; i++) R.w[i] = ((A.w[i] >> 16) * (B.w[i] & 0xFFFF)) << 16; *T = R; goto done;   /* mpyh */
     case 0x3C6: for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)((int32_t)(int16_t)(A.w[i] >> 16) * (int32_t)(int16_t)(B.w[i] >> 16)); *T = R; goto done;   /* mpyhh */
@@ -562,5 +581,5 @@ done:
     return 1;
 }
 
-static inline __attribute__((always_inline)) int spu_exec(spu_t *s, uint32_t w, uint32_t pc) { return spu_exec_r(s, s->r, &s->pc, w, pc); }
+static inline __attribute__((always_inline)) int spu_exec(spu_t *s, uint32_t w, uint32_t pc) { return spu_exec_r(s, s->r, &s->pc, w, pc, 0); }
 static int step(spu_t *s) { return spu_exec(s, rd32(s, s->pc), s->pc); }
