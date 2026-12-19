@@ -214,7 +214,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
 <div class="notice" id="notice" hidden></div>
 <nav><div class="wrap">
   <a class="brand" href="#top"><img src="logo.png" alt="">MNR PC</a>
-  <div class="links"><a href="#server">Server</a><a href="#creations">Creations</a><a href="#leaderboards">Leaderboards</a><a href="#about">About</a><a href="#modes">Modes</a><a href="#shuffle">Shuffle</a><a href="#start">Get started</a><a href="#news">News</a><a href="#faq">FAQ</a></div>
+  <div class="links"><a href="#server">Server</a><a href="#creations">Creations</a><a href="#leaderboards">Leaderboards</a><a href="#about">About</a><a href="#modes">Modes</a><a href="#shuffle">Shuffle</a><a href="#mods">Mods</a><a href="#start">Get started</a><a href="#news">News</a><a href="#faq">FAQ</a></div>
   <span class="pill" id="navStatus"><span class="dot"></span><span>Checking server…</span></span>
 </div></nav>
 
@@ -387,7 +387,23 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <div class="note"><span>&#9432;</span><span><b>Good to know:</b> tracks that use DLC parts are in the pool only if you have DLC installed. With <b>This Creator</b> in single player, your first race is on the track you picked (it's theirs anyway), then the creator's other tracks follow. A pool with nothing in it yet (no hearts) leaves you on the track you picked. Downloaded tracks stay in your game.</span></div>
 </div></section>
 
-<section id="start"><div class="wrap">
+<section id="mods"><div class="wrap">
+  <div class="kicker">Mods</div>
+  <h2>Xbox buttons, and more</h2>
+  <p class="lead">Playing with an Xbox controller? These mods swap the game&#39;s PlayStation button icons for Xbox ones everywhere: on-screen prompts, the button art in loading-screen and tutorial pictures, and the button names in the English tips. Pick one of the two.</p>
+  <div class="grid3" style="grid-template-columns:repeat(auto-fit,minmax(280px,1fr))">
+    <div class="feat" style="display:flex;flex-direction:column"><img src="mods/xbox360.png" alt="Xbox 360 Buttons icons" loading="lazy" style="width:100%;aspect-ratio:2/1;object-fit:contain;background:#c8c8c8;border-radius:10px;margin-bottom:14px"><h3>Xbox 360 Buttons</h3><p style="flex:1">Glossy Xbox 360-style icons, at the size of the original ones. <span class="mute">Version 1.1, about 48 MB.</span></p><a class="btn primary small" style="margin-top:16px;align-self:flex-start" href="https://www.mediafire.com/file/mo82n845kx3h6nr/Xbox_360_Buttons.mnrmod/file" target="_blank" rel="noopener">Download (MediaFire)</a></div>
+    <div class="feat" style="display:flex;flex-direction:column"><img src="mods/xboxseries.png" alt="Xbox Series Buttons icons" loading="lazy" style="width:100%;aspect-ratio:2/1;object-fit:contain;background:#c8c8c8;border-radius:10px;margin-bottom:14px"><h3>Xbox Series Buttons</h3><p style="flex:1">Dark Xbox Series-style icons, based on Kenney&#39;s free input prompts. <span class="mute">Version 1.2, about 48 MB.</span></p><a class="btn primary small" style="margin-top:16px;align-self:flex-start" href="https://www.mediafire.com/file/8o0tucc4vfchec5/XboxSeriesButtons.mnrmod/file" target="_blank" rel="noopener">Download (MediaFire)</a></div>
+  </div>
+  <div class="grid3 steps" style="margin-top:50px">
+    <div class="step"><h3>Download</h3><p>Get the <code>.mnrmod</code> file of the mod you want.</p></div>
+    <div class="step"><h3>Import</h3><p>In the launcher, open <b>Mods</b>, press <b>Import .mnrmod…</b> and choose the file.</p></div>
+    <div class="step"><h3>Tick and play</h3><p>Tick the mod and press Play. Untick it to go back to the original icons. Enable only one button mod at a time: they replace the same files.</p></div>
+  </div>
+  <div class="note"><span>&#9432;</span><span>Mods change only your own game. Want to make your own? Read the <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/blob/main/MODDING.md" target="_blank" rel="noopener">modding guide</a>.</span></div>
+</div></section>
+
+<section id="start" class="alt"><div class="wrap">
   <div class="kicker">Get started</div>
   <h2>Racing in three steps</h2>
   <div class="grid3 steps" style="margin-top:50px">
@@ -404,14 +420,14 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <div class="gallery" id="shots"></div>
 </div></section>
 
-<section id="news" class="alt"><div class="wrap">
+<section id="news"><div class="wrap">
   <div class="kicker">What's new</div>
   <h2>Updates</h2>
   <p class="lead">The launcher installs these by itself. Full notes are on <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/releases">GitHub</a>.</p>
   <div class="news" id="releases"></div>
 </div></section>
 
-<section id="faq"><div class="wrap">
+<section id="faq" class="alt"><div class="wrap">
   <div class="kicker">FAQ</div>
   <h2>Questions</h2>
   <details><summary>Is this free?</summary><p>Yes. The launcher and the PC rebuild are free and open source. You bring your own copy of the game.</p></details>
@@ -420,7 +436,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <details><summary>How do I play online?</summary><p>Create a free RPCN account in the launcher, then choose online play in game. The launcher connects to mnr.quackcraft.net for you.</p></details>
   <details><summary>How do I install a creation I downloaded here?</summary><p>Open the launcher's Creations tab, choose Install from file and pick the .mnrcreation file. It then shows up in game with your other downloads.</p></details>
   <details><summary>How do I get my creations on the site?</summary><p>Share them in game while you're online. They appear under Shared on the server within a minute.</p></details>
-  <details><summary>Can I use mods?</summary><p>Yes. The launcher's Mods page imports mods (<code>.mnrmod</code>, <code>.zip</code> or PS3 <code>.pkg</code> mod packages), turns them on and off and sets their load order. Mods replace the game's data files and patch its values; they change only your own game. To make your own, read the <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/blob/main/MODDING.md" target="_blank" rel="noopener">modding guide</a>.</p></details>
+  <details><summary>Can I use mods?</summary><p>Yes. The launcher's Mods page imports mods (<code>.mnrmod</code>, <code>.zip</code> or PS3 <code>.pkg</code> mod packages), turns them on and off and sets their load order. Mods replace the game's data files and patch its values; they change only your own game. Ready-made Xbox button mods are under <a class="link" href="#mods">Mods</a>; to make your own, read the <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/blob/main/MODDING.md" target="_blank" rel="noopener">modding guide</a>.</p></details>
   <details><summary>How do I use Track Shuffle?</summary><p>Keep Online on in the launcher. In Race Settings (single player, or an online room you host), set the last row, <b>Track Shuffle</b>, to a pool: All Tracks, Hearted Tracks, Hearted Creators or This Creator. Each race then gets a random track from that pool, downloaded for you. See <a class="link" href="#shuffle">Shuffle</a>.</p></details>
   <details><summary>What are the extra race modes?</summary><p>Last Kart Standing, Thug Race, Score Attack, Time Trial and Hot Lap. Pick them in race setup, like any other race type. Four were already in the game's code, just hidden from race setup; Last Kart Standing was rebuilt from scratch. See <a class="link" href="#modes">Modes</a>.</p></details>
   <details><summary>Where do I report bugs?</summary><p>In the #bug-reports forum on the <a class="link" href="https://discord.gg/CkDggKNHsM">Discord</a>, or as an issue on <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/issues">GitHub</a>.</p></details>
