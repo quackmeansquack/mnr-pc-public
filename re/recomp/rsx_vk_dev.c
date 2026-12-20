@@ -499,7 +499,9 @@ void vk_pcache_save(int force) {
 /* ------------------------------------------------------------------ swap chain */
 static VkSwapchainKHR sc; static VkImage sc_img[8]; static VkSemaphore sem_done[8]; static uint32_t sc_n, sc_w, sc_h;
 static VkFormat sc_fmt; static int sc_dirty = 1, sc_linear;
+volatile unsigned vk_pres_acq_fail, vk_pres_subopt, vk_pres_rebuild; volatile int vk_pres_acq_last;
 static int sc_create(uint32_t w, uint32_t h) {
+    vk_pres_rebuild++;
     vkDeviceWaitIdle(vk.dev);
     for (int i = 0; i < NSLOT; i++) if (slots[i].busy) slot_retire(&slots[i]);
     VkSurfaceCapabilitiesKHR caps;
@@ -560,9 +562,10 @@ int vk_present(const vkimg_t *src, double *blocked_ms) {
     uint32_t idx;
     VkSemaphore acq = sem_acq[cur];
     VkResult r = vkAcquireNextImageKHR(vk.dev, sc, 500ull * 1000000ull, acq, VK_NULL_HANDLE, &idx);
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { vk_pres_acq_fail++; vk_pres_acq_last = (int)r; }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { sc_dirty = 1; return 0; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return 0;   /* (timeout: a hidden window) */
-    if (r == VK_SUBOPTIMAL_KHR) sc_dirty = 1;
+    if (r == VK_SUBOPTIMAL_KHR) { sc_dirty = 1; vk_pres_subopt++; }
     VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, sc_img[idx], all};

@@ -1702,6 +1702,19 @@ void rsx_gpu_present(uint32_t buffer) {
             }
         }
     }
+    {   /* [vk] present: where the shown pictures came from, every 300 flips for the first 3000 (MNR_PRESENT_LOG=1: always);
+         * a window that stays black (macOS) shows whether frames had no picture or never reached the swap chain */
+        static unsigned n, from_gpu, from_cpu, none, lines; static int always = -1;
+        if (always < 0) always = ENVFLAG("MNR_PRESENT_LOG");
+        n++; if (s) from_gpu++; else if (src) from_cpu++; else none++;
+        if (n == 300 && (lines++ < 10 || always)) {
+            printf("[vk] present: 300 flips: %u from GPU surfaces, %u uploaded, %u without a picture (display 0x%08x %ux%u, surface %s); "
+                   "swap chain: %u acquire failures (last %d), %u suboptimal, %u rebuilds\n", from_gpu, from_cpu, none, addr, d.width, d.height,
+                   s ? (s->depth ? "depth" : "colour") : "none", vk_pres_acq_fail, vk_pres_acq_last, vk_pres_subopt, vk_pres_rebuild);
+            fflush(stdout);
+        }
+        if (n == 300) { n = from_gpu = from_cpu = none = 0; vk_pres_acq_fail = vk_pres_subopt = vk_pres_rebuild = 0; }
+    }
     double ms = 0;
     rsx_gpu_gpu_frames++;
     vkp_present(src, sw, sh, &ms);   /* (rsx_vk_present.c: composed with the overlays; presented, or at least submitted) */

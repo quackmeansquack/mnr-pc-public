@@ -109,6 +109,8 @@ int vk_present_extent(uint32_t *w, uint32_t *h);
 /* show src (GENERAL layout, the composed picture: rsx_vk_present.c) on the window, stretched to the swap chain's size if
  * it differs; submits the command buffer. 0 skipped (nothing submitted). */
 int vk_present(const vkimg_t *src, double *blocked_ms);
+/* presentation counters for the [vk] present log line (rsx_vk.c): acquire failures (and the last result), suboptimal, swap chain rebuilds */
+extern volatile unsigned vk_pres_acq_fail, vk_pres_subopt, vk_pres_rebuild; extern volatile int vk_pres_acq_last;
 
 /* ------------------------------------------------------------------ composition (rsx_vk_present.c) */
 /* staging memory for uploads into images, recorded in the current command buffer (rsx_vk.c: the stream ring, or a
