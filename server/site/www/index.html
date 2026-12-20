@@ -221,7 +221,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
 <header class="hero" id="top">
   <div class="mosaic" id="mosaic" aria-hidden="true"></div>
   <div class="wrap">
-    <div class="chips"><span class="pill">Windows</span><span class="pill">Linux</span><span class="pill">Online play</span></div>
+    <div class="chips"><span class="pill">Windows</span><span class="pill">Linux</span><span class="pill">Mac (beta)</span><span class="pill">Online play</span></div>
     <h1>ModNation Racers<br><span>on PC</span></h1>
     <p>The PS3 kart racer, rebuilt to run natively on your computer. Race online, build karts, characters and tracks, and share them with other players.</p>
     <div class="cta">
@@ -229,6 +229,7 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
         Download for Windows <small id="dlVer"></small></a>
       <a class="btn ghost" id="dlLinux" href="https://github.com/quackmeansquack/mnr-pc-public/releases/latest">Linux</a>
+      <a class="btn ghost" href="#other" onclick="document.getElementById('other').open = true">Mac, ARM <small>beta</small></a>
       <a class="btn discord" href="https://discord.gg/CkDggKNHsM">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M20 4.6A19 19 0 0 0 15.4 3l-.6 1.2a17 17 0 0 0-5.6 0L8.6 3A19 19 0 0 0 4 4.6C1.1 9 .3 13.2.7 17.4A19 19 0 0 0 6.4 20l1.2-1.9-1.9-.9.5-.4a13.5 13.5 0 0 0 11.6 0l.5.4-1.9.9 1.2 1.9a19 19 0 0 0 5.7-2.6c.5-4.9-.8-9.1-3.3-12.8ZM8.7 14.8c-1.1 0-2-1-2-2.3s.9-2.2 2-2.2 2 1 2 2.2-.9 2.3-2 2.3Zm6.6 0c-1.1 0-2-1-2-2.3s.9-2.2 2-2.2 2 1 2 2.2-.9 2.3-2 2.3Z"/></svg>
         Discord</a>
@@ -439,6 +440,9 @@ footer .legal{flex-basis:100%;font-size:14px;opacity:.85}
   <details><summary>Can I use mods?</summary><p>Yes. The launcher's Mods page imports mods (<code>.mnrmod</code>, <code>.zip</code> or PS3 <code>.pkg</code> mod packages), turns them on and off and sets their load order. Mods replace the game's data files and patch its values; they change only your own game. Ready-made Xbox button mods are under <a class="link" href="#mods">Mods</a>; to make your own, read the <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/blob/main/MODDING.md" target="_blank" rel="noopener">modding guide</a>.</p></details>
   <details><summary>How do I use Track Shuffle?</summary><p>Keep Online on in the launcher. In Race Settings (single player, or an online room you host), set the last row, <b>Track Shuffle</b>, to a pool: All Tracks, Hearted Tracks, Hearted Creators or This Creator. Each race then gets a random track from that pool, downloaded for you. See <a class="link" href="#shuffle">Shuffle</a>.</p></details>
   <details><summary>What are the extra race modes?</summary><p>Last Kart Standing, Thug Race, Score Attack, Time Trial and Hot Lap. Pick them in race setup, like any other race type. Four were already in the game's code, just hidden from race setup; Last Kart Standing was rebuilt from scratch. See <a class="link" href="#modes">Modes</a>.</p></details>
+  <details id="other"><summary>Does it run on a Mac or an ARM handheld?</summary><p>Yes, as an <b>experimental</b> version: it builds and starts in our tests, but nobody has raced on a real Mac or ARM device yet. Please report how it goes on the <a class="link" href="https://discord.gg/CkDggKNHsM">Discord</a>.</p>
+    <p><b>Mac</b> (macOS 12 or newer): download <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/releases/latest/download/MNRLauncher-osx-arm64.tar.gz">Apple Silicon (M1 and later)</a> or <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/releases/latest/download/MNRLauncher-osx-x64.tar.gz">Intel</a>, open it and move <b>MNRLauncher.app</b> to Applications. The app isn't notarized by Apple, so the first time, right-click it and choose <b>Open</b> (on macOS 15: open it once, then System Settings &gt; Privacy &amp; Security &gt; <b>Open Anyway</b>). Setup asks you to install Apple's free Command Line Tools and downloads the rest.</p>
+    <p><b>ARM64 Linux</b> (Retroid Pocket, AYN Odin, ROCKNIX devices, Raspberry Pi 5): download <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/releases/latest/download/MNRLauncher-linux-arm64.tar.gz">MNRLauncher-linux-arm64.tar.gz</a> and use it like the Linux version. You need a Vulkan driver and at least 8 GB of memory; building the game on a handheld takes an hour or more.</p></details>
   <details><summary>Where do I report bugs?</summary><p>In the #bug-reports forum on the <a class="link" href="https://discord.gg/CkDggKNHsM">Discord</a>, or as an issue on <a class="link" href="https://github.com/quackmeansquack/mnr-pc-public/issues">GitHub</a>.</p></details>
 </div></section>
 

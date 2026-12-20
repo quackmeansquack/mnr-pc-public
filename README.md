@@ -61,7 +61,7 @@ what you find on the Discord (with the bug report the launcher makes).
 compiler and libraries. You need a Vulkan driver (Mesa's Turnip on Snapdragon, PanVK on Mali, or V3DV on the Pi) and
 at least 8 GB of RAM to build; a handheld takes a long time to build the game (expect an hour or more).
 
-**macOS** (Apple Silicon `osx-arm64`, or Intel `osx-x64`; macOS 11 or newer on Apple Silicon, 12 on Intel):
+**macOS** (Apple Silicon `osx-arm64`, or Intel `osx-x64`; macOS 12 Monterey or newer):
 1. Download `MNRLauncher-osx-arm64.tar.gz` (or `-osx-x64`), double-click it, and move `MNRLauncher.app` to
    Applications.
 2. The app isn't notarized by Apple (that needs a paid developer account), so the first start is **right-click >
