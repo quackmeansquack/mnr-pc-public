@@ -8,6 +8,9 @@ on:
       version:
         description: 'Release version (YYYY.MM.DD.HHMM), the same publish_public.py --version gets'
         required: true
+  push:   # (also from a port branch, versioned by the time: "Run workflow" only lists workflows that are on main)
+    branches: ['port/**']
+    paths: ['launcher/**', '.github/workflows/mac-launcher.yml']
 
 jobs:
   launcher:
@@ -26,6 +29,7 @@ jobs:
           RID: ${{ matrix.rid }}
         run: |
           set -euo pipefail
+          [ -n "$VERSION" ] || VERSION=$(date -u +%Y.%m.%d.%H%M)
           ASM=$(echo "$VERSION" | awk -F. '{printf "%d.%d.%d.%d", $1, $2, $3, $4}')
           dotnet publish launcher/MNRLauncher.Avalonia -c Release -p:Edition=Public -r "$RID" --self-contained true \
             -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true \

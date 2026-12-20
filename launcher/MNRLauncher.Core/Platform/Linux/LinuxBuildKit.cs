@@ -25,7 +25,7 @@ static class LinuxBuildKit
     static string KitName => Arm ? "mnr-linux-kit-arm64-1" : "mnr-linux-kit-1";
     static string KitUrl => "https://github.com/quackmeansquack/mnr-pc-public/releases/download/" + (Arm ? "linux-kit-arm64-1" : "linux-kit-1") + "/" + KitName + ".tar.xz";
     static string KitSha256 => Arm ? KitSha256Arm64 : "678f6e4d0332b99e3eba8f837c8b3e178a81e145f43b3cc85102a24cf0a7505d";
-    const string KitSha256Arm64 = "KIT_ARM64_SHA256";
+    const string KitSha256Arm64 = "aba07350e8dfe507155de6c6dfe978cdcdde145fc129bcc2a725ec51a3bd7341";
 
     const string DirName = "linux-kit";
     const string StampName = ".mnr-kit";

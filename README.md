@@ -1,7 +1,7 @@
 # ModNation Racers PC
 
 A native PC version of ModNation Racers (PS3, version 1.11) for **Windows and Linux**, made from your own copy of
-the game.
+the game. **Experimental:** ARM64 Linux (handhelds, Raspberry Pi 5 class boards) and macOS (Apple Silicon and Intel).
 
 **Website:** [mnr.quackcraft.net](https://mnr.quackcraft.net): server status, who's playing, leaderboards, and every
 creation on the server to browse and download.
@@ -49,6 +49,29 @@ Desktop Mode for setup.
 Developers who want their own compiler and libraries: set `$CC` before starting the launcher, and Setup checks the
 system's clang, ld.lld and SDL3 / shaderc / Vulkan development packages instead. The kit is built by
 `launcher/linux/build_kit.sh`.
+
+## Experimental: ARM64 Linux and macOS
+
+These builds are new and **nobody has played them on real hardware yet**. They compile on GitHub's ARM and Mac
+machines with every change, and the ARM64 Linux build boots under emulation, but expect problems, and please report
+what you find on the Discord (with the bug report the launcher makes).
+
+**ARM64 Linux** (Retroid Pocket, AYN Odin, ROCKNIX devices, Raspberry Pi 5...): download
+`MNRLauncher-linux-arm64.tar.gz` and use it as described for Linux above. Set up downloads the ARM64 versions of the
+compiler and libraries. You need a Vulkan driver (Mesa's Turnip on Snapdragon, PanVK on Mali, or V3DV on the Pi) and
+at least 8 GB of RAM to build; a handheld takes a long time to build the game (expect an hour or more).
+
+**macOS** (Apple Silicon `osx-arm64`, or Intel `osx-x64`; macOS 11 or newer on Apple Silicon, 12 on Intel):
+1. Download `MNRLauncher-osx-arm64.tar.gz` (or `-osx-x64`), double-click it, and move `MNRLauncher.app` to
+   Applications.
+2. The app isn't notarized by Apple (that needs a paid developer account), so the first start is **right-click >
+   Open**, then Open in the warning. On macOS 15 and later: open it once, then System Settings > Privacy & Security >
+   Open Anyway.
+3. Setup asks you to install Apple's free **Command Line Tools** (the C compiler and Python; macOS shows its own
+   install window, no Apple account needed) and downloads the libraries (SDL3, shaderc and MoltenVK, which runs
+   Vulkan on Metal).
+
+The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Library/Application Support`.
 
 ## Playing
 

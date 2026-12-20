@@ -4,6 +4,9 @@
 name: macOS kit
 on:
   workflow_dispatch:
+  push:   # (also from a port branch: "Run workflow" only lists workflows that are on main)
+    branches: ['port/**']
+    paths: ['.github/workflows/macos-kit.yml']
 
 env:
   KIT: mnr-macos-kit-1
