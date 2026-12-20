@@ -619,10 +619,10 @@ sealed class CoreTests(string tmp)
         File.WriteAllBytes(pup, "NOTAPUPFILE"u8.ToArray());
         try { GameSetup.UseSystemUpdate(pup); Check(false, "setup: not a PUP should throw"); } catch (InvalidDataException) { Check(true, "setup: not a PUP"); }
         if (OperatingSystem.IsLinux())
-        {   // with everything present EnsureTools is silent; with something missing it throws the report (unless what's missing
-            // is only the build kit, which it downloads: not in a test)
+        {   // with everything present EnsureTools is silent (with something missing it downloads the build kit or throws the
+            // report: not run in a test, which would download)
             var rep = GameSetup.CheckTools();
-            if (rep.ReadyToBuild || rep.Missing.Any(i => !i.Name.StartsWith("C compiler", StringComparison.Ordinal)))
+            if (rep.ReadyToBuild)
             try { GameSetup.EnsureTools((_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(rep.ReadyToBuild, "setup: EnsureTools passes only when the toolchain is ready"); }
             catch (ToolchainMissingException e) { Check(!rep.ReadyToBuild && e.Report.Missing.Any(), "setup: EnsureTools throws the report when something is missing"); }
         }
