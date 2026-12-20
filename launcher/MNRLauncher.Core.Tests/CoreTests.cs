@@ -606,6 +606,8 @@ sealed class CoreTests(string tmp)
         File.WriteAllBytes(Mk(dump2, "PS3_GAME", "USRDIR", "EBOOT.BIN"), "SCEx"u8.ToArray());
         try { GameSetup.InstallDisc(Path.Combine(dump2, "PS3_GAME"), (_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(false, "setup: wrong game should throw"); }
         catch (InvalidDataException e) { Check(e.Message.Contains("BCES00000"), "setup: wrong disc named: " + e.Message); }
+        Eq(GameSetup.EditionOf("BCES00701")?.UpdatePrefix, "EP9000-BCES00701_00-MODNATIONKART002", "setup: the second European disc");
+        Eq(GameSetup.EditionList, "the US disc (BCUS98167) or a European disc (BCES00764 or BCES00701)", "setup: the disc list for messages");
         try { GameSetup.InstallDisc(Path.Combine(tmp, "nope"), (_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(false, "setup: missing source should throw"); }
         catch (FileNotFoundException) { Check(true, "setup: missing source"); }
         // update / build / voice

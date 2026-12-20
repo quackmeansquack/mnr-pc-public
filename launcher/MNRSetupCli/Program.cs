@@ -26,8 +26,8 @@ static class Cli
         dotnet run --project launcher/MNRSetupCli -- --root <repo root> --disc "<disc folder or .iso>" --update "<1.11 update .pkg>" [--pup "<PS3UPDAT.PUP>"]
 
           --root    the MNR folder (the repo root): extracted/, hdd0/, re/bin_v111/ and firmware/ are made inside it
-          --disc    the US disc (BCUS98167) or the European disc (BCES00764): a decrypted .iso, or the folder that contains PS3_GAME
-          --update  that disc's 1.11 update package (UP9000-BCUS98167_00-MODNATIONKART002-...pkg or EP9000-BCES00764_00-MODNATIONKART002-...pkg)
+          --disc    the US disc (BCUS98167) or a European disc (BCES00764 or BCES00701): a decrypted .iso, or the folder that contains PS3_GAME
+          --update  that disc's 1.11 update package (UP9000-BCUS98167_00-MODNATIONKART002-...pkg or EP9000-BCES00764_00- / EP9000-BCES00701_00-MODNATIONKART002-...pkg)
           --pup     optional PS3 system update (PS3UPDAT.PUP) for voice chat, copied to firmware/PS3UPDAT.PUP
                     (not needed when the disc has PS3_UPDATE/PS3UPDAT.PUP)
 

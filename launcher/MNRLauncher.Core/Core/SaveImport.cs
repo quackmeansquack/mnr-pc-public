@@ -41,7 +41,7 @@ public static class SaveImport
     /// <summary>ModNation Racers' disc and download editions (demos and betas left out): their saves share one secure file
     /// ID (the game decrypts them, see host.c ps3_import) and the same files, so any of them can be imported.</summary>
     public static readonly string[] MnrTitles = { "BCUS98167", "BCES00764", "BCES00701", "BCAS20105", "BCAS20112", "BCJS30041", "BCJS30040", "NPUA80535", "NPEA00291", "NPEK00184" };
-    /// <summary>The save directory the installed game uses: its title id (BCUS98167 or BCES00764).</summary>
+    /// <summary>The save directory the installed game uses: its title id (BCUS98167, BCES00764 or BCES00701).</summary>
     public static string InstalledDir => GameSetup.DiscEdition?.TitleId ?? GameDir;
     /// <summary>The folder inside the save that holds PARAM.PFD until the game has decrypted the save.</summary>
     public const string ImportFolder = "PS3IMPORT";

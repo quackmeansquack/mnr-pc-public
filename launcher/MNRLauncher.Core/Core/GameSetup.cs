@@ -12,7 +12,7 @@ namespace MNRLauncher.Core;
 /// The PC version is built entirely from the player's own PS3 disc and update package.
 /// The pipeline has 5 stages, each skipped if its output already exists (resumable):
 ///
-/// Stage 1 - Disc: Extracts a decrypted ISO or game folder into extracted\. The US disc (BCUS98167) or the European disc BCES00764
+/// Stage 1 - Disc: Extracts a decrypted ISO or game folder into extracted\. The US disc (BCUS98167) or a European disc (BCES00764 or BCES00701)
 ///           (Editions).
 /// Stage 2 - Update: Installs the disc's 1.11 update .pkg into hdd0\game\BCUS98167\ (every edition uses that folder;
 ///           the runtime maps the game's own title id onto it).
@@ -35,9 +35,11 @@ public static class GameSetup
     {
         new("BCUS98167", "US", "UP9000-BCUS98167_00-MODNATIONKART002", "1da79f0955289357ec36a5684085009b549f1da8bb390e304d27dd7796d4c3b2"),
         new("BCES00764", "European", "EP9000-BCES00764_00-MODNATIONKART002", "7f8465fa887bb131a6ab6833bfbe75bd51c9f7bfc133e4bb4456bab9996d9831"),
+        new("BCES00701", "European", "EP9000-BCES00701_00-MODNATIONKART002", "73e06d48b260a12b8c308d11a9d8450ee419cb91c3c625d7a86c205adf729c04"),
     };
-    /// <summary>The supported discs, for messages: "the US disc (BCUS98167) or the European disc (BCES00764)".</summary>
-    public static string EditionList => string.Join(" or ", Editions.Select(e => $"the {e.Name} disc ({e.TitleId})"));
+    /// <summary>The supported discs, for messages: "the US disc (BCUS98167) or a European disc (BCES00764 or BCES00701)".</summary>
+    public static string EditionList => string.Join(" or ", Editions.GroupBy(e => e.Name).Select(g => g.Count() == 1
+        ? $"the {g.Key} disc ({g.First().TitleId})" : $"a {g.Key} disc ({string.Join(" or ", g.Select(e => e.TitleId))})"));
     public static Edition? EditionOf(string? titleId) => Array.Find(Editions, e => e.TitleId == titleId);
     /// <summary>The edition of the copied disc (extracted/PS3_GAME/PARAM.SFO), or null before the disc is copied.</summary>
     public static Edition? DiscEdition => EditionOf(TitleId(Path.Combine(Paths.GameData, "PARAM.SFO")));
