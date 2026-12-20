@@ -1485,6 +1485,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     if (!ep) { droplog("element ring", prim, nelems, count); return 1; }
     memcpy(ep, tri_idx, count * 4);
     dc.ebase = (uint32_t)(eoff / 4);
+    dc.pad[0] = (uint32_t)(vring.b.size / 4); dc.pad[1] = (uint32_t)(sring.b.size / 4);   /* (vb_words, el_words: the shaders' bounds checks) */
     for (int k = 0; k < 4; k++) {
         dc.vscale[k] = u2f(REG(0x0A30 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
         dc.voff[k] = u2f(REG(0x0A20 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
@@ -1567,8 +1568,8 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         }
         cs.dyn_ok = 1;
     }
-    {   VkDescriptorBufferInfo bi[6] = {{sring.b.buf, vpc_off, 468 * 16}, {sring.b.buf, doff, sizeof dc}, {vring.b.buf, 0, VK_WHOLE_SIZE},
-                                        {sring.b.buf, 0, VK_WHOLE_SIZE}, {sring.b.buf, foff, fcn * 16}, {sring.b.buf, fdoff, sizeof fd}};
+    {   VkDescriptorBufferInfo bi[6] = {{sring.b.buf, vpc_off, 468 * 16}, {sring.b.buf, doff, sizeof dc}, {vring.b.buf, 0, vring.b.size},
+                                        {sring.b.buf, 0, sring.b.size}, {sring.b.buf, foff, fcn * 16}, {sring.b.buf, fdoff, sizeof fd}};
         static const VkDescriptorType bt[6] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
         VkWriteDescriptorSet w[22]; int nw = 0;
