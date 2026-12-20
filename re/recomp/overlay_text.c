@@ -72,7 +72,9 @@ int ovl_init(void) {
 #endif
     static const char *const reg_paths[] = {
         "/usr/share/fonts/google-noto/NotoSans-Regular.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
-        "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", NULL};
+        "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf", "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc",   /* macOS */
+        NULL};
     if (!got) got = load_first(&faces[F_REG], reg_paths);
 #ifdef _WIN32
     if (!got) {   /* Windows (only reached by tests; the renderer uses GDI there) */
@@ -88,6 +90,10 @@ int ovl_init(void) {
     if (!custom) {
 #ifndef _WIN32
         if (fc_match("sans-serif:bold", buf, sizeof buf) && strcmp(buf, faces[F_REG].path) != 0) load_face(&faces[F_BOLD], buf);
+        else if (strstr(faces[F_REG].path, "Arial.ttf")) {   /* macOS (no fontconfig): Arial's own bold beside it */
+            snprintf(buf, sizeof buf, "%.*sArial Bold.ttf", (int)(strstr(faces[F_REG].path, "Arial.ttf") - faces[F_REG].path), faces[F_REG].path);
+            load_face(&faces[F_BOLD], buf);
+        }
 #else
         const char *wd = getenv("WINDIR");
         snprintf(buf, sizeof buf, "%s\\Fonts\\segoeuib.ttf", wd ? wd : "C:\\Windows");
@@ -102,7 +108,8 @@ int ovl_init(void) {
 #endif
         "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/google-noto/NotoSansSymbols2-Regular.ttf",
-        "/usr/share/fonts/google-noto/NotoSansSymbols-Regular.ttf", NULL};
+        "/usr/share/fonts/google-noto/NotoSansSymbols-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Apple Symbols.ttf", NULL};   /* macOS */
     for (const char *const *p = fb_paths; *p; p++)
         if (strcmp(*p, faces[F_REG].path) != 0 && load_face(&faces[F_FB], *p)) break;
     init_ok = 1;

@@ -385,7 +385,13 @@ static volatile uint32_t lazy_addr, lazy_size;
 #define RF_LOG 16
 static struct { uint32_t addr; int write, nbt; void *pc, *bt[10]; } rf_log[RF_LOG];
 static volatile uint32_t rf_n; static int rf_log_on;
-static int lazy_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_D3D_LAZY"); on = !(e && *e == '0'); } return on; }
+/* Off where host pages are bigger than 4 KB (Apple Silicon Macs and some ARM Linux kernels: 16 KB): the protection then
+ * covers whole host pages, also guest pages prot_page doesn't list, and the RSX thread crashed on such a neighbour. */
+static int lazy_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("MNR_D3D_LAZY"); on = !(e && *e == '0') && plat_page_size() == 4096; }
+    return on;
+}
 static void surf_pages(const surf_t *s, uint32_t *p0, uint32_t *p1) { *p0 = s->addr >> 12; *p1 = (uint32_t)(((uint64_t)s->addr + surf_bytes(s) + 4095) >> 12); }
 static void surf_protect(surf_t *s) {
     if (s->prot || !prot_page) return;

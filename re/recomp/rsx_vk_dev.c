@@ -596,6 +596,12 @@ static PFN_vkVoidFunction dev_proc(const char *core, const char *ext) {
     if (!f && ext) f = vkGetDeviceProcAddr(vk.dev, ext);
     return f;
 }
+#ifdef __APPLE__
+static void make_surface_main(void *p) {   /* (vk_create: on the main thread, through SDL_RunOnMainThread) */
+    struct mk { SDL_Window *w; int ok; } *m = p;
+    m->ok = SDL_Vulkan_CreateSurface(m->w, vk.inst, NULL, &vk.surface);
+}
+#endif
 int vk_create(void *window, int headless) {
     vk_win = window;
     int validate = 0; { const char *e = getenv("MNR_VK_VALIDATE"); validate = e && *e == '1'; }
@@ -634,8 +640,18 @@ int vk_create(void *window, int headless) {
         if (f) f(vk.inst, &mi, NULL, &m);
         printf("[vk] validation layer on\n");
     }
-    if (window && !headless && !SDL_Vulkan_CreateSurface((SDL_Window *)window, vk.inst, NULL, &vk.surface)) {
-        printf("[vk] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError()); vk.surface = VK_NULL_HANDLE; }
+    if (window && !headless) {
+#ifdef __APPLE__
+        /* macOS: the surface is a Metal view added to the window, and AppKit views belong to the main thread; made from
+         * this (the RSX) thread it was never shown (a black window). The main thread runs it between its events. */
+        struct mk { SDL_Window *w; int ok; } m = {(SDL_Window *)window, 0};
+        if (!SDL_RunOnMainThread(make_surface_main, &m, true)) m.ok = SDL_Vulkan_CreateSurface(m.w, vk.inst, NULL, &vk.surface);
+        if (!m.ok) { printf("[vk] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError()); vk.surface = VK_NULL_HANDLE; }
+#else
+        if (!SDL_Vulkan_CreateSurface((SDL_Window *)window, vk.inst, NULL, &vk.surface)) {
+            printf("[vk] SDL_Vulkan_CreateSurface: %s\n", SDL_GetError()); vk.surface = VK_NULL_HANDLE; }
+#endif
+    }
 
     /* the GPU: MNR_VK_DEVICE (index or part of the name), else the first discrete one */
     uint32_t npd = 0; vkEnumeratePhysicalDevices(vk.inst, &npd, NULL);
