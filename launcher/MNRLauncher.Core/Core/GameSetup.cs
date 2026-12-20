@@ -187,7 +187,13 @@ public static class GameSetup
                     ct.ThrowIfCancellationRequested();
                     var to = Path.Combine(dest, rel.Replace('/', Path.DirectorySeparatorChar));
                     Directory.CreateDirectory(Path.GetDirectoryName(to)!);
-                    File.Copy(from, to, true); done += size;
+                    try { File.Copy(from, to, true); }
+                    catch (IOException ex) when (ex is not FileNotFoundException && ex is not DirectoryNotFoundException)
+                    {   // (Windows names the destination in copy errors, but a read error like "cyclic redundancy check" is the source's)
+                        throw new IOException($"Couldn't copy {rel} from {root} ({ex.Message}). If that's a mounted disc image, the image is damaged at this file: download or rip it again " +
+                                              "(or pick the .iso file itself). If it's a disc in a drive, clean the disc and try again.", ex);
+                    }
+                    done += size;
                     report($"Copying the disc ({done / 1e9:0.0} / {total / 1e9:0.0} GB)", total > 0 ? (double)done / total : 1);
                 }
             }, ct);
