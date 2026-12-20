@@ -11,6 +11,8 @@ on:
   push:   # (also from a port branch, versioned by the time: "Run workflow" only lists workflows that are on main)
     branches: ['port/**']
     paths: ['launcher/**', '.github/workflows/mac-launcher.yml']
+    # and from a tag mac-launcher-v<version> (a token that can push but not start workflows; delete the tag afterwards)
+    tags: ['mac-launcher-v*']
 
 jobs:
   launcher:
@@ -29,6 +31,7 @@ jobs:
           RID: ${{ matrix.rid }}
         run: |
           set -euo pipefail
+          case "$GITHUB_REF" in refs/tags/mac-launcher-v*) VERSION=${GITHUB_REF_NAME#mac-launcher-v} ;; esac
           [ -n "$VERSION" ] || VERSION=$(date -u +%Y.%m.%d.%H%M)
           ASM=$(echo "$VERSION" | awk -F. '{printf "%d.%d.%d.%d", $1, $2, $3, $4}')
           dotnet publish launcher/MNRLauncher.Avalonia -c Release -p:Edition=Public -r "$RID" --self-contained true \
