@@ -39,6 +39,7 @@ jobs:
             -p:DebugType=none -p:Version="$ASM" -p:InformationalVersion="$VERSION" -o out
           APP="$RUNNER_TEMP/pkg/MNRLauncher.app"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp out/MNRLauncher "$APP/Contents/MacOS/"
+          cp launcher/linux/THIRD_PARTY_NOTICES.txt "$APP/Contents/Resources/"   # (the launcher's libraries' licences, as in the Linux download)
           # the icon: launcher/linux/mnr-launcher.png at every size iconutil wants
           IS="$RUNNER_TEMP/icon.iconset"; mkdir -p "$IS"
           for s in 16 32 128 256 512; do
