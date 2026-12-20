@@ -190,9 +190,11 @@ static void slot_retire(slot_t *s) {   /* the GPU finished it */
 }
 static void slot_wait(slot_t *s) {
     if (!s->busy) return;
-    VkResult r = vkWaitForFences(vk.dev, 1, &s->fence, VK_TRUE, 10ull * 1000000000ull);
+    static uint64_t limit_s;   /* MNR_VK_FENCE_TIMEOUT=<s>: longer than 10 s for software Vulkan under an emulator (QEMU tests) */
+    if (!limit_s) { const char *e = getenv("MNR_VK_FENCE_TIMEOUT"); long v = e ? strtol(e, NULL, 10) : 0; limit_s = v > 0 ? (uint64_t)v : 10; }
+    VkResult r = vkWaitForFences(vk.dev, 1, &s->fence, VK_TRUE, limit_s * 1000000000ull);
     if (r == VK_ERROR_DEVICE_LOST || r == VK_TIMEOUT) {
-        if (!vk_lost) printf("[vk] GPU %s: the Vulkan backend stops\n", r == VK_TIMEOUT ? "hung (fence wait over 10 s)" : "device lost");
+        if (!vk_lost) printf("[vk] GPU %s: the Vulkan backend stops\n", r == VK_TIMEOUT ? "hung (fence wait over the limit, MNR_VK_FENCE_TIMEOUT, 10 s by default)" : "device lost");
         vk_lost = 1;
     }
     slot_retire(s);
