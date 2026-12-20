@@ -10,6 +10,7 @@ extern volatile long voice_codec_missing;          /* no firmware library found 
 const char *voice_mic_name(void);
 void voice_mic_cycle(void);
 int voice_ptt_key(void);
+int voice_ptt_held(void);   /* the push-to-talk key, or [voice] ptt_pad's controller buttons, held */
 int voice_ptt_mode(void);
 uint32_t voice_init(void);
 uint32_t voice_start(void);

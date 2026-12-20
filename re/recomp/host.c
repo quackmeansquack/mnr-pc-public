@@ -5728,6 +5728,15 @@ static int xinput_read(uint32_t slot, xi_pad_t *out) {
 #else
 static int xinput_read(uint32_t slot, xi_pad_t *out) { return slot <= 3 && input_gamepad_read(slot, out); }   /* input_sdl.c: SDL gamepads, same values as XInput */
 #endif
+unsigned mnr_pad_buttons(void) {   /* voice push to talk ([voice] ptt_pad): the buttons held on any of the four controllers */
+    unsigned m = 0;
+    for (uint32_t s = 0; s < 4; s++) {
+        xi_pad_t p;
+        if (!xinput_read(s, &p)) continue;
+        m |= p.buttons | (p.lt > 128 ? 0x10000u : 0) | (p.rt > 128 ? 0x20000u : 0);
+    }
+    return m;
+}
 static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualShock 0..255 (y down = 255), with a dead zone */
     if (v > -7849 && v < 7849) return 0x80;
     int u = (v + 32768) >> 8;
@@ -7051,9 +7060,15 @@ static void crash_handler(const plat_fault_t *f) {
                 (unsigned)f->code, sn, f->pc, (unsigned long long)plat_pc_to_exe_addr(f->pc));
     }
 #endif
-    fprintf(stderr, "    thread '%s' (guest thread 0x%08llx, lr %08llx, r1 %08llx, r3 %08llx)\n", my_treg ? my_treg->name : "?",
-            crash_ctx ? (unsigned long long)crash_ctx->thread_id : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->lr : 0ULL,
-            crash_ctx ? (unsigned long long)crash_ctx->r[1] : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->r[3] : 0ULL);
+    {   /* one write: the Windows stderr is unbuffered, and a report cut off mid-line (bug report 2026-12-17) lost the rest */
+        char line[256];
+        snprintf(line, sizeof line, "    thread '%s' (guest thread 0x%08llx, lr %08llx, r1 %08llx, r3 %08llx)\n", my_treg ? my_treg->name : "?",
+                 crash_ctx ? (unsigned long long)crash_ctx->thread_id : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->lr : 0ULL,
+                 crash_ctx ? (unsigned long long)crash_ctx->r[1] : 0ULL, crash_ctx ? (unsigned long long)crash_ctx->r[3] : 0ULL);
+        fputs(line, stderr);
+    }
+    if (crash_ctx && (uint32_t)crash_ctx->lr == 0x7c9e1c)   /* 0x7C911C used a failed allocation (0xFFFFFFFF) from 0x1FBF6C */
+        fputs("    (here the game uses a failed video memory allocation: it probably ran out loading this track)\n", stderr);
     fflush(stderr);
     if (f->kind == PLAT_FAULT_ACCESS) {
         uintptr_t a = (uintptr_t)f->addr;
@@ -7576,6 +7591,11 @@ static uint64_t game_arg(ctx_t *c, int k) { return k < 8 ? c->r[3 + k] : ld_u64(
 void prehook_game_printf(ctx_t *c) {
     {   /* the career's LoadUnlocks (0x332DA4) ends with this log call, its unlock table in r29: tracks unlocked here */
         if ((uint32_t)c->lr == 0x333034) career_unlock_tracks((uint32_t)c->r[29]);
+    }
+    if ((uint32_t)c->lr == 0x1fa9a4) {   /* the defragmenting heap (0x1FA890: pool r26, size r25) found no free block of this size */
+        static unsigned n;
+        if (n++ < 20) printf("[mem] game memory pool 0x%08x is full: compacting it to fit %u bytes (largest block %u)\n",
+                             (uint32_t)c->r[26], (uint32_t)c->r[25], ld_u32((uint32_t)c->r[26] + 16));
     }
     if (ARG32(0)) pcst_log(c, (const char *)gp(ARG32(0)));   /* status file */
     static int on = -1;

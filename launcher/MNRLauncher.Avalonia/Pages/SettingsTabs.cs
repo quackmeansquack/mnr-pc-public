@@ -176,6 +176,14 @@ public class AudioSettings : SettingsSection
         Card("Push-to-talk key", "A letter, digit or F-key.",
              Choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".Select(ch => (ch.ToString(), ch.ToString()))
                    .Concat(Enumerable.Range(1, 12).Select(i => ($"F{i}", $"F{i}"))), key.ToUpperInvariant(), v => PcSettings.Set("voice", "ptt_key", v), 90));
+        // voice_core.c ptt_pad: held on any controller; the game still sees the button too
+        var padItems = new List<(string, string)> { ("None", ""), ("Back / Select", "back"), ("Left stick click (L3)", "l3"),
+            ("Right stick click (R3)", "r3"), ("D-pad up", "up"), ("D-pad down", "down"), ("D-pad left", "left"), ("D-pad right", "right"),
+            ("Back + D-pad up", "back+up") };
+        var padCur = PcSettings.Get("voice", "ptt_pad", "").Trim().ToLowerInvariant();
+        if (padCur.Length > 0 && !padItems.Any(i => i.Item2 == padCur)) padItems.Add((padCur, padCur));
+        Card("Push-to-talk controller button", "For playing without a keyboard (Steam Deck). The game also sees the button, so pick one you don't use while talking.",
+             Choice(padItems, padCur, v => PcSettings.Set("voice", "ptt_pad", v.Length > 0 ? v : null), 220));
         var (boost, boostText) = SliderWithText(50, 400, PcSettings.GetInt("voice", "mic_boost", 150), 10, v => $"{v / 100:0.0}x", v => PcSettings.Set("voice", "mic_boost", v.ToString()));
         Card("Microphone boost", "How loud others hear you. 1.5x suits most microphones.", Row(boost, boostText));
     }

@@ -225,7 +225,7 @@ static int hud_prepare(float px, float py, float pw, float ph, float *ox, float 
     int test = getenv("MNR_VK_HUD_TEST") != NULL;   /* debug: the volume and microphone lines and a sample notice */
     int show_vol = test || (vc && now - vc < 1500);
     uint32_t mc = (uint32_t)voice_mic_changed; int show_mic = test || (mc && now - mc < 2500);
-    int held = voice_ptt_mode() ? mnr_key_down(voice_ptt_key()) : (int)voice_talking;
+    int held = voice_ptt_mode() ? voice_ptt_held() : (int)voice_talking;
     uint16_t notes[3][96]; int nnotes = np_notices(notes, 3);
     if (test && nnotes < 3) u16f(notes[nnotes++], 96, "Friend is online (MNR_VK_HUD_TEST)");
     if (!show_vol && !held && !show_mic && !nnotes) return 0;

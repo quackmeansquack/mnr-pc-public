@@ -15,5 +15,13 @@ static class Program
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 
-    public static AppBuilder BuildAvaloniaApp() => AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+    /// <summary>MNR_LAUNCHER_TOUCH=0: X11 without XInput2 touch (pointer events only). For X servers on Android
+    /// (Termux-X11, VNC desktops) where the launcher drew but its buttons didn't take clicks.</summary>
+    public static AppBuilder BuildAvaloniaApp()
+    {
+        var b = AppBuilder.Configure<App>().UsePlatformDetect().LogToTrace();
+        if (Environment.GetEnvironmentVariable("MNR_LAUNCHER_TOUCH") == "0")
+            b = b.With(new X11PlatformOptions { EnableMultiTouch = false, EnableIme = false });
+        return b;
+    }
 }

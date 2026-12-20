@@ -82,6 +82,22 @@ void (*voice_notify)(uint64_t event, uint64_t data2);
 
 /* ---- settings and keys (shared with the overlay) */
 static int ptt_mode = 1, ptt_vk = 'T';
+static unsigned ptt_pad;   /* [voice] ptt_pad: controller buttons (XInput bits, mnr_pad_buttons) held together also talk; 0 = none */
+static unsigned ptt_pad_parse(const char *v) {   /* "back", "l3", "up+back", ... (names in pc_settings.ini order) */
+    static const struct { const char *n; unsigned bit; } names[] = {
+        {"up", 0x0001}, {"down", 0x0002}, {"left", 0x0004}, {"right", 0x0008}, {"start", 0x0010}, {"back", 0x0020},
+        {"select", 0x0020}, {"l3", 0x0040}, {"r3", 0x0080}, {"l1", 0x0100}, {"lb", 0x0100}, {"r1", 0x0200}, {"rb", 0x0200},
+        {"a", 0x1000}, {"cross", 0x1000}, {"b", 0x2000}, {"circle", 0x2000}, {"x", 0x4000}, {"square", 0x4000},
+        {"y", 0x8000}, {"triangle", 0x8000}, {"l2", 0x10000}, {"lt", 0x10000}, {"r2", 0x20000}, {"rt", 0x20000}};
+    unsigned m = 0;
+    for (const char *p = v; *p; ) {
+        char w[16]; size_t l = strcspn(p, "+, "); if (l >= sizeof w) l = sizeof w - 1;
+        for (size_t i = 0; i < l; i++) w[i] = (char)tolower((unsigned char)p[i]);
+        w[l] = 0; p += l; while (*p == '+' || *p == ',' || *p == ' ') p++;
+        for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcmp(w, names[i].n)) m |= names[i].bit;
+    }
+    return m;
+}
 /* (128 bytes: Windows device names are at most 31 characters, so this changes nothing there; PulseAudio / PipeWire
  * names run longer) */
 static char mic_want[128];         /* pc_settings.ini [voice] mic: part of the recording device's name (vmic_name); empty = the system's default */
@@ -100,6 +116,8 @@ static void settings_load(void) {
     if (strlen(k) == 1) ptt_vk = toupper((unsigned char)k[0]);
     else if (k[0]) ptt_vk = (int)strtoul(k, NULL, 0);
     if (ptt_vk <= 0 || ptt_vk > 255) ptt_vk = 'T';
+    char pb[64]; pcs_get_str_in(ini, "voice", "ptt_pad", "", pb, sizeof pb);
+    ptt_pad = ptt_pad_parse(pb);
     pcs_get_str_in(ini, "voice", "mic", "", mic_want, sizeof mic_want);
     int b = pcs_get_int_in(ini, "voice", "mic_boost", 150); mic_boost = (b < 25 ? 25 : b > 2000 ? 2000 : b) / 100.0f;
 }
@@ -116,6 +134,7 @@ void voice_mic_cycle(void) {
     mic_reopen = 1; voice_mic_changed = plat_tick_ms32() | 1;
 }
 int voice_ptt_key(void) { return ptt_vk; }
+int voice_ptt_held(void) { return mnr_key_down(ptt_vk) || (ptt_pad && (mnr_pad_buttons() & ptt_pad) == ptt_pad); }
 int voice_ptt_mode(void) { return ptt_mode; }
 
 /* ---- the codec (voice_celp.c): frames of `samples` samples at `rate` Hz become `bytes` bytes */
@@ -326,7 +345,7 @@ static void tick(void) {
     if (mic_reopen) { mic_reopen = 0; mic_close(); mic_failed = 0; }
     if (want_mic) mic_open(); else mic_close();
     voice_mic_state = want_mic ? (mic_on ? 1 : -1) : 0;
-    int key = want_mic && mnr_key_down(ptt_vk);
+    int key = want_mic && voice_ptt_held();
     static int was_sending;
     if (mic_on == MIC_TEST) key = 1;
     int sending = mic_on && (ptt_mode ? key : 1);

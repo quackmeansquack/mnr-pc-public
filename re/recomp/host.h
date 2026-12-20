@@ -7,7 +7,9 @@
 
 const char *mnr_root_dir(void);
 const char *mnr_settings_path(void);
-int mnr_key_down(int vk);   /* vk: a Win32 virtual-key code (the input backends map it) */
+int mnr_key_down(int vk);
+unsigned mnr_pad_buttons(void);   /* XInput button bits held on any controller (0x10000 / 0x20000: left / right trigger half down) */
+int mnr_key_down_dummy_(void);   /* vk: a Win32 virtual-key code (the input backends map it) */
 void mnr_request_dump(void);
 int osk_overlay(uint16_t *title, size_t tcap, uint16_t *text, size_t xcap);   /* UTF-16 text (Windows WCHAR layout) */
 int osk_key(unsigned msg, unsigned wp);

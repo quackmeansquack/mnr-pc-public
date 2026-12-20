@@ -2103,7 +2103,7 @@ static void draw_hud(D3D11_VIEWPORT pic) {
     DWORD now = GetTickCount(), vc = audio_volume_changed;
     int show_vol = vc && now - vc < 1500;
     DWORD mc = voice_mic_changed; int show_mic = mc && now - mc < 2500;
-    int held = voice_ptt_mode() ? mnr_key_down(voice_ptt_key()) : (int)voice_talking;
+    int held = voice_ptt_mode() ? voice_ptt_held() : (int)voice_talking;
     WCHAR notes[3][96]; int nnotes = np_notices(notes, 3);
     if (!show_vol && !held && !show_mic && !nnotes) return;
     WCHAR talk[64] = L""; COLORREF dot = RGB(230, 50, 50);
