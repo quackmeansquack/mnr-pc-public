@@ -608,6 +608,11 @@ sealed class CoreTests(string tmp)
         catch (InvalidDataException e) { Check(e.Message.Contains("BCES00000"), "setup: wrong disc named: " + e.Message); }
         Eq(GameSetup.EditionOf("BCES00701")?.UpdatePrefix, "EP9000-BCES00701_00-MODNATIONKART002", "setup: the second European disc");
         Eq(GameSetup.EditionList, "the US disc (BCUS98167) or a European disc (BCES00764 or BCES00701)", "setup: the disc list for messages");
+        // the game language list: text files on the disc or in the update, any case, in the runtime's order
+        var loc1 = Path.Combine(tmp, "lang", "disc"); var loc2 = Path.Combine(tmp, "lang", "upd");
+        foreach (var n in new[] { "ENGLISH.XML", "FONTDEFINITION.XML", "SPANISH.XML", "French.xml", "GERMAN.TXT" }) File.WriteAllText(Mk(loc1, n), "");
+        File.WriteAllText(Mk(loc2, "PORTUGUESE.XML"), "");
+        Eq(GameLanguages.Find(loc1, loc2, Path.Combine(tmp, "lang", "none")).Select(l => l.Value).ToArray(), new[] { "french", "spanish", "portuguese" }, "languages: found");
         try { GameSetup.InstallDisc(Path.Combine(tmp, "nope"), (_, _) => { }, CancellationToken.None).GetAwaiter().GetResult(); Check(false, "setup: missing source should throw"); }
         catch (FileNotFoundException) { Check(true, "setup: missing source"); }
         // update / build / voice

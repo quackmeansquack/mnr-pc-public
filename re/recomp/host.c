@@ -2428,12 +2428,46 @@ static void np_trophy_unlock(ctx_t *c) {   /* (ctx, handle, trophyId, SceNpTroph
 }
 
 /* ------------------------------------------------------------------ more system services */
+#include "pcsettings.h"
+/* [game] language in pc_settings.ini (the launcher's "Game language"): the PS3 system language to report, if the
+ * installed game has its text (DATA/LOCALIZATION/<NAME>.XML on the disc or in the update); -1 = the edition's English.
+ * The game has no language menu of its own: it follows the system language. */
+static int game_language_id(void) {
+    static int id = -2;
+    if (id != -2) return id;
+    static const struct { const char *name; int ps3; } L[] = {
+        {"japanese", 0}, {"french", 2}, {"spanish", 3}, {"german", 4}, {"italian", 5}, {"dutch", 6}, {"portuguese", 7},
+        {"russian", 8}, {"korean", 9}, {"chinese", 10}, {"finnish", 12}, {"swedish", 13}, {"danish", 14},
+        {"norwegian", 15}, {"polish", 16},
+    };
+    char want[32]; pcs_get_str("game", "language", "", want, sizeof want);
+    for (char *p = want; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32;
+    id = -1;
+    int known = !want[0] || !strcmp(want, "english");
+    for (unsigned i = 0; i < sizeof L / sizeof L[0]; i++) {
+        if (strcmp(want, L[i].name)) continue;
+        known = 1;
+        char up[32], g[160], hp[PLAT_PATH_MAX]; size_t k = 0;
+        for (; L[i].name[k] && k < sizeof up - 1; k++) up[k] = (char)(L[i].name[k] - 32);
+        up[k] = 0;
+        static const char *const where[] = { "/dev_bdvd/PS3_GAME/USRDIR", "/dev_hdd0/game/BCUS98167/USRDIR" };
+        for (unsigned w = 0; w < 2 && id < 0; w++) {
+            snprintf(g, sizeof g, "%s/DATA/LOCALIZATION/%s.XML", where[w], up);
+            FILE *f = fs_host_path(g, hp, sizeof hp) ? fopen(hp, "rb") : NULL;
+            if (f) { fclose(f); id = L[i].ps3; }
+        }
+        if (id < 0) printf("[lang] this game has no %s text: playing in English\n", L[i].name);
+        else printf("[lang] game language: %s\n", L[i].name);
+    }
+    if (!known) printf("[lang] unknown game language '%s': playing in English\n", want);
+    return id;
+}
 static void sysutil_get_param_int(ctx_t *c) {   /* (id, s32 *value) */
     int32_t v = 0;
     switch (ARG32(0)) {
     case 0x111: {   /* LANG: English (US); the European edition English (UK), whose text its 1.11 update adds */
         const sfo_entry_t *id = sfo_find("TITLE_ID");
-        v = id && !strncmp(id->str, "BCES", 4) ? 18 : 1; break; }
+        v = game_language_id() >= 0 ? game_language_id() : id && !strncmp(id->str, "BCES", 4) ? 18 : 1; break; }
     case 0x112: v = 1; break;   /* ENTER_BUTTON_ASSIGN: cross */
     case 0x114: v = 1; break;   /* DATE_FORMAT: DDMMYYYY */
     case 0x115: v = 1; break;   /* TIME_FORMAT: 24 hour */
