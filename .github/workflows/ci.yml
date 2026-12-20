@@ -36,6 +36,16 @@ jobs:
           git clone -q --depth 1 -b "$SHADERC_VER" https://github.com/google/shaderc.git "$RUNNER_TEMP/shaderc"
           cp -r "$RUNNER_TEMP/SDL/include/SDL3" "$RUNNER_TEMP/vkh/include/vulkan" "$RUNNER_TEMP/vkh/include/vk_video" "$RUNNER_TEMP/inc/"
           cp "$RUNNER_TEMP"/shaderc/libshaderc/include/shaderc/*.h "$RUNNER_TEMP/inc/shaderc/"
+      - name: Zig 0.17.1 (the C compiler the launcher's Linux kit gives players)
+        if: startsWith(matrix.target, 'linux')
+        shell: bash
+        run: |
+          A=$(uname -m)
+          curl -sSfL "https://ziglang.org/download/0.17.1/zig-$A-linux-0.17.1.tar.xz" | tar -xJ -C "$RUNNER_TEMP"
+          printf '#!/bin/sh\nexec "%s/zig-%s-linux-0.17.1/zig" cc -target %s-linux-gnu.2.35 -isystem "%s/inc" "$@"\n' \
+            "$RUNNER_TEMP" "$A" "$A" "$RUNNER_TEMP" > "$RUNNER_TEMP/mnr-cc"
+          chmod +x "$RUNNER_TEMP/mnr-cc"
+          echo "CC=$RUNNER_TEMP/mnr-cc" >> "$GITHUB_ENV"
       - name: Compile the runtime
         shell: bash
         run: CPATH="$RUNNER_TEMP/inc" python3 -I re/recomp/build.py --target ${{ matrix.target }} --host-only --errors 40

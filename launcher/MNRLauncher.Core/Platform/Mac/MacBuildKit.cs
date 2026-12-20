@@ -14,7 +14,7 @@ static class MacBuildKit
 {
     const string KitName = "mnr-macos-kit-1";
     const string KitUrl = "https://github.com/quackmeansquack/mnr-pc-public/releases/download/macos-kit-1/" + KitName + ".tar.xz";
-    const string KitSha256 = "KIT_MACOS_SHA256";
+    const string KitSha256 = "5254f1b7b923323b3ff669f322a9da6159ce1258d2f94c245eef2549cb45e6fc";
 
     const string DirName = "macos-kit";
     const string StampName = ".mnr-kit";

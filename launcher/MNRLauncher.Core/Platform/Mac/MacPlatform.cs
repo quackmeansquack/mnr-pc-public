@@ -20,7 +20,20 @@ public sealed class MacPlatform : IPlatform
     public string LauncherFileName => "MNRLauncher";
     public bool HasGameConsoleWindow => false;
     public Encoding IniEncoding { get; } = new UTF8Encoding(false);
-    public StringComparison PathComparison => StringComparison.Ordinal;
+    /// <summary>Like Windows on a Mac's usual disk (APFS ignores case unless it was formatted case-sensitive), like Linux on a
+    /// case-sensitive one: the home folder (the install root is ~/Games/MNR) is checked once.</summary>
+    public StringComparison PathComparison => caseSensitive.Value ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+    static readonly Lazy<bool> caseSensitive = new(() =>
+    {
+        try
+        {
+            var d = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".mnr-case-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(d);
+            try { File.WriteAllText(Path.Combine(d, "a"), ""); return !File.Exists(Path.Combine(d, "A")); }
+            finally { Directory.Delete(d, true); }
+        }
+        catch (Exception) { return false; }   // (the usual case)
+    });
 
     public IToolchain Toolchain { get; } = new MacToolchain();
     public ISecretStore Secrets { get; }

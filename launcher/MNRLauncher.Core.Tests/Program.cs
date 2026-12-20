@@ -222,7 +222,7 @@ void PlatformTests()
         foreach (var i in r.Items) Console.WriteLine($"  {(i.Present ? "ok " : i.Required ? "MISSING" : "missing (optional)")} {i.Name}: {i.Detail}");
         if (r.InstallCommand != null) Console.WriteLine("  install: " + r.InstallCommand);
         if (r.InstallHint != null) Console.WriteLine("  hint: " + r.InstallHint);
-        Check(r.Items.Count >= 8, "platform: toolchain lists its requirements");
+        Check(r.Items.Count >= 4, "platform: toolchain lists its requirements");   // (the kit, Python, the Vulkan loader and a driver; $CC: the system's compiler and libraries)
     }
 }
 
