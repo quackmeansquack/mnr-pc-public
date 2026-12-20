@@ -379,14 +379,14 @@ int plat_thread_create(plat_thread_t **out, plat_thread_fn fn, void *arg, size_t
     return 1;
 }
 int plat_thread_wait(plat_thread_t *t, uint32_t ms) {
-    struct timespec dl;
-    if (ms != PLAT_INFINITE && ms != 0) deadline_after_ms(ms, &dl);
+    /* the deadline on plat_ticks' clock (CLOCK_MONOTONIC): deadline_after_ms is CLOCK_REALTIME on macOS, which made a
+     * 10 ms wait last days there, so the main thread never got to open the game window (present_sdl_main_thread) */
+    int64_t end = ms != PLAT_INFINITE && ms != 0 ? plat_ticks() + (int64_t)ms * 1000000 : 0;
     for (;;) {
         if (PLAT_ATOMIC_LOAD(&t->done)) return 1;
         uint32_t left = ms;
         if (ms != PLAT_INFINITE && ms != 0) {
-            struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
-            int64_t ns = ((int64_t)dl.tv_sec - now.tv_sec) * 1000000000LL + (dl.tv_nsec - now.tv_nsec);
+            int64_t ns = end - plat_ticks();
             if (ns <= 0) return 0;
             left = (uint32_t)((ns + 999999) / 1000000);
         }
