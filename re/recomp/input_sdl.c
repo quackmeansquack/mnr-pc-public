@@ -236,6 +236,9 @@ static int scanned;
 static int sdl_ready(void) {
     if (sdl_state > 0) return 1;
     if (sdl_state < 0 && (int32_t)(plat_tick_ms32() - sdl_retry) < 0) return 0;
+#ifdef __APPLE__
+    if (!present_sdl_window()) return 0;   /* macOS: the window's main thread starts the gamepad subsystem (present_sdl.c) */
+#endif
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* pads keep working while another window has focus */
     if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
         printf("[input] SDL gamepad init failed: %s\n", SDL_GetError());

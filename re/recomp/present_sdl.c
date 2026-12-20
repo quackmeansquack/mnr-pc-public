@@ -233,6 +233,14 @@ static int window_thread(void *p) {
         PLAT_ATOMIC_STORE(&win_state, -1); return 0;
     }
     wake_type = SDL_RegisterEvents(1);
+#ifdef __APPLE__
+    /* Controllers: SDL's subsystems must start on the main thread. On macOS the system's controller connect and
+     * disconnect notifications belong to the thread that started them; started from the game thread (input_sdl.c asks
+     * whenever it first reads a pad), plugging or unplugging a Bluetooth controller crashed the game. input_sdl.c's own
+     * SDL_InitSubSystem then only counts a reference (it waits for this window first). */
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) printf("[input] SDL gamepad init failed: %s\n", SDL_GetError());
+#endif
     SDL_DisableScreenSaver();
     int w = 1280, h = 720;
     {   /* MNR_RESOLUTION: open at that size when it fits the display (fullscreen uses the display's own) */
