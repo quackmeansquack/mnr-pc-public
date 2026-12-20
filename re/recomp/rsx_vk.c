@@ -385,21 +385,28 @@ static volatile uint32_t lazy_addr, lazy_size;
 #define RF_LOG 16
 static struct { uint32_t addr; int write, nbt; void *pc, *bt[10]; } rf_log[RF_LOG];
 static volatile uint32_t rf_n; static int rf_log_on;
-/* Off where host pages are bigger than 4 KB (Apple Silicon Macs and some ARM Linux kernels: 16 KB): the protection then
- * covers whole host pages, also guest pages prot_page doesn't list, and the RSX thread crashed on such a neighbour. */
+/* The unit of protection is the host page (lz_sh: 12 for 4 KB; 14 on Apple Silicon Macs and some ARM Linux kernels,
+ * 16 KB), and prot_page is indexed by it: mprotect can only protect whole host pages, so a 16 KB page holds other bytes
+ * besides a small surface's, and a fault anywhere in it writes back every protected surface on it before unprotecting.
+ * (Indexed by 4 KB guest page, the neighbours were protected but unlisted, and the RSX thread crashed on one.) */
+static uint32_t lz_sh = 12;
 static int lazy_on(void) {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("MNR_D3D_LAZY"); on = !(e && *e == '0') && plat_page_size() == 4096; }
+    if (on < 0) { const char *e = getenv("MNR_D3D_LAZY"); size_t ps = plat_page_size();
+        {   const char *f = getenv("MNR_LAZY_PAGE"); size_t fp = f ? (size_t)strtoul(f, NULL, 10) : 0; if (fp > ps) ps = fp; }   /* debug: test a bigger unit on 4 KB pages */
+        on = !(e && *e == '0') && ps >= 4096 && ps <= 65536 && !(ps & (ps - 1));
+        while (((size_t)1 << lz_sh) < ps) lz_sh++; }
     return on;
 }
-static void surf_pages(const surf_t *s, uint32_t *p0, uint32_t *p1) { *p0 = s->addr >> 12; *p1 = (uint32_t)(((uint64_t)s->addr + surf_bytes(s) + 4095) >> 12); }
+#define LZ_PAGE ((uint32_t)1 << lz_sh)
+static void surf_pages(const surf_t *s, uint32_t *p0, uint32_t *p1) { *p0 = s->addr >> lz_sh; *p1 = (uint32_t)(((uint64_t)s->addr + surf_bytes(s) + LZ_PAGE - 1) >> lz_sh); }
 static void surf_protect(surf_t *s) {
     if (s->prot || !prot_page) return;
     uint32_t p0, p1; surf_pages(s, &p0, &p1);
     for (uint32_t p = p0; p < p1; p++) prot_page[p] = 1;   /* before the pages fault, so the handler knows them */
     PLAT_FENCE();
     s->prot = 1;
-    plat_mem_protect(gp(p0 << 12), (size_t)(p1 - p0) << 12, PLAT_PROT_NONE);
+    plat_mem_protect(gp(p0 << lz_sh), (size_t)(p1 - p0) << lz_sh, PLAT_PROT_NONE);
 }
 /* Pages a protected surface covered made accessible again. On Linux plat_mem_protect(RW) reports the pages as written
  * (plat_posix.c: protect(RW) marks them dirty, unlike VirtualProtect on Windows), so every surface over them would look
@@ -409,13 +416,13 @@ static void surf_protect(surf_t *s) {
  * (While the pages were no-access nothing could write them; a thread whose first access lands between the mprotect and
  * the re-read would have its write taken for ours, a window of microseconds.) */
 static void unprotect_pages(uint32_t p0, uint32_t p1) {
-    uint32_t a0 = p0 << 12, a1 = p1 << 12;
+    uint64_t a0 = (uint64_t)p0 << lz_sh, a1 = (uint64_t)p1 << lz_sh;
     surf_t *in[NSURF]; int n = 0;
     for (int i = 0; i < NSURF; i++) {
         surf_t *o = &surfs[i];
-        if (o->im.img && o->addr < a1 && a0 < o->addr + surf_bytes(o) && rsx_range_gen_now(o->addr, surf_bytes(o)) <= o->guest_gen) in[n++] = o;
+        if (o->im.img && o->addr < a1 && a0 < (uint64_t)o->addr + surf_bytes(o) && rsx_range_gen_now(o->addr, surf_bytes(o)) <= o->guest_gen) in[n++] = o;
     }
-    plat_mem_protect(gp(a0), (size_t)(p1 - p0) << 12, PLAT_PROT_RW);
+    plat_mem_protect(gp((uint32_t)a0), (size_t)(p1 - p0) << lz_sh, PLAT_PROT_RW);
     for (int i = 0; i < n; i++) in[i]->guest_gen = rsx_range_gen_now(in[i]->addr, surf_bytes(in[i]));
 }
 static void surf_unprotect(surf_t *s) {
@@ -455,7 +462,7 @@ static void lazy_service_page(uint32_t page) {
  * How many surfaces it wrote back. MNR_VK_NO_PRETOUCH=1 (debug) leaves it to the fault handler. */
 static int lazy_touch(uint32_t addr, uint32_t size) {
     if (!prot_page || !size || ENVFLAG("MNR_VK_NO_PRETOUCH")) return 0;
-    uint32_t p0 = addr >> 12, p1 = (uint32_t)(((uint64_t)addr + size + 4095) >> 12), p;
+    uint32_t p0 = addr >> lz_sh, p1 = (uint32_t)(((uint64_t)addr + size + LZ_PAGE - 1) >> lz_sh), p;
     for (p = p0; p < p1 && !prot_page[p]; p++) {}
     if (p == p1) return 0;
     surf_t *v[NSURF]; int n = 0;
@@ -488,13 +495,13 @@ static void lazy_fixup(void) {
         surf_pages(o, &q0, &q1);
         for (uint32_t p = q0; p < q1; p++) if (prot_page[p] == 3) { wb_why = 2; surf_writeback(o); break; }
     }
-    for (uint32_t p = 0; p < (1u << 20); p++) if (prot_page[p] == 3) prot_page[p] = 0;
+    for (uint32_t p = 0, np = 1u << (32 - lz_sh); p < np; p++) if (prot_page[p] == 3) prot_page[p] = 0;
 }
 static int lazy_fault(plat_fault_t *f) {   /* signal handler: futex waits, atomics and plat_mem_protect only */
     if (f->kind != PLAT_FAULT_ACCESS || !prot_page) return PLAT_FAULT_CONTINUE_SEARCH;
     uint8_t *a = (uint8_t *)f->addr;
     if (a < guest_mem || a >= guest_mem + 0x100000000ull) return PLAT_FAULT_CONTINUE_SEARCH;
-    uint32_t page = (uint32_t)((a - guest_mem) >> 12);
+    uint32_t page = (uint32_t)((a - guest_mem) >> lz_sh);
     if (!prot_page[page]) {   /* unprotected meanwhile: retry, unless the same access keeps faulting (not ours) */
         static __thread void *last_pc; static __thread int again;
         if (f->pc == last_pc && ++again > 1000) { again = 0; return PLAT_FAULT_CONTINUE_SEARCH; }
@@ -505,7 +512,7 @@ static int lazy_fault(plat_fault_t *f) {   /* signal handler: futex waits, atomi
     if (on_rsx_thread) {   /* our own code reading guest memory: let it read; the surface is written back after */
         if (rf_log_on) { uint32_t i = rf_n; if (i < RF_LOG) { rf_log[i].addr = (uint32_t)(a - guest_mem); rf_log[i].write = f->is_write; rf_log[i].pc = f->pc;
             rf_log[i].nbt = backtrace(rf_log[i].bt, 10); rf_n = i + 1; } }
-        plat_mem_protect(gp(page << 12), 4096, PLAT_PROT_RW);
+        plat_mem_protect(gp(page << lz_sh), LZ_PAGE, PLAT_PROT_RW);
         prot_page[page] = 3; PLAT_ATOMIC_INC(&rsx_faults);
         return PLAT_FAULT_HANDLED;
     }
@@ -517,7 +524,7 @@ static int lazy_fault(plat_fault_t *f) {   /* signal handler: futex waits, atomi
         while (PLAT_ATOMIC_LOAD(&lz_seq) == seq && plat_ticks() - t0 < lim) plat_wait32(&lz_seq, seq, 50);
         if (PLAT_ATOMIC_LOAD(&lz_seq) == seq) {   /* not served (the RSX thread is waiting for us?): read memory as it is */
             rsx_gpu_lazy_req = 0;
-            if (prot_page[page] == 1) { plat_mem_protect(gp(page << 12), 4096, PLAT_PROT_RW); prot_page[page] = 0; }
+            if (prot_page[page] == 1) { plat_mem_protect(gp(page << lz_sh), LZ_PAGE, PLAT_PROT_RW); prot_page[page] = 0; }
         }
     }
     PLAT_ATOMIC_STORE(&lz_lock, 0); plat_wake32_one(&lz_lock);
@@ -992,7 +999,7 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
                   (!hit || g > hit->gen || (hit->sample_flip != rsx_flips && (check || ((rsx_flips + (ti->addr >> 12)) & 3) == 0)));
     /* (not over a page a render target protects: the read would fault) */
     if (sampled && prot_page && ti->bytes)
-        for (uint32_t p = ti->addr >> 12, pe = (ti->addr + ti->bytes - 1) >> 12; p <= pe; p++) if (prot_page[p]) { sampled = 0; break; }
+        for (uint32_t p = ti->addr >> lz_sh, pe = (ti->addr + ti->bytes - 1) >> lz_sh; p <= pe; p++) if (prot_page[p]) { sampled = 0; break; }
     uint64_t sample = sampled ? rsxc_tex_sample(ti, check) : 0;
     if (sampled && hit) {
         if (hit->hash && sample != hit->hash && g <= hit->gen) g = hit->gen + 1;   /* reload it */
