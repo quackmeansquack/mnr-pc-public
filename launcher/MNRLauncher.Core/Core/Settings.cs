@@ -46,8 +46,14 @@ public class Settings
     public string Theme { get; set; } = Themes.Default;
 
     // ==================== Graphics Settings (mapped to rsx_d3d.c on the PS3) ====================
-    /// <summary>Render resolution height. Options: 720 (default), 1080, 1440, 2160. Multiplies the PS3's internal resolution.</summary>
+    /// <summary>Render resolution height. Options: 360, 540 (slow PCs), 720 (default), 1080, 1440, 2160. Scales the PS3's internal resolution.</summary>
     public int Resolution { get; set; } = 720;
+
+    /// <summary>Scene detail (MNR_LOW_DETAIL): 0 = the game's own, 1 = its two-player split-screen detail, 2 = its three-player detail.</summary>
+    public int Detail { get; set; }
+
+    /// <summary>The game's own 2x anti-aliasing (MNR_GAME_AA=0 when off): off halves the main scene's pixels, for slow graphics chips.</summary>
+    public bool GameAa { get; set; } = true;
 
     /// <summary>Anisotropic filtering quality. 0 = off, 2-16 = higher quality (performance cost increases with value).</summary>
     public int Anisotropy { get; set; }

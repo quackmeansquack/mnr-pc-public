@@ -483,6 +483,20 @@ sealed class CoreTests(string tmp)
         Eq(env["MNR_UNLOCK_TRACKS"], "1", "runner: unlock"); Check(!env.ContainsKey("MNR_ALLOW_REMIX"), "runner: remix off");
         Eq(env["MNR_LOW_DETAIL"], "1", "runner: extra environment"); Eq(env["FOO"], "bar baz", "runner: extra environment trimmed");
         Check(!env.ContainsKey("noequals") && !env.ContainsKey("# comment"), "runner: bad extra lines skipped");
+        // graphics presets: applying one sets every value it covers, the page reads it back, a change by hand reads as Custom
+        foreach (var gp in GraphicsPresets.All)
+        {
+            var ps = new Settings { ServerAddress = "" }; GraphicsPresets.Apply(ps, gp);
+            Eq(GraphicsPresets.Current(ps)?.Name, gp.Name, $"presets: {gp.Name} reads back");
+            var pe = GameRunner.Environment(ps, []);
+            Eq(pe.GetValueOrDefault("MNR_RESOLUTION"), gp.Resolution == 720 ? null : gp.Resolution.ToString(), $"presets: {gp.Name} resolution");
+            Eq(pe.GetValueOrDefault("MNR_LOW_DETAIL"), gp.Detail == 0 ? null : gp.Detail.ToString(), $"presets: {gp.Name} detail");
+            Eq(pe.GetValueOrDefault("MNR_GAME_AA"), gp.GameAa ? null : "0", $"presets: {gp.Name} game anti-aliasing");
+            ps.Anisotropy = ps.Anisotropy == 2 ? 4 : 2; Check(GraphicsPresets.Current(ps) == null, $"presets: {gp.Name} changed by hand is Custom");
+        }
+        Check(GraphicsPresets.Current(new Settings()) == null, "presets: the defaults (30 fps, 720p, full detail) are Custom");
+        Eq(GameRunner.Environment(new Settings { Resolution = 540, Detail = 2 }, [])["MNR_LOW_DETAIL"], "2", "runner: detail setting");
+        Check(!GameRunner.Environment(new Settings { Resolution = 100 }, []).ContainsKey("MNR_RESOLUTION"), "runner: no resolution below 360");
         Check(!env.ContainsKey("MNR_INPUT_CONFIG"), "runner: no input config before the Controls page saved one");
         ControlMap.Save(ControlMap.DefaultKeys());
         Eq(GameRunner.Environment(s, [])["MNR_INPUT_CONFIG"], ControlMap.File, "runner: input config once saved");

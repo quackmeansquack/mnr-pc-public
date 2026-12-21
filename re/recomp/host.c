@@ -1120,20 +1120,21 @@ static void video_out_one(ctx_t *c) { RET(1); }
 #define GCM_CONTEXT    0x0E010100u   /* CellGcmContextData {begin, end, current, callback} */
 #define GCM_REPORTS    (RSX_LOCAL + 0x0FE00000u)   /* above the 249 MB the game may allocate (RSX_LOCAL_SIZE): at 0x0F800000 the occlusion reports overwrote a render target (black frames) */
 static uint32_t gcm_io_base, gcm_io_size, gcm_io_map[4096];   /* io offset (1 MB pages) -> ea */
-static uint16_t gcm_ea_io[4096];   /* reverse: ea >> 20 -> 1 + the lowest io page whose mapping starts in that megabyte (a hint, checked) */
+static uint16_t gcm_ea_io[4096];   /* reverse: ea >> 20 -> 1 + the io page whose mapping starts in that megabyte, 0 = none,
+                                    * 0xFFFF = more than one (rebuilt by gcm_map) */
 static int gcm_ea_to_io_fast(uint32_t ea, uint32_t *io) {   /* the game converts addresses thousands of times a frame */
-    /* the same answer as the scan below: the lowest io page that maps ea (memory mapped twice has two offsets) */
-    uint32_t best = 0xFFFFFFFF;
+    /* the same answer as the scan below: the lowest io page that maps ea (memory mapped twice has two offsets). A
+     * mapping that covers ea starts in ea's megabyte or the one before, and each of those has at most one start
+     * (gcm_ea_io), so the two hints decide it; a megabyte where two mappings start takes the scan. */
+    uint32_t best = 0xFFFFFFFF; int multi = 0;
     for (int d = 0; d < 2; d++) {
         uint32_t k = (ea >> 20) - (uint32_t)d;
         if (k >= 4096 || !gcm_ea_io[k]) continue;
+        if (gcm_ea_io[k] == 0xFFFF) { multi = 1; break; }
         uint32_t i = gcm_ea_io[k] - 1u, e = gcm_io_map[i];
         if (e && ea - e < 0x100000 && i < best) best = i;
     }
-    if (best != 0xFFFFFFFF) {   /* a lower page could still map it if the hint's mapping was replaced: scan just below */
-        for (uint32_t i = 0; i < best; i++) if (gcm_io_map[i] && ea - gcm_io_map[i] < 0x100000) { best = i; break; }
-        *io = (best << 20) + (ea - gcm_io_map[best]); return 1;
-    }
+    if (!multi && best != 0xFFFFFFFF) { *io = (best << 20) + (ea - gcm_io_map[best]); return 1; }
     for (uint32_t i = 0; i < 4096; i++)
         if (gcm_io_map[i] && ea - gcm_io_map[i] < 0x100000) { *io = (i << 20) + (ea - gcm_io_map[i]); return 1; }
     return 0;
@@ -1146,10 +1147,26 @@ static uint32_t gcm_io_to_ea(uint32_t off) {
     return ea ? ea + (off & 0xFFFFF) : 0;
 }
 static void gcm_map(uint32_t ea, uint32_t io, uint32_t size) {
-    for (uint32_t o = 0; o < size; o += 0x100000) { uint32_t i = ((io + o) >> 20) & 4095; gcm_io_map[i] = ea + o; uint16_t *h = &gcm_ea_io[(ea + o) >> 20]; if (!*h || i + 1 < *h) *h = (uint16_t)(i + 1); }
+    for (uint32_t o = 0; o < size; o += 0x100000) gcm_io_map[((io + o) >> 20) & 4095] = ea + o;
+    memset(gcm_ea_io, 0, sizeof gcm_ea_io);   /* rebuilt whole (a few times per boot): a replaced mapping leaves no stale hint */
+    for (uint32_t i = 0; i < 4096; i++) if (gcm_io_map[i]) {   /* (the same start twice: the lower page, found first, covers the same) */
+        uint16_t *h = &gcm_ea_io[gcm_io_map[i] >> 20];
+        if (!*h) *h = (uint16_t)(i + 1); else if (*h != 0xFFFF && gcm_io_map[*h - 1u] != gcm_io_map[i]) *h = 0xFFFF;
+    }
 }
 
 static uint32_t gcm_ea_to_io(uint32_t ea) { uint32_t io; return gcm_ea_to_io_fast(ea, &io) ? io : 0xFFFFFFFF; }
+static int gcm_ea_to_io_checked(uint32_t ea, uint32_t *io) {   /* MNR_IO_VERIFY=1: each answer against the plain scan */
+    static int v = -1; if (v < 0) v = getenv("MNR_IO_VERIFY") != NULL;
+    int r = gcm_ea_to_io_fast(ea, io);
+    if (v) {
+        uint32_t want = 0xFFFFFFFF; static volatile long n, bad;
+        for (uint32_t i = 0; i < 4096; i++) if (gcm_io_map[i] && ea - gcm_io_map[i] < 0x100000) { want = (i << 20) + (ea - gcm_io_map[i]); break; }
+        if ((r ? *io : 0xFFFFFFFF) != want && PLAT_ATOMIC_INC(&bad) <= 10) printf("[gcm] io lookup 0x%08x: 0x%08x, the scan says 0x%08x\n", ea, r ? *io : 0xFFFFFFFF, want);
+        if (PLAT_ATOMIC_INC(&n) % 1000000 == 0) printf("[gcm] io lookups checked: %ld, mismatches %ld\n", (long)n, (long)bad);
+    }
+    return r;
+}
 /* The last millisecond before a pacing deadline (frame lock, flip cap, vblank): sleep most of it when this OS's short
  * sleeps are precise (measured once: Linux hrtimers wake ~60 us late), yielding only the final 200 us; otherwise yield
  * as before. Yielding through the whole millisecond cost the command processor ~10% of a core per 60 fps. */
@@ -1397,7 +1414,7 @@ static void gcm_address_to_offset(ctx_t *c) {   /* (address, u32 *offset) */
     uint32_t a = ARG32(0), off = 0;
     if (a >= RSX_LOCAL) off = a - RSX_LOCAL;
     else {
-        if (!gcm_ea_to_io_fast(a, &off)) { RET(0x80210002); return; }   /* CELL_GCM_ERROR_FAILURE */
+        if (!gcm_ea_to_io_checked(a, &off)) { RET(0x80210002); return; }   /* CELL_GCM_ERROR_FAILURE */
     }
     st_u32(ARG32(1), off);
     RET(0);

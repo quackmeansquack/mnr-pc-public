@@ -101,6 +101,7 @@ void rsx_gpu_zpass_poll(void);                  /* store finished counts (rsx_gp
  * (rsx_hlsl.c, rsx_glsl.c) then scale fragment-program window positions by the wps constant. */
 int rsx_gpu_res_scaled(void);
 float rsxc_res_scale(void);   /* the factor (1 = off) */
+void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph);   /* a surface's texture size (scale, MNR_GAME_AA) */
 
 /* ------------------------------------------------------------------ stats (rsx_gpu_common.c; read and reset by rsx.c, host.c)
  * Counters the backend adds to; plain (RSX thread) unless volatile (any thread: PLAT_ATOMIC_*). */

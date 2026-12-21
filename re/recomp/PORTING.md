@@ -177,6 +177,9 @@ per build: `rsx_d3d.c` (Direct3D 11, Windows) and `rsx_vk.c` (Vulkan, Linux, ste
   sample contents. `MNR_RESOLUTION=<h>` / `MNR_RES_SCALE=<f>` as in D3D: the main scene's 1280x720 / 2560x720 targets
   are larger images, viewports/scissors/clears scaled, `wps` for programs reading WPOS, CPU loads stretched (colour:
   GPU blit with linear filtering, depth: nearest), write-backs resampled by `rsxc_surf_write`.
+  Below 720 (`MNR_RESOLUTION=360`/`540`, the launcher's Very low and Low presets) they are smaller the same way.
+  `MNR_GAME_AA=0` keeps the 2560x720 (2x AA) targets only 1280 wide times the scale (`rsxc_target_size`), so the
+  game's own AA filter reads each pixel twice: half the main scene's pixels, for slow graphics chips.
   Caches: `shadercache/<hash>.spv`,
   `shadercache/vk_pipelines.bin` (relative to the working directory, like programs.bin and the D3D .cso files).
 

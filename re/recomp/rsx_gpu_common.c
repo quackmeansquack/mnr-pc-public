@@ -49,7 +49,23 @@ float rsxc_res_scale(void) {
     }
     return res_scale;
 }
-int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f; }   /* the emitters: fragment programs scale wpos */
+/* MNR_GAME_AA=0: the game's own 2x anti-aliasing off. The main scene is drawn into a 2560x720 target (two samples
+ * across per pixel) and filtered down to 1280x720; that target is kept only 1280 wide (times the scale above), so the
+ * scene costs half the pixels. It is read back by normalised coordinates like any scaled target, so the filter pass
+ * just reads each pixel twice. For slow graphics chips: edges get more jagged (FXAA can smooth them). */
+static int game_aa = -1;
+static int rsxc_game_aa(void) {
+    if (game_aa < 0) { const char *e = getenv("MNR_GAME_AA"); game_aa = !(e && e[0] == '0'); if (!game_aa) printf("[gpu] the game's 2x anti-aliasing off\n"); }
+    return game_aa;
+}
+int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f || !rsxc_game_aa(); }   /* the emitters: fragment programs scale wpos */
+void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph) {
+    float S = rsxc_res_scale(), sx = S;
+    int main = !swizzled && h == 720 && (w == 1280 || w == 2560);
+    if (main && w == 2560 && !rsxc_game_aa()) sx = S * 0.5f;
+    *pw = main && sx != 1.0f ? (uint32_t)(w * sx + 0.5f) : w;
+    *ph = main && S != 1.0f ? (uint32_t)(h * S + 0.5f) : h;
+}
 
 /* ------------------------------------------------------------------ surface formats and pixels */
 int rsxc_color_format(uint32_t f) {
@@ -364,9 +380,13 @@ uint32_t rsxc_to_list(unsigned prim, const uint32_t *e, uint32_t n, int *topo) {
 #define FPC_SLOTS 1024
 static struct { uint64_t hash; int n; uint32_t nins; uint8_t *ins; fp_insn_t *prog; } fpc[FPC_SLOTS];
 static long fpc_hit, fpc_miss;
+/* the instruction hash of the program rsxc_fp_cached read last: rsxc_fp_key mixes the same words from the same seed, so
+ * for that program it starts from this instead of reading and mixing them again (both on the RSX thread) */
+static uint32_t fpk_addr; static int fpk_n = -1; static uint64_t fpk_h;
+#define FPK_SEED (RSXC_FNV_BASIS ^ 0x5053)
 int rsxc_fp_cached(uint32_t addr, const fp_insn_t **out) {
     static uint8_t ins[FP_MAX_INSNS * 16]; static uint32_t coff[FP_MAX_INSNS]; static int cidx[FP_MAX_INSNS];
-    uint32_t a = addr, ni = 0; int n = 0, nc = 0; uint64_t h = RSXC_FNV_BASIS;
+    uint32_t a = addr, ni = 0; int n = 0, nc = 0; uint64_t h = FPK_SEED;
     while (n < FP_MAX_INSNS) {
         const uint8_t *p = gp(a);
         uint32_t d = ld_u32(a), s0 = ld_u32(a + 4), s1 = ld_u32(a + 8), s2 = ld_u32(a + 12);
@@ -386,7 +406,7 @@ int rsxc_fp_cached(uint32_t addr, const fp_insn_t **out) {
         fp_insn_t *prog = fpc[slot].prog;
         for (int k = 0; k < nc; k++)   /* this copy's constants, halfword-swapped as fp_decode reads them */
             for (int j = 0; j < 4; j++) { uint32_t v = ld_u32(coff[k] + 4 * j); v = v >> 16 | v << 16; memcpy(&prog[cidx[k]].constant[j], &v, 4); }
-        fpc_hit++; *out = prog; return fpc[slot].n;
+        fpc_hit++; *out = prog; fpk_addr = addr; fpk_n = n; fpk_h = h; return fpc[slot].n;
     }
     fpc_miss++;
     if (!fpc[slot].prog) fpc[slot].prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS);
@@ -394,6 +414,7 @@ int rsxc_fp_cached(uint32_t addr, const fp_insn_t **out) {
     free(fpc[slot].ins); fpc[slot].ins = malloc(ni ? ni : 1); memcpy(fpc[slot].ins, ins, ni);
     fpc[slot].hash = h; fpc[slot].nins = ni; fpc[slot].n = m;
     if (m != n) fpc[slot].prog = fpc[slot].prog, fpc[slot].nins = 0;   /* scan and decode disagree: never reuse this slot's entry */
+    fpk_addr = addr; fpk_n = m == n ? n : -1; fpk_h = h;
     *out = fpc[slot].prog; return m;
 }
 /* Only the units the fragment program samples: a unit left enabled but unused is never read by the RSX, but setting it
@@ -500,13 +521,16 @@ uint64_t rsxc_vp_key(uint32_t start, uint32_t end) {
     return rsxc_hash64(&rsx_vp[start], (end - start + 1) * 16, rsxc_fnv(&start, 4, RSXC_FNV_BASIS)) | 1;
 }
 uint64_t rsxc_fp_key(uint32_t fp_addr, const fp_insn_t *prog, int n, uint32_t ctl, const uint8_t dims[16]) {
-    uint64_t key = RSXC_FNV_BASIS ^ 0x5053;
+    uint64_t key = FPK_SEED;
     uint32_t a = fp_addr;
+    static int check = -1; if (check < 0) check = getenv("MNR_FPKEY_VERIFY") != NULL;
+    if (fp_addr == fpk_addr && n == fpk_n && !check) key = fpk_h, n = 0;   /* (the loop below would give the same) */
     for (int i = 0; i < n; i++) {   /* (a word-wise mix: the byte-wise FNV of every draw's program showed in race profiles) */
         uint64_t w[2]; memcpy(w, gp(a), 16);
         key = (key ^ w[0]) * 0x9E3779B97F4A7C15ull; key ^= key >> 29; key = (key ^ w[1]) * 0x9E3779B97F4A7C15ull; key ^= key >> 29;
         a += prog[i].has_const ? 32 : 16;
     }
+    if (check && fp_addr == fpk_addr && n == fpk_n && key != fpk_h) { static int k; if (k++ < 10) printf("[gpu] fp key mismatch at 0x%08x\n", fp_addr); }
     key = rsxc_fnv(&ctl, 4, rsxc_fnv(dims, 16, key)) & ~1ull;
     return key ? key : 2;
 }

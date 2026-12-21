@@ -143,7 +143,9 @@ public static class GameRunner
         if (s.Mute) env["MNR_MUTE"] = "1";
         if (s.DetailedLog) { env["MNR_GAME_LOG"] = "1"; env["MNR_SAVEDATA_LOG"] = "1"; }
         if (!s.UseController) env["MNR_NO_XINPUT"] = "1";
-        if (s.Resolution > 720) env["MNR_RESOLUTION"] = s.Resolution.ToString();   // graphics (rsx_d3d.c)
+        if (s.Resolution != 720 && s.Resolution >= 360) env["MNR_RESOLUTION"] = s.Resolution.ToString();   // graphics (rsx_d3d.c; below 720: a smaller main scene)
+        if (s.Detail is 1 or 2) env["MNR_LOW_DETAIL"] = s.Detail.ToString();   // split-screen detail in single player (host.c)
+        if (!s.GameAa) env["MNR_GAME_AA"] = "0";   // the main scene at 1280 wide, not 2560 (rsx_gpu_common.c)
         if (s.Anisotropy > 1) env["MNR_ANISO"] = s.Anisotropy.ToString();
         if (s.Fxaa) env["MNR_FXAA"] = "1";
         if (s.FieldOfView != 0) env["MNR_FOV"] = s.FieldOfView.ToString(System.Globalization.CultureInfo.InvariantCulture);   // cameras (host.c fov_adjust)

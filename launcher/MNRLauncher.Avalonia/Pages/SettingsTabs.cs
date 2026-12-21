@@ -132,15 +132,32 @@ public class GraphicsSettings : SettingsSection
     protected override void Build()
     {
         Heading("Graphics");
-        Card("Resolution", "The 3D scene and HUD are drawn at this size and fitted to the window. Above your screen's size it works as anti-aliasing. Higher needs more from the graphics card.",
-             Choice(new[] { ("720p (as on the console)", 720), ("1080p", 1080), ("1440p", 1440), ("4K (2160p)", 2160) }, S.Resolution, v => S.Resolution = v));
-        Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost. Text in the HUD gets slightly softer.", Toggle(S.Fxaa, v => S.Fxaa = v));
+        var cur = GraphicsPresets.Current(S);
+        var presets = GraphicsPresets.All.Select(p => (p.Name, p.Name)).ToList();
+        if (cur == null) presets.Add(("Custom", ""));
+        Card("Preset", (cur?.Description ?? "Your own mix of the settings below.") + " Picking one sets the settings below (and the frame rate); you can still change them one by one.",
+             Choice(presets, cur?.Name ?? "", v =>
+             {
+                 var p = Array.Find(GraphicsPresets.All, x => x.Name == v);
+                 if (p == null || Loading) return;
+                 GraphicsPresets.Apply(S, p); S.Save();
+                 Avalonia.Threading.Dispatcher.UIThread.Post(Refresh);   // (after this selection event: the page is rebuilt)
+             }));
+        Card("Resolution", "The 3D scene and HUD are drawn at this size and fitted to the window. Above your screen's size it works as anti-aliasing; below 720p it is for slow graphics chips (the picture and text get blurrier).",
+             Choice(new[] { ("360p (very low)", 360), ("540p (low)", 540), ("720p (as on the console)", 720), ("1080p", 1080), ("1440p", 1440), ("4K (2160p)", 2160) }, S.Resolution, v => { S.Resolution = v; Changed(); }));
+        Card("Detail", "Lower uses the game's own split-screen detail in single player: no shadows or grass, no motion blur, shorter draw distance.",
+             Choice(new[] { ("Full (as on the console)", 0), ("Low (two-player split-screen)", 1), ("Lowest (three-player split-screen)", 2) }, S.Detail, v => { S.Detail = v; Changed(); }, 260));
+        Card("The game's anti-aliasing", "The console's own 2x anti-aliasing. Off draws half the pixels, for slow graphics chips; edges get more jagged.",
+             Toggle(S.GameAa, v => { S.GameAa = v; Changed(); }));
+        Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost. Text in the HUD gets slightly softer.", Toggle(S.Fxaa, v => { S.Fxaa = v; Changed(); }));
         Card("Texture filtering", "Anisotropic filtering keeps roads and ground sharp at a distance.",
-             Choice(new[] { ("Off (as on the console)", 0), ("2x", 2), ("4x", 4), ("8x", 8), ("16x", 16) }, S.Anisotropy, v => S.Anisotropy = v));
+             Choice(new[] { ("Off (as on the console)", 0), ("2x", 2), ("4x", 4), ("8x", 8), ("16x", 16) }, S.Anisotropy, v => { S.Anisotropy = v; Changed(); }));
         Card("Field of view", "Widens the race camera and the other game cameras (photo mode's too). The race camera is normally 95 to 105 degrees, wider at speed. The minimap and cutscenes keep theirs.",
              Choice(new[] { ("As on the console", 0), ("+5 degrees", 5), ("+10 degrees", 10), ("+15 degrees", 15), ("+20 degrees", 20), ("+30 degrees", 30) }, S.FieldOfView, v => S.FieldOfView = v));
         Note("Changes apply the next time the game starts.");
     }
+    // a setting changed by hand: the preset box follows (it may now read Custom)
+    void Changed() { if (!Loading) Avalonia.Threading.Dispatcher.UIThread.Post(() => { S.Save(); Refresh(); }); }
 }
 
 /// <summary>Audio and voice tab: mute, volume, voice codec, microphone and push-to-talk.</summary>

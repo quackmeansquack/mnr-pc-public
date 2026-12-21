@@ -586,8 +586,7 @@ static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, 
         if (victim->tex) { wb_why = 4; surf_writeback(victim); surf_free(victim); }
         s = victim;
         s->addr = addr; s->depth = depth; s->rsx_fmt = rsx_fmt; s->w = w; s->h = h; s->pitch = pitch; s->aa_x = aax; s->aa_y = aay; s->swizzled = swizzled;
-        {   float S = rsxc_res_scale(); int big = S != 1.0f && !swizzled && h == 720 && (w == 1280 || w == 2560);
-            s->pw = big ? (uint32_t)(w * S + 0.5f) : w; s->ph = big ? (uint32_t)(h * S + 0.5f) : h; }
+        rsxc_target_size(w, h, swizzled, &s->pw, &s->ph);   /* larger or smaller for the main scene (MNR_RESOLUTION, MNR_GAME_AA) */
         D3D11_TEXTURE2D_DESC d = {s->pw, s->ph, 1, 1, 0, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
         if (depth) {
             d.Format = rsx_fmt == 1 ? DXGI_FORMAT_R16_TYPELESS : DXGI_FORMAT_R24G8_TYPELESS;
@@ -933,13 +932,15 @@ static ID3D11ShaderResourceView *tex_srv(int u, const rsx_texinfo_t *ti, uint32_
     }
     uint64_t g = wrote ? rsx_range_gen_now(ti->addr, ti->bytes) : rsx_range_gen(ti->addr, ti->bytes);
     dtex_t *hit = NULL, *victim = &dtex[0];
-    static uint16_t dlast[4096];   /* last entry per (address, format, size): most lookups hit it */
+    static uint16_t dlast[4096][2];   /* the last two entries per (address, format, size) bucket: most lookups hit one (two textures
+                                       * sharing a bucket and used in turn made every lookup scan all of dtex) */
     unsigned dh = ((ti->addr >> 7) ^ (ti->addr >> 19) ^ ti->fmt * 31u ^ ti->w * 7u ^ ti->h) & 4095;
 #define DTEX_MATCH(t) ((t)->tex && (t)->addr == ti->addr && (t)->fmt == ti->fmt && (t)->w == ti->w && (t)->h == ti->h && (t)->pitch == ti->pitch && (t)->linear == ti->linear && (t)->levels == ti->levels)
-    if (DTEX_MATCH(&dtex[dlast[dh]])) hit = &dtex[dlast[dh]];
+    if (DTEX_MATCH(&dtex[dlast[dh][0]])) hit = &dtex[dlast[dh][0]];
+    else if (DTEX_MATCH(&dtex[dlast[dh][1]])) { hit = &dtex[dlast[dh][1]]; uint16_t t0 = dlast[dh][0]; dlast[dh][0] = dlast[dh][1]; dlast[dh][1] = t0; }
     else for (int i = 0; i < NDTEX; i++) {
         dtex_t *t = &dtex[i];
-        if (DTEX_MATCH(t)) { hit = t; dlast[dh] = (uint16_t)i; break; }
+        if (DTEX_MATCH(t)) { hit = t; dlast[dh][1] = dlast[dh][0]; dlast[dh][0] = (uint16_t)i; break; }
         if (!t->tex) { if (victim->tex) victim = t; }
         else if (victim->tex && t->last_use < victim->last_use) victim = t;
     }
@@ -978,7 +979,7 @@ static ID3D11ShaderResourceView *tex_srv(int u, const rsx_texinfo_t *ti, uint32_
     if (hit && g <= hit->gen) { hit->last_use = ++use_clock; texlog(ti, "cached", g, hit->gen); return hit->srv; }
     texlog(ti, hit ? "reload" : "new", g, hit ? hit->gen : 0);
     if (!hit) {
-        hit = victim; dlast[dh] = (uint16_t)(victim - dtex);
+        hit = victim; dlast[dh][1] = dlast[dh][0]; dlast[dh][0] = (uint16_t)(victim - dtex);
         if (hit->tex) { ID3D11ShaderResourceView_Release(hit->srv); ID3D11Texture2D_Release(hit->tex); }
         memset(hit, 0, sizeof *hit);
         hit->addr = ti->addr; hit->fmt = ti->fmt; hit->w = ti->w; hit->h = ti->h; hit->pitch = ti->pitch; hit->linear = ti->linear; hit->isf = ti->is_float;

@@ -641,9 +641,7 @@ static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, 
         if (victim->im.img) { wb_why = 4; surf_writeback(victim); surf_free(victim); }
         s = victim;
         s->addr = addr; s->depth = (uint32_t)depth; s->rsx_fmt = rsx_fmt; s->w = w; s->h = h; s->pitch = pitch; s->aa_x = aax; s->aa_y = aay; s->swizzled = (uint32_t)swizzled;
-        {   /* MNR_RESOLUTION: the main scene's targets (1280x720, 2560x720 with AA) larger (rsx_d3d.c) */
-            float S = rsxc_res_scale(); int big = S != 1.0f && !swizzled && h == 720 && (w == 1280 || w == 2560);
-            s->pw = big ? (uint32_t)(w * S + 0.5f) : w; s->ph = big ? (uint32_t)(h * S + 0.5f) : h; }
+        rsxc_target_size(w, h, swizzled, &s->pw, &s->ph);   /* MNR_RESOLUTION, MNR_GAME_AA: the main scene's targets (1280x720, 2560x720 with AA) (rsx_gpu_common.c) */
         s->uid = ++uid_clock;
         VkFormat f = depth ? (rsx_fmt == 1 ? VK_FORMAT_D16_UNORM : vk.d24) : color_vk(rsx_fmt);
         VkImageUsageFlags u = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -982,13 +980,15 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
     for (int i = 0, k = wb_sort(wv, wn); i < k; i++) { wb_why = 7; surf_writeback(wv[i]); wrote = 1; }
     uint64_t g = wrote ? rsx_range_gen_now(ti->addr, ti->bytes) : rsx_range_gen(ti->addr, ti->bytes);
     dtex_t *hit = NULL, *victim = &dtex[0];
-    static uint16_t dlast[4096];
+    static uint16_t dlast[4096][2];   /* the last two entries per (address, format, size) bucket: most lookups hit one (two textures
+                                       * sharing a bucket and used in turn made every lookup scan all of dtex) */
     unsigned dh = ((ti->addr >> 7) ^ (ti->addr >> 19) ^ ti->fmt * 31u ^ ti->w * 7u ^ ti->h) & 4095;
 #define DTEX_MATCH(t) ((t)->im.img && (t)->addr == ti->addr && (t)->fmt == ti->fmt && (t)->w == ti->w && (t)->h == ti->h && (t)->pitch == ti->pitch && (t)->linear == ti->linear && (t)->levels == (ti->levels ? ti->levels : 1))
-    if (DTEX_MATCH(&dtex[dlast[dh]])) hit = &dtex[dlast[dh]];
+    if (DTEX_MATCH(&dtex[dlast[dh][0]])) hit = &dtex[dlast[dh][0]];
+    else if (DTEX_MATCH(&dtex[dlast[dh][1]])) { hit = &dtex[dlast[dh][1]]; uint16_t t0 = dlast[dh][0]; dlast[dh][0] = dlast[dh][1]; dlast[dh][1] = t0; }
     else for (int i = 0; i < NDTEX; i++) {
         dtex_t *t = &dtex[i];
-        if (DTEX_MATCH(t)) { hit = t; dlast[dh] = (uint16_t)i; break; }
+        if (DTEX_MATCH(t)) { hit = t; dlast[dh][1] = dlast[dh][0]; dlast[dh][0] = (uint16_t)i; break; }
         if (!t->im.img) { if (victim->im.img) victim = t; }
         else if (victim->im.img && t->last_use < victim->last_use) victim = t;
     }
@@ -1007,7 +1007,7 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
     }
     if (hit && g <= hit->gen) { hit->last_use = ++use_clock; return &hit->im; }
     if (!hit) {
-        hit = victim; dlast[dh] = (uint16_t)(victim - dtex);
+        hit = victim; dlast[dh][1] = dlast[dh][0]; dlast[dh][0] = (uint16_t)(victim - dtex);
         vki_destroy(&hit->im);
         memset(hit, 0, sizeof *hit);
         hit->addr = ti->addr; hit->fmt = ti->fmt; hit->w = ti->w; hit->h = ti->h; hit->pitch = ti->pitch; hit->linear = ti->linear; hit->isf = ti->is_float;
