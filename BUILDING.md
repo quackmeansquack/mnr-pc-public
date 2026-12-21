@@ -56,8 +56,8 @@ From `re/recomp` (on Linux and macOS, `python3`):
 python -I build.py --game v111 --regen --lto --pgo-use ../mnr_race.profdata
 ```
 
-The result is `out_v111/mnr.exe` on Windows, `out_v111_linux/mnr` on Linux and `out_v111_linux_arm64/mnr`, `out_v111_macos_arm64/mnr` or `out_v111_macos_x64/mnr` for the other
-targets. The first build takes about 10 to 30 minutes on a desktop PC:
+The result is `out_v111/mnr.exe` on Windows and `out_v111_linux/mnr` on Linux; the other targets' folders end in
+`_linux_arm64`, `_macos_arm64` and `_macos_x64`. The first build takes about 10 to 30 minutes on a desktop PC:
 
 1. `ppu2c.py` translates EBOOT.elf to C (`recomp_*.c` in the output folder, about 150 MB);
 2. `spu2c.py` translates the SPU programs (first build only, or with `--spu`);
