@@ -21,7 +21,7 @@ namespace MNRLauncher.Core;
 /// stay in the release that first uploaded them). The launcher compares the manifest with the disk and downloads only
 /// the packs holding missing or changed files, one at a time (temporary space: one pack). The launcher itself is the
 /// "launchers" entry of this platform (older manifests: the "launcher" entry, Windows only): a newer one is swapped in
-/// and restarted. On Linux the asset is a .tar.gz (launcher, .desktop file, icon); only its binary replaces the running one. Published by re\scripts\publish_release.py.
+/// and restarted. On Linux the asset is a .tar.gz (launcher, .desktop file, icon); only its binary replaces the running one. Published by launcher/publish_public.py.
 ///
 /// Access: a GitHub token with read access to the repository (fine-grained, "Contents: read-only"), kept with the
 /// repository name in github.json in the launcher's config folder (Paths.ConfigDir: %APPDATA%\MNRLauncher, ~/.config/MNRLauncher),

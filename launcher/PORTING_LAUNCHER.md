@@ -1,5 +1,10 @@
 # Porting the launcher to Avalonia (Windows and Linux)
 
+> **History.** The port is finished: the Avalonia launcher replaced the WPF one on Windows and Linux, and
+> `launcher/MNRLauncher` (WPF) has been deleted. This is the design document it was done from, kept because code comments
+> refer to its sections; "today" and "unchanged" below mean the time of the port. To build the launcher, see
+> [BUILDING.md](../BUILDING.md).
+
 Step 5.1 of the Linux port: the design, the contracts, and the split of the remaining work.
 
 **Decided with the user:** one launcher for both systems, written with **Avalonia (Fluent theme)**, replacing the

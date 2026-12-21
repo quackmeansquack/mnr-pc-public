@@ -32,13 +32,13 @@ void rsxc_droplog(const char *why, unsigned prim, uint32_t nelems, uint32_t extr
 
 /* ------------------------------------------------------------------ selection (rsx_gpu_common.c) */
 /* 1: draws, clears, blits, reports and presents go to the backend; 0: the software renderer (rsx_render.c, the
- * present.c / present_sdl.c window); -1: not decided yet. Windows: -1 until rsx_gpu_select (GPU unless MNR_RSX=sw).
- * Linux: 0 until rsx_vk.c exists (then -1, same switch). Read without a lock: decided once, on the RSX thread. */
+ * present.c / present_sdl.c window); -1: not decided yet, until rsx_gpu_select (GPU unless MNR_RSX=sw). Read without a
+ * lock: decided once, on the RSX thread. */
 extern int rsx_use_gpu;
 int rsx_gpu_select(void);   /* decides rsx_use_gpu if still -1 (MNR_RSX=sw: software); returns it */
 
 /* ------------------------------------------------------------------ front end -> backend (rsx_d3d.c / rsx_vk.c)
- * On Linux rsx_gpu_common.c has weak no-op versions of these until rsx_vk.c defines them. Every one must be safe to
+ * rsx_gpu_common.c has weak no-op versions of these for a build without a backend. Every one must be safe to
  * call before rsx_gpu_init / after a failed init (do nothing; draw/clear/blit return 0). */
 
 /* Create the device and swap chain for the window, on the RSX thread (which becomes the context owner), before any other

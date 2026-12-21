@@ -1,5 +1,4 @@
-// PORTED COPY (5.2c): case-sensitivity audit (PORTING_LAUNCHER.md 1.1). Differences from launcher/MNRLauncher/Core/PkgInstaller.cs are
-// the lines marked "PORT:"; keep both in step until the cut-over.
+// Lines marked "PORT:" are where file names had to become case-sensitive for Linux (PORTING_LAUNCHER.md 1.1).
 using System;
 using System.Collections.Generic;
 using System.IO;

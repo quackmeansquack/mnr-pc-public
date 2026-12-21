@@ -1,5 +1,4 @@
-// PORTED COPY (5.2c): case-sensitivity audit (PORTING_LAUNCHER.md 1.1). Differences from launcher/MNRLauncher/Core/CreationSync.cs are
-// the lines marked "PORT:"; keep both in step until the cut-over.
+// Lines marked "PORT:" are where file names had to become case-sensitive for Linux (PORTING_LAUNCHER.md 1.1).
 namespace MNRLauncher.Core;
 
 /// <summary>Synchronizes published creations (Local/Upload/Download folders) with the currently selected server.

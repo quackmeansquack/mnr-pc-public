@@ -1,9 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- The launcher for Windows and Linux (Avalonia, Fluent theme). Replaces launcher/MNRLauncher (WPF) once it reaches
-       parity; see launcher/PORTING_LAUNCHER.md. Builds MNRLauncher(.exe), like the WPF launcher, so the updater and
-       publish_release.py keep their file names.
-       Publish: dotnet publish -c Release -r win-x64|linux-x64 -p:Edition=Public -->
+  <!-- The launcher for Windows, Linux and macOS (Avalonia, Fluent theme). Builds MNRLauncher(.exe): the updater and
+       publish_release.py rely on that name.
+       Publish: dotnet publish -c Release -r win-x64|linux-x64|linux-arm64 -p:Edition=Public -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
@@ -31,7 +30,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- the WPF launcher's icon and the game's fonts, shared (not copied) until the WPF project goes -->
+    <!-- the icon and the title and body fonts -->
     <AvaloniaResource Include="Assets\app.ico" />
     <AvaloniaResource Include="Assets\Fonts\ModNationTitle.ttf" />
     <AvaloniaResource Include="Assets\Fonts\ModNationBody.ttf" />

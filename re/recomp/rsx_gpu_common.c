@@ -819,7 +819,7 @@ uint32_t rsx_gpu_zpass_read_at(uint32_t addr) {
     return v;
 }
 
-/* ------------------------------------------------------------------ no backend (Linux until rsx_vk.c) */
+/* ------------------------------------------------------------------ no backend */
 #ifndef _WIN32
 /* Weak: rsx_vk.c's definitions replace these at link time. With rsx_use_gpu 0 only flush_range and lazy_service (host.c,
  * unconditional, cheap) are ever reached. */
