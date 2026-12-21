@@ -58,11 +58,56 @@ static int rsxc_game_aa(void) {
     if (game_aa < 0) { const char *e = getenv("MNR_GAME_AA"); game_aa = !(e && e[0] == '0'); if (!game_aa) printf("[gpu] the game's 2x anti-aliasing off\n"); }
     return game_aa;
 }
-int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f || !rsxc_game_aa(); }   /* the emitters: fragment programs scale wpos */
+/* MNR_ASPECT=<w:h or ratio> (21:9, 32:9, 2.37...): a screen wider than 16:9. The main scene's targets are drawn that
+ * much wider (still 1280x720 to the game, like the scale above but across only), the game's camera is told the wider
+ * shape (host.c) and the picture is shown at that shape. 16:9 or narrower: off. */
+static float aspect = -1;
+float rsxc_aspect(void) {
+    if (aspect < 0) {
+        const char *e = getenv("MNR_ASPECT"), *r = getenv("MNR_RSX"); float a = 0;
+        if (r && !strcmp(r, "sw")) e = NULL;   /* (the software renderer draws the console's 16:9 only) */
+        if (e) { const char *col = strchr(e, ':'); a = col ? (float)atof(e) / (float)atof(col + 1) : (float)atof(e); }
+        aspect = a > 16.0f / 9.0f + 0.01f && a <= 4.0f ? a : 16.0f / 9.0f;
+        if (aspect != 16.0f / 9.0f) printf("[gpu] wide screen: aspect %.3f, main scene %.2fx wider\n", aspect, rsxc_wide());
+    }
+    return aspect;
+}
+float rsxc_wide(void) { return rsxc_aspect() * 9.0f / 16.0f; }
+/* The menus and HUD (the game's Flash UI) are laid out for 16:9: drawn across a wider screen they'd stretch. Their
+ * vertex program maps twips to the screen with two constant rows (o[0].x = v[0] . c[263], y from c[264], c[262].x a
+ * flag); on a widened target such a draw keeps a 16:9 area in the middle (the viewport's x scale over the wide factor,
+ * same centre). Everything else (the 3D scene, full-screen passes) uses the whole width. */
+static int vp_is_ui(uint32_t start) {
+    static uint32_t gen = 0xFFFFFFFF, st = 0xFFFFFFFF; static int ui;
+    if (gen == rsx_vp_gen_pub && st == start) return ui;
+    gen = rsx_vp_gen_pub; st = start; ui = 0;
+    int x263 = 0, f262 = 0;
+    for (uint32_t i = start; i < 512; i++) {
+        vp_insn_t in; char b[256];
+        vp_decode(rsx_vp[i], &in); vp_disasm(&in, b, sizeof b);
+        if (strstr(b, "o[0].x, v[0].xyzw, c[263]")) x263 = 1;
+        if (strstr(b, "c[262].xxxx")) f262 = 1;
+        if (in.end) break;
+    }
+    return ui = x263 && f262;
+}
+float rsxc_ui_xscale(uint32_t vp_start, float sx, float sy) {
+    float W = rsxc_wide();
+    if (W == 1.0f || !(sx > sy * 1.01f) || !vp_is_ui(vp_start)) return 1.0f;
+    static int off = -1; if (off < 0) off = getenv("MNR_WIDE_UI_STRETCH") != NULL;   /* debug: the UI stretched across */
+    return off ? 1.0f : 1.0f / W;
+}
+void rsxc_ui_clip(float xs, float full_w, int *x0, int *x1) {   /* a scissor's x range cut to the middle xs of full_w */
+    int l = (int)(full_w * (1.0f - xs) * 0.5f), r = (int)(full_w * (1.0f + xs) * 0.5f + 0.999f);
+    if (*x0 < l) *x0 = l;
+    if (*x1 > r) *x1 = r;
+    if (*x1 < *x0) *x1 = *x0;
+}
+int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f || !rsxc_game_aa() || rsxc_wide() != 1.0f; }   /* the emitters: fragment programs scale wpos */
 void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph) {
-    float S = rsxc_res_scale(), sx = S;
+    float S = rsxc_res_scale(), sx = S * rsxc_wide();
     int main = !swizzled && h == 720 && (w == 1280 || w == 2560);
-    if (main && w == 2560 && !rsxc_game_aa()) sx = S * 0.5f;
+    if (main && w == 2560 && !rsxc_game_aa()) sx *= 0.5f;
     *pw = main && sx != 1.0f ? (uint32_t)(w * sx + 0.5f) : w;
     *ph = main && S != 1.0f ? (uint32_t)(h * S + 0.5f) : h;
 }

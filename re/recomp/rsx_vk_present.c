@@ -353,16 +353,16 @@ void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_m
     int win = vk_present_extent(&W, &H), shot = bbshot_wanted(rsx_flips);
     if (!win) {   /* no window (headless, minimised): composed only for a picture shot */
         if (!shot) { vk_submit(0); return; }   /* (the frame's work still goes to the GPU) */
-        W = sw > 1280 ? sw : 1280; H = W * 9 / 16;
+        W = sw > 1280 ? sw : 1280; H = (uint32_t)(W / rsxc_aspect() + 0.5f);
     }
     if (!pres_init()) { vk_submit(0); return; }
     if (!comp.img || comp.w != W || comp.h != H) {
         vki_destroy(&comp);
         if (!vki_create(&comp, VK_FORMAT_R8G8B8A8_UNORM, W, H, 1, 1, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) { vk_submit(0); return; }
     }
-    /* the 16:9 picture as large as fits, centred (black bars on other shapes of screen) */
-    float vw = (float)W, vh = (float)H;
-    if (vw * 9 > vh * 16) vw = vh * 16 / 9; else vh = vw * 9 / 16;
+    /* the 16:9 picture (MNR_ASPECT: wider) as large as fits, centred (black bars on other shapes of screen) */
+    float vw = (float)W, vh = (float)H, ar = rsxc_aspect();
+    if (vw > vh * ar) vw = vh * ar; else vh = vw / ar;
     float vx = ((float)W - vw) / 2, vy = ((float)H - vh) / 2;
     float ox = 0, oy = 0, hx = 0, hy = 0;
     int osk = ovl_init() && osk_prepare(vx, vy, vw, vh, &ox, &oy);   /* (uploads: before the pass) */

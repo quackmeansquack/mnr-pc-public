@@ -101,6 +101,10 @@ void rsx_gpu_zpass_poll(void);                  /* store finished counts (rsx_gp
  * (rsx_hlsl.c, rsx_glsl.c) then scale fragment-program window positions by the wps constant. */
 int rsx_gpu_res_scaled(void);
 float rsxc_res_scale(void);   /* the factor (1 = off) */
+float rsxc_aspect(void);      /* MNR_ASPECT: the picture's shape (16:9 = off) */
+float rsxc_wide(void);        /* that over 16:9: how much wider the main scene is drawn (1 = off) */
+float rsxc_ui_xscale(uint32_t vp_start, float sx, float sy);   /* a menu/HUD draw on a widened target: its viewport x scale factor */
+void rsxc_ui_clip(float xs, float full_w, int *x0, int *x1);   /* ... and its scissor, cut to that middle part */
 void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph);   /* a surface's texture size (scale, MNR_GAME_AA) */
 
 /* ------------------------------------------------------------------ stats (rsx_gpu_common.c; read and reset by rsx.c, host.c)

@@ -1446,6 +1446,15 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         dc.vscale[k] = u2f(REG(0x0A30 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
         dc.voff[k] = u2f(REG(0x0A20 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
     }
+    {   /* MNR_ASPECT: menus and HUD stay 16:9, in the middle, clipped to it (rsx_gpu_common.c) */
+        float uix = rt.sx != rt.sy ? rsxc_ui_xscale(REG(0x1EA0) & 511, rt.sx, rt.sy) : 1.0f;
+        if (uix != 1.0f) {
+            dc.vscale[0] *= uix;
+            D3D11_RECT r = bound_sc; int x0 = (int)r.left, x1 = (int)r.right;
+            rsxc_ui_clip(uix, rt.w * rt.sx, &x0, &x1); r.left = x0; r.right = x1;
+            if (memcmp(&r, &bound_sc, sizeof r)) { ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &r); bound_sc = r; }   /* (the next draw sets its own) */
+        }
+    }
     dc.surf[0] = (float)rt.w; dc.surf[1] = (float)rt.h;
     {   if (tgtlog_match(&rt))
             printf("[tgtlog] flip %ld draw into 0x%08x (%ux%u, rt %ux%u): %u verts, FP 0x%x, viewport scale (%g %g) offset (%g %g), clip x %d-%d y %d-%d, window 0x%x\n",
@@ -2366,9 +2375,9 @@ void rsx_gpu_present(uint32_t buffer) {
         }
         cw = bw; ch = bh;
     }
-    /* the 16:9 picture as large as fits, centred (black bars on other shapes of screen) */
-    float vw = (float)cw, vh = (float)ch;
-    if (vw * 9 > vh * 16) vw = vh * 16 / 9; else vh = vw * 9 / 16;
+    /* the 16:9 picture (MNR_ASPECT: wider) as large as fits, centred (black bars on other shapes of screen) */
+    float vw = (float)cw, vh = (float)ch, ar = rsxc_aspect();
+    if (vw > vh * ar) vw = vh * ar; else vh = vw / ar;
     D3D11_VIEWPORT vp = {((float)cw - vw) / 2, ((float)ch - vh) / 2, vw, vh, 0, 1};
     ID3D11RenderTargetView *rtv = back_rtv;
     ID3D11ShaderResourceView *none[16] = {0};

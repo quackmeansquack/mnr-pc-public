@@ -152,6 +152,8 @@ public class GraphicsSettings : SettingsSection
         Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost. Text in the HUD gets slightly softer.", Toggle(S.Fxaa, v => { S.Fxaa = v; Changed(); }));
         Card("Texture filtering", "Anisotropic filtering keeps roads and ground sharp at a distance.",
              Choice(new[] { ("Off (as on the console)", 0), ("2x", 2), ("4x", 4), ("8x", 8), ("16x", 16) }, S.Anisotropy, v => { S.Anisotropy = v; Changed(); }));
+        Card("Screen shape", "For ultrawide monitors: the race and the 3D scenes fill the whole width, while the menus and HUD keep the console's 16:9 shape in the middle. Pick your monitor's shape; fullscreen works best.",
+             Choice(new[] { ("16:9 (as on the console)", ""), ("21:9 (2560x1080, 5120x2160)", "64:27"), ("21:9 (3440x1440)", "43:18"), ("24:10 (3840x1600)", "12:5"), ("32:9 (3840x1080, 5120x1440)", "32:9") }, S.ScreenShape, v => S.ScreenShape = v, 260));
         Card("Field of view", "Widens the race camera and the other game cameras (photo mode's too). The race camera is normally 95 to 105 degrees, wider at speed. The minimap and cutscenes keep theirs.",
              Choice(new[] { ("As on the console", 0), ("+5 degrees", 5), ("+10 degrees", 10), ("+15 degrees", 15), ("+20 degrees", 20), ("+30 degrees", 30) }, S.FieldOfView, v => S.FieldOfView = v));
         Note("Changes apply the next time the game starts.");

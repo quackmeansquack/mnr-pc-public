@@ -64,6 +64,10 @@ public class Settings
     /// <summary>Degrees added to the game cameras' field of view (MNR_FOV): 0 = the game's own (race camera 95-105).</summary>
     public int FieldOfView { get; set; }
 
+    /// <summary>The screen's shape for wide monitors (MNR_ASPECT, e.g. "64:27"): "" = 16:9 as on the console. The 3D scene
+    /// fills the width; menus and the HUD stay 16:9 in the middle.</summary>
+    public string ScreenShape { get; set; } = "";
+
     // ==================== Online / Creation Sync ====================
     /// <summary>Server hostname for creation upload/download (CreationSync protocol).</summary>
     public string CreationsServer { get; set; } = "";

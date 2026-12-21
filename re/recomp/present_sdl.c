@@ -246,7 +246,13 @@ static int window_thread(void *p) {
     {   /* MNR_RESOLUTION: open at that size when it fits the display (fullscreen uses the display's own) */
         const char *e = getenv("MNR_RESOLUTION"); int rh = e ? atoi(e) : 0;
         SDL_Rect r;
-        if (rh > 720 && SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &r) && rh * 16 / 9 <= r.w && rh <= r.h - 80) { w = rh * 16 / 9; h = rh; }
+        int have = SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &r);
+        if (rh > 720 && have && rh * 16 / 9 <= r.w && rh <= r.h - 80) { w = rh * 16 / 9; h = rh; }
+        float ar = rsxc_aspect();   /* MNR_ASPECT: the wider shape, narrowed to fit the display */
+        if (ar > 16.0f / 9.0f) {
+            w = (int)(h * ar + 0.5f);
+            if (have && w > r.w - 40) { w = r.w - 40; h = (int)(w / ar + 0.5f); }
+        }
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (vulkan) flags |= SDL_WINDOW_VULKAN;

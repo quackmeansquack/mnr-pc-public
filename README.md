@@ -103,6 +103,8 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 - **Mods:** the launcher's Mods page imports mods (`.mnrmod`, `.zip` or PS3 `.pkg` mod packages) and sets their load
   order. To make your own, see [MODDING.md](MODDING.md).
 - **Field of view:** Settings > Graphics > Field of view widens the race camera and the game's other cameras.
+- **Ultrawide screens:** Settings > Graphics > Screen shape (21:9, 24:10 or 32:9). The race and the 3D scenes fill
+  the whole width; the menus and HUD keep the console's 16:9 shape in the middle. Off (16:9) by default.
 
 ## Extra race modes (experimental)
 

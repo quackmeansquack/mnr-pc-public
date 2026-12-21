@@ -497,6 +497,7 @@ sealed class CoreTests(string tmp)
         Check(GraphicsPresets.Current(new Settings()) == null, "presets: the defaults (30 fps, 720p, full detail) are Custom");
         Eq(GameRunner.Environment(new Settings { Resolution = 540, Detail = 2 }, [])["MNR_LOW_DETAIL"], "2", "runner: detail setting");
         Check(!GameRunner.Environment(new Settings { Resolution = 100 }, []).ContainsKey("MNR_RESOLUTION"), "runner: no resolution below 360");
+        Check(!env.ContainsKey("MNR_ASPECT"), "runner: 16:9 by default"); Eq(GameRunner.Environment(new Settings { ScreenShape = "64:27" }, [])["MNR_ASPECT"], "64:27", "runner: screen shape");
         Check(!env.ContainsKey("MNR_INPUT_CONFIG"), "runner: no input config before the Controls page saved one");
         ControlMap.Save(ControlMap.DefaultKeys());
         Eq(GameRunner.Environment(s, [])["MNR_INPUT_CONFIG"], ControlMap.File, "runner: input config once saved");

@@ -7663,9 +7663,10 @@ static void apply_patches(void) {
     const char *e = getenv("MNR_PATCHES");
     if (e) snprintf(path, sizeof path, "%s", e); else snprintf(path, sizeof path, "%s/patches/%s", mnr_root, G_PATCH_FILE);
     apply_patch_file(path);
-    {   /* MNR_ASPECT=<w/h> (experiment): the game's 16:9 aspect constant (0x7CD290, read by 0x7CD298) */
-        const char *a = getenv("MNR_ASPECT"); float v = a ? strtof(a, NULL) : 0;
-        if (v > 1.0f && v < 5.0f) { st_f32(0x7CD290, v); printf("[aspect] game aspect %.4f\n", v); }
+    {   /* MNR_ASPECT (wide screens, rsx_gpu_common.c): the game's 16:9 aspect constant (0x7CD290; 0x7CD298 returns it,
+         * or the 4:3 one at 0x7CD28C on a 4:3 TV), which the camera's projection and culling read */
+        float v = rsxc_aspect();
+        if (v > 16.0f / 9.0f) { st_f32(0x7CD290, v); printf("[aspect] game aspect %.4f\n", v); }
     }
     const char *m = getenv("MNR_MOD_PATCHES");   /* enabled mods' patches.txt (the launcher sets this), in load order */
     while (m && *m) {

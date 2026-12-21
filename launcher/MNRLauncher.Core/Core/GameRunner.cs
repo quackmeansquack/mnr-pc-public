@@ -121,7 +121,7 @@ public static class GameRunner
     /// - MNR_MUTE: Audio mute
     /// - MNR_GAME_LOG / MNR_SAVEDATA_LOG: Detailed logging
     /// - MNR_NO_XINPUT: Controller disable (also on Linux, where it switches the SDL gamepads off)
-    /// - MNR_RESOLUTION / MNR_ANISO / MNR_FXAA / MNR_FOV: Graphics settings and the cameras' field of view
+    /// - MNR_RESOLUTION / MNR_ANISO / MNR_FXAA / MNR_FOV / MNR_ASPECT: Graphics settings, the cameras' field of view, wide screens
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
     /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
@@ -148,6 +148,7 @@ public static class GameRunner
         if (!s.GameAa) env["MNR_GAME_AA"] = "0";   // the main scene at 1280 wide, not 2560 (rsx_gpu_common.c)
         if (s.Anisotropy > 1) env["MNR_ANISO"] = s.Anisotropy.ToString();
         if (s.Fxaa) env["MNR_FXAA"] = "1";
+        if (!string.IsNullOrWhiteSpace(s.ScreenShape)) env["MNR_ASPECT"] = s.ScreenShape.Trim();   // wide screens (rsx_gpu_common.c)
         if (s.FieldOfView != 0) env["MNR_FOV"] = s.FieldOfView.ToString(System.Globalization.CultureInfo.InvariantCulture);   // cameras (host.c fov_adjust)
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
         var (mods, patches) = ModManager.Environment(enabledMods);

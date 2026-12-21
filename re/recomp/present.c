@@ -96,6 +96,12 @@ static DWORD WINAPI window_thread(void *p) {
     {   /* MNR_RESOLUTION: open at that size when it fits the screen (fullscreen uses the screen's own) */
         const char *e = getenv("MNR_RESOLUTION"); int h = e ? atoi(e) : 0;
         if (h > 720 && h * 16 / 9 <= GetSystemMetrics(SM_CXSCREEN) && h <= GetSystemMetrics(SM_CYSCREEN) - 80) { r.right = h * 16 / 9; r.bottom = h; }
+        float ar = rsxc_aspect();   /* MNR_ASPECT: the wider shape, narrowed to fit the screen */
+        if (ar > 16.0f / 9.0f) {
+            int sw = GetSystemMetrics(SM_CXSCREEN) - 40;
+            r.right = (LONG)(r.bottom * ar + 0.5f);
+            if (r.right > sw) { r.right = sw; r.bottom = (LONG)(sw / ar + 0.5f); }
+        }
     }
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
     wnd = CreateWindowA("MNRWindow", "ModNation Racers (recompiled)", WS_OVERLAPPEDWINDOW | (p ? 0 : WS_VISIBLE),
