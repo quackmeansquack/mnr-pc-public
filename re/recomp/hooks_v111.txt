@@ -109,7 +109,7 @@ a59e0c prehook_game_printf pre
 6b2e20 prehook_rs_list_commit pre
 4e8c54 prehook_send_event_settings pre
 # GameStateKart_Race::OnNISComplete: a rolling-start race (Hot Lap) notes the karts' positions for a restart too (host.c)
-499ef8 prehook_nis_complete pre
+499ef8 hook_nis_complete native
 59da80 hook_kart_set_finished native
 59fce8 hook_force_finish_timer native
 59ec88 hook_event_score native

@@ -3846,7 +3846,8 @@ void hook_race_setup_list(ctx_t *c) {
 /* Time Trial and Hot Lap with no AI: the single-player AI count (value screen+0x178, labels "0".."12" at 0x13801F8,
  * lowest index +196 = 3, highest +200 = 11) can go down to 0 in those two race types. The list is built once, so the
  * screen's update (0x718190) keeps the lowest index in step with the race type (screen+392: 3 Time Trial, 4 Hot Lap),
- * putting a count under 3 back to 3 in the other types. */
+ * putting a count under 3 back to 3 in the other types. Score Attack (6) has no AI at all (0 to 0): the game keeps
+ * points only for players, so AI karts always had 0; single player is you against your own best score (see sa_race_start). */
 static uint32_t rs_ai_self, rs_ai_widget;   /* the UI thread only */
 static void race_setup_ai_find(uint32_t self) {
     rs_ai_self = rs_ai_widget = 0;
@@ -3864,10 +3865,14 @@ void prehook_race_setup_update(ctx_t *c) {
     uint32_t ring = self + 752, guard = 0, w = 0;   /* (still in this screen's list) */
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) if (n - 4 == rs_ai_widget) { w = rs_ai_widget; break; }
     if (!w || ld_u32(w + 188) != self + 0x178) return;
-    uint32_t type = ld_u32(self + 392), lo = (type == 3 || type == 4) ? 0 : 3;
-    if (ld_u32(w + 196) == lo) return;
-    st_u32(w + 196, lo);
+    uint32_t type = ld_u32(self + 392), lo = (type == 3 || type == 4 || type == 6) ? 0 : 3, hi = type == 6 ? 0 : 11;
+    if (ld_u32(w + 196) == lo && ld_u32(w + 200) == hi) return;
+    st_u32(w + 196, lo); st_u32(w + 200, hi);
     if (lo == 3 && ld_u32(self + 0x178) < 3) st_u32(self + 0x178, 3);
+    if (hi == 0) st_u32(self + 0x178, 0);
+    else if (ld_u32(self + 0x178) == 0 && lo == 3) st_u32(self + 0x178, 3);
+    {   ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15; c->r[3] = self; call_guest(c, 0x00718610u); *c = sv; }   /* (the screen's
+         * apply, as a change on the row does: the race takes the count from there) */
     static int nlog; if (nlog++ < 8) printf("[modes] race setup: AI count from %u (race type %u, now %u AI)\n", lo, type, ld_u32(self + 0x178));
 }
 
@@ -4413,6 +4418,9 @@ static uint32_t race_setup_now(ctx_t *c) {
     *c = sv;
     return s >= 0x10000 ? s : 0;
 }
+static void rolling_restore(void);
+static int sa_race;   /* a Score Attack race (its mode setup) */
+static void sa_race_start(ctx_t *c); static void sa_race_end(ctx_t *c);
 /* Hot Lap ghosts (see mnrHotLapSetup in lks_lua): sets the Lua global mnrHotLapGhosts while the Hot Lap setup runs, true
  * offline (game_online), not split screen, not career. MNR_HOTLAP_GHOSTS=0 turns them off. */
 static uint32_t hl_fin[64]; static int hl_nfin, hl_dnf;   /* Hot Lap: the race components finished this race; AI DNF'd */
@@ -4455,11 +4463,12 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
         pcst_mode(m);   /* status file */
         static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
         uint64_t now = plat_tick_ms64();
-        if (now - last > 5000) { lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); hl_nfin = 0; hl_dnf = 0; }
+        if (now - last > 5000) { rolling_restore(); lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); hl_nfin = 0; hl_dnf = 0; }
         last = now;
         if (!strncmp(m, "LastKartStanding", 16)) { lks_race = 1; lks_karts++; }
         else if (!strncmp(m, "HotSeat", 7)) { lks_race = 2; lks_karts++; }   /* Hot Lap: the same waiting and spectating */
         thug_race = !strncmp(m, "ThugRace", 8);
+        sa_race = !strncmp(m, "ScoreAttack", 11);
         tt_race = !strncmp(m, "TimeTrial", 9) || !strncmp(m, "HotSeat", 7);   /* (Hot Lap) */
         if (tt_race) tt_setup(c);
         if (!strncmp(m, "HotSeat", 7)) hotlap_ghosts_flag(c, L, name);
@@ -4841,11 +4850,35 @@ void prehook_nis_complete(ctx_t *c) {
         c->r[3] = comp; call_guest(c, 0x005A01B4u); n++;
         comp = next;
     }
+    c->r[3] = st; call_guest(c, 0x0048E9D4u);   /* and the rest of the restart snapshot, as that path does next */
     *c = sv;
     st_u8(st + 0x34, 0);
     static int nlog; if (nlog++ < 4) printf("[modes] rolling start: %d kart position(s) noted for a restart\n", n);
 }
+/* A restart comes back here too. The rolling-start path only starts the karts' clocks: after a restart the race
+ * never ended (Hot Lap went on lap after lap, no results) and the track map lost its road. A restart takes the
+ * standing-start path instead, as other races' restarts do: the karts at their noted positions, a countdown, then
+ * the race. The countdown's end reads the flag too, so it stays off until the race ends (rolling_restore, from the
+ * race end and a new race's setup). MNR_ROLLING_RESTART_FIX=0: as before. */
+static uint32_t rolling_off;   /* the race setup whose rolling-start flag a restart turned off */
+static void rolling_restore(void) { if (rolling_off) { st_u8(rolling_off + 0x2F4, 1); rolling_off = 0; } }
+void f_00499ef8_orig(ctx_t *restrict c);
+void hook_nis_complete(ctx_t *c) {
+    uint32_t st = (uint32_t)c->r[3];
+    uint32_t s = st >= 0x10000 ? ld_u32(st + 0x70) : 0;
+    int rolling = s >= 0x10000 && ld_u32(s + 0x1E4) == 1 && ld_u8(s + 0x2F4);
+    int restart = rolling && !ld_u8(st + 0x34);   /* (the positions were noted at the first start) */
+    static int fix = -1; if (fix < 0) { const char *e = getenv("MNR_ROLLING_RESTART_FIX"); fix = !(e && *e == '0'); }
+    prehook_nis_complete(c);
+    sa_race_start(c);
+    if (!restart || !fix) { f_00499ef8_orig(c); return; }
+    st_u8(s + 0x2F4, 0); rolling_off = s;
+    f_00499ef8_orig(c);
+    static int nlog; if (nlog++ < 8) printf("[modes] rolling start: a restart starts with a countdown (race stage %u)\n", ld_u32(st + 68));
+}
 void prehook_race_finished(ctx_t *c) {
+    rolling_restore();
+    sa_race_end(c);
     if (tt_race) { ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15; ghosts_without_data(c); *c = sv; }
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_HOTLAP_UPLOAD"); on = !(e && *e == '0') + (e && !strcmp(e, "any")); }
@@ -4907,6 +4940,7 @@ static uint32_t lks_hidden[64]; static int lks_nhidden;   /* render components h
 /* Character head portraits: the game opens <id>_<NAME>_HEAD_SMALL.PNG (128x128) for each racer as a race loads, from
  * DATA/ROM/CHARACTER or a creation folder; the paths are kept by the creation id (the file name's first 8 hex digits). */
 static plat_rwlock_t race_banner_lock = PLAT_RWLOCK_INIT;
+static struct { uint32_t at, serial; char title[96], detail[128]; } sa_ban;   /* the Score Attack banner (race_banner_lock) */
 static struct { uint32_t id; char path[PLAT_PATH_MAX]; } head_icons[96]; static int head_icon_n;
 static void head_icon_note(const char *hp) {
     size_t L = strlen(hp);
@@ -5052,6 +5086,7 @@ int race_banner(char *name, size_t cap, int *left, int *age) {
         if (!race_banners[i].at || (int32_t)(now - race_banners[i].at) < 0 || now - race_banners[i].at >= race_banners[i].len) continue;
         snprintf(name, cap, "#%d.%d", i, race_banners[i].serial); *left = race_banners[i].left; *age = (int)(now - race_banners[i].at); got = 1;
     }
+    if (!got && sa_ban.at && now - sa_ban.at < 5000u) { snprintf(name, cap, "#S.%u", sa_ban.serial); *left = 0; *age = (int)(now - sa_ban.at); got = 1; }   /* Score Attack */
     int nicons = head_icon_n;
     plat_rwlock_unlock_shared(&race_banner_lock);
     if (!got && trophy_banner(name, cap, age)) { *left = 0; got = 1; }   /* a trophy unlocked (trophy.c), after any race announcement */
@@ -5134,8 +5169,117 @@ static void banner_portrait(ovl_canvas *c, int x, int y, int d, const uint8_t *r
         }
     }
 }
+/* ------------------------------------------------------------------ Score Attack best scores */
+/* The game's own Score Attack target (a ghost of your best run, GameplayMaybePlaybackScoreAttackGhost) is switched off
+ * in the shipped game: that binding always answers false, so a Quick Race Score Attack had nothing to beat. Each
+ * profile keeps its best score per track in score_attack_best.txt next to its saves ("<track id> <points>" lines); a
+ * single-player offline Score Attack shows the best at the start and the result against it at the finish. */
+static char sa_path[PLAT_PATH_MAX];
+static uint32_t sa_track;   /* the race's track, 0 when this race doesn't count */
+static const char *sa_file(void) {
+    if (!*sa_path) {
+        const char *sd = getenv("MNR_SAVEDATA_DIR");
+        if (sd && *sd) snprintf(sa_path, sizeof sa_path, "%s" PSEP "score_attack_best.txt", sd);
+        else snprintf(sa_path, sizeof sa_path, "%s" PSEP "hdd0" PSEP "home" PSEP "00000001" PSEP "savedata" PSEP "score_attack_best.txt", mnr_root_dir());
+    }
+    return sa_path;
+}
+static long long sa_best_get(uint32_t track) {
+    FILE *f = fopen(sa_file(), "rb"); if (!f) return -1;
+    char ln[96]; long long best = -1;
+    while (fgets(ln, sizeof ln, f)) { unsigned t; long long v; if (sscanf(ln, "%u %lld", &t, &v) == 2 && t == track) best = v; }
+    fclose(f);
+    return best;
+}
+static void sa_best_set(uint32_t track, long long pts) {
+    const char *fn = sa_file();
+    char tmp[PLAT_PATH_MAX + 8]; snprintf(tmp, sizeof tmp, "%s.tmp", fn);
+    {   char dir[PLAT_PATH_MAX]; snprintf(dir, sizeof dir, "%s", fn); char *e = strrchr(dir, PLAT_SEP); if (e) { *e = 0; plat_mkdir(dir); } }
+    FILE *in = fopen(fn, "rb"), *out = fopen(tmp, "wb");
+    if (!out) { if (in) fclose(in); printf("[score] can't write %s\n", tmp); return; }
+    char ln[96];
+    if (in) { while (fgets(ln, sizeof ln, in)) { unsigned t; long long v; if (sscanf(ln, "%u %lld", &t, &v) == 2 && t != track) fprintf(out, "%u %lld\n", t, v); } fclose(in); }
+    fprintf(out, "%u %lld\n", track, pts);
+    int ok = fclose(out) == 0;
+    if (!ok || !plat_rename(tmp, fn)) printf("[score] can't replace %s\n", fn);
+}
+static void sa_fmt(char *b, size_t cap, long long v) {   /* 72176 -> "72,176" */
+    char t[32]; int n = snprintf(t, sizeof t, "%lld", v < 0 ? 0 : v), o = 0;
+    for (int i = 0; i < n && o < (int)cap - 1; i++) { if (i && (n - i) % 3 == 0 && o < (int)cap - 2) b[o++] = ','; b[o++] = t[i]; }
+    b[o] = 0;
+}
+static void sa_show(const char *title, const char *detail) {
+    plat_rwlock_lock(&race_banner_lock);
+    snprintf(sa_ban.title, sizeof sa_ban.title, "%s", title); snprintf(sa_ban.detail, sizeof sa_ban.detail, "%s", detail);
+    static uint32_t serial; sa_ban.serial = ++serial; uint32_t now = plat_tick_ms32(); sa_ban.at = now ? now : 1;
+    plat_rwlock_unlock(&race_banner_lock);
+}
+static uint32_t sa_me(ctx_t *c, uint32_t *setup) {   /* the one local player of an offline single-player race, else 0 */
+    (void)c; uint32_t me = 0; int locals = 0, remotes = 0;
+    for (int i = 0; i < 42; i++) { uint32_t p = lks_player(i); if (!p) continue; uint32_t t = ld_u32(p + 344); if (t == 1) { locals++; if (!me) me = p; } else if (t == 2) remotes++; }
+    uint32_t s = me ? ld_u32(me + 0x1E0) : 0;
+    static int nlog; if (getenv("MNR_SCORE_LOG") && nlog++ < 6) printf("[score] players: %d local, %d remote, setup 0x%08x offline %u\n", locals, remotes, s, s >= 0x10000 ? ld_u32(s + 0x1E4) : 0);
+    if (!me || locals != 1) return 0;
+    if (s < 0x10000 || ld_u32(s + 0x1E4) != 1) return 0;   /* (offline: a player list can still hold a remote player's entry) */
+    *setup = s; return me;
+}
+static void sa_race_start(ctx_t *c) {
+    static int off = -1; if (off < 0) { const char *e = getenv("MNR_SCORE_BEST"); off = e && *e == '0'; }
+    sa_track = 0;
+    if (off || !sa_race) return;
+    uint32_t setup = 0; int ok = sa_me(c, &setup) != 0;
+    uint32_t track = ok ? ld_u32(setup + 0x2D0) : 0;
+    if (!ok || (int32_t)track <= 0) {
+        static int nlog; if (nlog++ < 4) printf("[score] Score Attack: no best score kept (%s)\n", ok ? "no track id" : "not one local player offline");
+        return;
+    }
+    sa_track = track;
+    long long best = sa_best_get(track); char b[40], d[128]; sa_fmt(b, sizeof b, best);
+    if (best > 0) snprintf(d, sizeof d, "Your best on this track: %s points", b);
+    else snprintf(d, sizeof d, "No best score on this track yet: set one!");
+    sa_show("Score Attack", d);
+    printf("[score] Score Attack on track %u: best %lld\n", track, best);
+}
+static void sa_race_end(ctx_t *c) {
+    if (!sa_track || !sa_race) return;
+    uint32_t setup, me = sa_me(c, &setup); if (!me || ld_u32(setup + 0x2D0) != sa_track) return;
+    uint32_t track = sa_track; sa_track = 0;   /* (once per race) */
+    (void)me;
+    uint32_t sc = ld_u32(0x0149BF1Cu);   /* the race's points, as the HUD shows them: the score object (global 0x149BF1C) +244 */
+    if (sc < 0x10000) return;
+    int32_t raw = (int32_t)ld_u32(sc + 244);
+    if (raw < 0) return;
+    long long pts = raw, best = sa_best_get(track);
+    char a[40], b[40], t[96], x[128]; sa_fmt(a, sizeof a, pts); sa_fmt(b, sizeof b, best);
+    if (pts > best && pts > 0) {
+        sa_best_set(track, pts);
+        snprintf(t, sizeof t, "New best score: %s!", a);
+        if (best > 0) snprintf(x, sizeof x, "Score Attack  -  your old best was %s", b); else snprintf(x, sizeof x, "Score Attack  -  your first best on this track");
+    } else {
+        snprintf(t, sizeof t, "Score: %s", a);
+        snprintf(x, sizeof x, "Score Attack  -  your best is %s", b);
+    }
+    sa_show(t, x);
+    printf("[score] Score Attack on track %u: %lld points (best was %lld)\n", track, pts, best);
+}
+static int sa_banner_paint(uint32_t *px, int w, int h, const char *name) {
+    if (!px || w < 64 || h < 24 || !ovl_init()) return 0;
+    char t[96], d[128];
+    plat_rwlock_lock_shared(&race_banner_lock);
+    if ((unsigned)atoi(name + 3) != sa_ban.serial) { plat_rwlock_unlock_shared(&race_banner_lock); return 0; }
+    snprintf(t, sizeof t, "%s", sa_ban.title); snprintf(d, sizeof d, "%s", sa_ban.detail);
+    plat_rwlock_unlock_shared(&race_banner_lock);
+    ovl_canvas c = {px, w, h, w};
+    ovl_clear(&c, 0xFF14161Cu);
+    ovl_fill_rect(&c, 0, 0, w, h / 14 + 1, 0xFFE8B83Au);   /* a gold edge on top */
+    int pad = h / 6, tw = w - 2 * pad;
+    banner_text(&c, t, pad, pad - h / 16, tw, h * 9 / 16, h * 9 / 20, 0, 0xFFF2F4F8u, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
+    banner_text(&c, d, pad, h / 2 + h / 24, tw, h * 2 / 5 - h / 24, h * 3 / 10, 1, 0xFFAAB0BEu, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
+    return 1;
+}
 int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left) {
     if (name && !strncmp(name, "#A.", 3)) return trophy_banner_paint(px, w, h, name);
+    if (name && !strncmp(name, "#S.", 3)) return sa_banner_paint(px, w, h, name);
     if (!px || w < 64 || h < 24 || !ovl_init() || !name || name[0] != '#') return 0;
     static uint32_t *cache; static int cw, ch; static char ckey[40];
     char key[40]; snprintf(key, sizeof key, "%s/%d", name, left);
