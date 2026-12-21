@@ -15,8 +15,6 @@
 #include "rsx_shader.h"
 #include "rsx_gpu.h"
 #include "spu.h"
-/* a debug switch read once (getenv is far too slow for per-draw checks) */
-#define ENVFLAG(name) ({ static int v_ = -1; if (v_ < 0) v_ = getenv(name) != NULL; v_; })
 uint32_t rsx_vpc_gen;
 
 #define NREG (0x10000 / 4)

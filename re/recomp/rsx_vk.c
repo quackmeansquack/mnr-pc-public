@@ -33,7 +33,6 @@
 #include "rsx_tex.h"
 #include "rsx_gpu.h"
 #include "rsx_vk.h"
-#define ENVFLAG(name) ({ static int v_ = -1; if (v_ < 0) v_ = getenv(name) != NULL; v_; })
 #define REG(m) rsx_reg(0, (m))
 static inline float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 
@@ -1372,11 +1371,7 @@ typedef struct { uint32_t addr, size; VkDeviceSize off; uint64_t pos, gen; } vc_
 static vc_t vcache[16384];
 static unsigned vc_slot(uint32_t addr, uint32_t size) { return ((addr >> 4) ^ (addr >> 17) ^ size * 2654435761u) & 16383; }
 static const fp_insn_t *fp_prog;
-static void droplog(const char *why, unsigned prim, uint32_t nelems, uint32_t extra) {
-    static long from = -2; static int n; if (from == -2) { const char *e = getenv("MNR_D3D_DROPLOG"); from = e ? atol(e) : -1; }
-    if (from < 0 || rsx_flips < from || n++ > 3000) return;
-    printf("[drop] flip %ld %s: prim %u n %u FP 0x%x target 0x%x colormask 0x%x extra 0x%x\n", rsx_flips, why, prim, nelems, REG(0x08E4), REG(0x0210), REG(0x0324), extra);
-}
+#define droplog rsxc_droplog
 static uint8_t *salloc(uint32_t n, VkDeviceSize al, VkDeviceSize *off) { return vkr_alloc(&sring, n, (uint32_t)al, off); }
 
 int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {

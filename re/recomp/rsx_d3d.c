@@ -35,9 +35,6 @@
 #include "rsx_hlsl.h"
 #include "rsx_tex.h"
 #include "rsx_gpu.h"
-/* a debug switch read once (getenv is far too slow for per-draw checks) */
-#define ENVFLAG(name) ({ static int v_ = -1; if (v_ < 0) v_ = getenv(name) != NULL; v_; })
-#define ENVSTR(name) ({ static const char *v_ = (const char *)-1; if (v_ == (const char *)-1) v_ = getenv(name); v_; })   /* (the same, for a value) */
 
 uint32_t rsx_fp_addr(void);
 #define REG(m) rsx_reg(0, (m))
@@ -1239,11 +1236,7 @@ typedef rsx_gpu_fpd_cb_t fpd_cb_t;
 
 static void save_surface_bmp(surf_t *s, const char *name);
 /* MNR_D3D_DROPLOG=<from flip>: draws the backend drops before drawing, with the reason (debug) */
-static void droplog(const char *why, unsigned prim, uint32_t nelems, uint32_t extra) {
-    static long from = -2; static int n; if (from == -2) { const char *e = getenv("MNR_D3D_DROPLOG"); from = e ? atol(e) : -1; }
-    if (from < 0 || rsx_flips < from || n++ > 3000) return;
-    printf("[drop] flip %ld %s: prim %u n %u FP 0x%x target 0x%x colormask 0x%x extra 0x%x\n", rsx_flips, why, prim, nelems, REG(0x08E4), REG(0x0210), REG(0x0324), extra);
-}
+#define droplog rsxc_droplog
 int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     if (!dev || failed) return 0;
     { static long skip = -1; if (skip < 0) { const char *e = getenv("MNR_D3D_SKIP_TARGET"); skip = e ? (long)strtoul(e, NULL, 16) : 0; }   /* debug: drop draws into one colour target (offset) */

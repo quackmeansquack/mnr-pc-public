@@ -16,10 +16,19 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "rsx.h"
 #include "rsx_shader.h"
 #include "rsx_tex.h"
+
+/* An environment switch read once, on first use (getenv is far too slow for per-draw checks): ENVFLAG = set at all,
+ * ENVSTR = its value (NULL if unset). */
+#define ENVFLAG(name) ({ static int v_ = -1; if (v_ < 0) v_ = getenv(name) != NULL; v_; })
+#define ENVSTR(name) ({ static const char *v_ = (const char *)-1; if (v_ == (const char *)-1) v_ = getenv(name); v_; })   /* (the same, for a value) */
+
+/* MNR_D3D_DROPLOG=<flip>: from that flip on, log draws a backend dropped (why, primitive, count, a few registers). */
+void rsxc_droplog(const char *why, unsigned prim, uint32_t nelems, uint32_t extra);
 
 /* ------------------------------------------------------------------ selection (rsx_gpu_common.c) */
 /* 1: draws, clears, blits, reports and presents go to the backend; 0: the software renderer (rsx_render.c, the
