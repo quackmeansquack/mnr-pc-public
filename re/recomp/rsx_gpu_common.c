@@ -82,12 +82,16 @@ static int vp_is_ui(uint32_t start) {
     if (gen == rsx_vp_gen_pub && st == start) return ui;
     gen = rsx_vp_gen_pub; st = start; ui = 0;
     int x263 = 0, f262 = 0;
-    for (uint32_t i = start; i < 512; i++) {
-        vp_insn_t in; char b[256];
-        vp_decode(rsx_vp[i], &in); vp_disasm(&in, b, sizeof b);
-        if (strstr(b, "o[0].x, v[0].xyzw, c[263]")) x263 = 1;
-        if (strstr(b, "c[262].xxxx")) f262 = 1;
-        if (in.end) break;
+    for (uint32_t i = start; i < 512; i++) {   /* (the game loads programs hundreds of times a frame: raw words first, decoded only on a match) */
+        const uint32_t *w = rsx_vp[i]; uint32_t ci = w[1] >> 12 & 0x3FF;   /* the constant register */
+        if (ci == 263 || ci == 262) {
+            vp_insn_t in; vp_decode(w, &in);
+            if (ci == 263 && in.vec_op == 7 /* DP4 */ && in.vec_result && in.out_reg == 0 && in.vec_mask == 8 && in.input_index == 0
+                && in.src[0].type == 2 && in.src[1].type == 3 && !in.index_const) x263 = 1;
+            if (ci == 262) for (int k = 0; k < 3; k++) if (in.src[k].type == 3 && !in.index_const
+                && !(in.src[k].swz[0] | in.src[k].swz[1] | in.src[k].swz[2] | in.src[k].swz[3])) f262 = 1;
+        }
+        if (w[3] & 1) break;   /* the last instruction */
     }
     return ui = x263 && f262;
 }
