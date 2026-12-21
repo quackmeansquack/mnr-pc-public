@@ -220,6 +220,7 @@ public static class Updater
     static bool Matches(string root, FileEntry e, HashCache cache)
     {
         var full = System.IO.Path.Combine(root, e.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+        if (!PathCase.IsInside(full, root)) return false;   // (a manifest path outside the install: never read, never "matches")
         var fi = new FileInfo(full);
         if (!fi.Exists || fi.Length != e.Size) return false;
         var key = $"{e.Path}|{fi.Length}|{fi.LastWriteTimeUtc.Ticks}";
@@ -312,11 +313,11 @@ public static class Updater
         foreach (var p in plan.Packs)
         {
             var asset = await AssetOf(p.Release, p.Asset);
-            var zip = System.IO.Path.Combine(tmpDir, p.Asset);
+            var zip = System.IO.Path.Combine(tmpDir, SafeAssetName(p.Asset));
             long start = done;
             await Download(h, a.Repo, asset.Id, zip, p.Size, got => progress(start + got, total, $"Downloading {p.Name} ({got / 1e6:0} / {p.Size / 1e6:0} MB)"), ct);
             progress(start + p.Size, total, $"Checking {p.Name}...");
-            if (p.Sha256.Length > 0 && Sha256Of(zip) != p.Sha256) { File.Delete(zip); throw new IOException($"{p.Asset} arrived damaged (checksum mismatch); try again."); }
+            if (!string.Equals(Sha256Of(zip), p.Sha256, StringComparison.OrdinalIgnoreCase)) { File.Delete(zip); throw new IOException($"{p.Asset} arrived damaged (checksum mismatch); try again."); }   // (a pack without a checksum isn't installed)
             progress(start + p.Size, total, $"Unpacking {p.Name}...");
             using (var za = ZipFile.OpenRead(zip))
                 foreach (var e in za.Entries)
@@ -346,9 +347,9 @@ public static class Updater
                 if (l.IsArchive)
                 {
                     // Linux: the tarball holds the launcher beside its .desktop file and icon; only the binary is taken from it
-                    var tar = System.IO.Path.Combine(tmpDir, l.Asset);
+                    var tar = System.IO.Path.Combine(tmpDir, SafeAssetName(l.Asset));
                     await Download(h, a.Repo, asset.Id, tar, l.Size, got => progress(start + got, total, Label(got)), ct);
-                    if (l.Sha256.Length > 0 && !string.Equals(Sha256Of(tar), l.Sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("The new launcher arrived damaged; try again.");
+                    if (!string.Equals(Sha256Of(tar), l.Sha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("The new launcher arrived damaged; try again.");
                     progress(start + l.Size, total, "Unpacking the new launcher...");
                     await ExtractLauncher(tar, Plat.Current.LauncherFileName, fresh, ct);
                 }
@@ -361,6 +362,16 @@ public static class Updater
         try { Directory.Delete(tmpDir, true); } catch (Exception) { }
         SetInstalledRelease(root, plan.Manifest.Version);
         progress(total, total, "Up to date.");
+    }
+
+    /// <summary>A release asset's name as a file name in the download folder: the manifest names assets, and a name
+    /// with a folder in it ("../x") would put the download (and its later delete) outside that folder.</summary>
+    public static string SafeAssetName(string asset)
+    {
+        var n = asset.Replace('\\', '/');
+        if (n.Length == 0 || n.Contains('/') || n is "." or ".." || n.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
+            throw new IOException($"The release names an asset that isn't a plain file name: {asset}");
+        return n;
     }
 
     /// <summary>

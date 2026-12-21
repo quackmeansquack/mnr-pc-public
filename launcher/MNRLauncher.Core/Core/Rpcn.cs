@@ -698,6 +698,7 @@ public sealed class TicketService : IDisposable
             while (!req.ToString().EndsWith("\r\n\r\n") && req.Length < 8192 && s.Read(one, 0, 1) == 1) req.Append((char)one[0]);
             var line = req.ToString().Split("\r\n")[0].Split(' ');
             byte[] body; string status;
+            if (!FromGame(req.ToString())) { WriteReply(s, "403 Forbidden", Array.Empty<byte>()); return; }
             try
             {
                 if (line.Length >= 2 && line[1] == "/rpcn/info")
@@ -735,6 +736,34 @@ public sealed class TicketService : IDisposable
             }
             WriteReply(s, status, body);
         }
+    }
+
+    /// <summary>Whether a request head looks like the game's own (net.c net_http_get: "GET path HTTP/1.0", only a Host
+    /// header naming a loopback address). The service listens on 127.0.0.1 only, but a web page in the player's browser
+    /// can still reach it (an image or form aimed at 127.0.0.1:port, or DNS rebinding); its /rpcn/friendadd and
+    /// /rpcn/friendmsg act on the player's RPCN account. Browsers always add a User-Agent and usually Origin, Referer or
+    /// Sec-Fetch-* headers, and DNS rebinding carries the attacker's host name: any of these is refused.</summary>
+    public static bool FromGame(string head)
+    {
+        var lines = head.Split("\r\n");
+        if (lines.Length == 0 || !lines[0].StartsWith("GET /", StringComparison.Ordinal)) return false;
+        foreach (var l in lines.Skip(1))
+        {
+            if (l.Length == 0) continue;
+            int c = l.IndexOf(':');
+            if (c <= 0) return false;
+            var name = l[..c].Trim();
+            var value = l[(c + 1)..].Trim();
+            if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
+            {
+                var h = value.StartsWith('[') ? value[..(value.IndexOf(']') + 1)] : value.Split(':')[0];
+                if (h is not ("127.0.0.1" or "localhost" or "[::1]")) return false;
+            }
+            else if (name.Equals("Origin", StringComparison.OrdinalIgnoreCase) || name.Equals("Referer", StringComparison.OrdinalIgnoreCase)
+                     || name.Equals("User-Agent", StringComparison.OrdinalIgnoreCase) || name.StartsWith("Sec-", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
     }
 
     static void WriteReply(Stream s, string status, byte[] body)

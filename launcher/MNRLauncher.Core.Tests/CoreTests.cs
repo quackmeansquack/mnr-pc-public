@@ -961,6 +961,26 @@ sealed class CoreTests(string tmp)
         Eq(Updater.InstalledRelease(root), "2026.11.30.0000", "updater: release recorded");
         m.Packs[0].Files[0].Sha256 = "00";
         Eq(Updater.Compare(root, m).Packs.Count, 1, "updater: changed file needs its pack");
+        // a manifest path outside the install is never read and never matches
+        Write(Path.Combine(Path.GetDirectoryName(root)!, "outside.txt"), "hello");
+        var esc = new Updater.Manifest { Version = "x", Packs = [new Updater.Pack { Name = "p", Files = [new Updater.FileEntry { Path = "../outside.txt", Size = 5, Sha256 = sha }] }] };
+        Eq(Updater.Compare(root, esc).Packs.Count, 1, "updater: a path outside the install doesn't match");
+        // asset names are plain file names
+        Eq(Updater.SafeAssetName("game-01.zip"), "game-01.zip", "updater: plain asset name");
+        foreach (var bad in new[] { "../x.zip", "a/b.zip", "..\\x.zip", "", ".." })
+        {
+            bool threw = false;
+            try { Updater.SafeAssetName(bad); } catch (IOException) { threw = true; }
+            Check(threw, $"updater: asset name «{bad}» refused");
+        }
+        // the ticket service answers the game's requests only (net.c net_http_get), not a browser's
+        Check(TicketService.FromGame("GET /ticket?service=x&cookie= HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n"), "tickets: the game's request");
+        Check(TicketService.FromGame("GET /rpcn/info HTTP/1.1\r\nHost: localhost:5000\r\n\r\n"), "tickets: localhost with a port");
+        Check(!TicketService.FromGame("GET /rpcn/friendadd?npid=x HTTP/1.1\r\nHost: 127.0.0.1:5000\r\nUser-Agent: Mozilla/5.0\r\n\r\n"), "tickets: a browser (User-Agent)");
+        Check(!TicketService.FromGame("GET /rpcn/friendadd?npid=x HTTP/1.1\r\nHost: evil.example:5000\r\n\r\n"), "tickets: DNS rebinding (foreign Host)");
+        Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n"), "tickets: Origin");
+        Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\n\r\n"), "tickets: Sec-Fetch");
+        Check(!TicketService.FromGame("POST /rpcn/friendmsg HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), "tickets: not a GET");
     }
 
     // ------------------------------------------------------------------------------------------------------------ Updater: manifest formats and platforms (5.2d)
