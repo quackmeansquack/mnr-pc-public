@@ -818,7 +818,6 @@ uint32_t rsx_gpu_zpass_read_at(uint32_t addr) {
     if (zq_enabled) zq_start();
     return v;
 }
-uint32_t rsx_gpu_zpass_read(void) { return 0x10000; }   /* (unused: see rsx_gpu_zpass_read_at) */
 
 /* ------------------------------------------------------------------ no backend (Linux until rsx_vk.c) */
 #ifndef _WIN32

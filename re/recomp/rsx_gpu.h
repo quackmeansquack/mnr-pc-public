@@ -101,7 +101,6 @@ int rsx_gpu_read_display(uint32_t buffer, uint32_t *bgrx, uint32_t w, uint32_t h
  * backend registered its query ops (rsxc_zq_register, in init). */
 void rsx_gpu_zpass_enable(int on);
 void rsx_gpu_zpass_clear(void);
-uint32_t rsx_gpu_zpass_read(void);              /* unused: always 0x10000 */
 uint32_t rsx_gpu_zpass_read_at(uint32_t addr);  /* the value to write at addr now (the last count for that report slot);
                                                  * the real count is stored at addr when the queries finish */
 void rsx_gpu_zpass_poll(void);                  /* store finished counts (rsx_gpu_present calls it) */

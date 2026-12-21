@@ -454,7 +454,6 @@ static void hle_ok(ctx_t *c) { RET(0); }
  * enableState 0 (ENABLE: the game plays its own music). PLAY (0) made the game ask, on joining with voice chat on, whether
  * to turn voice chat off because PS3 music can't play alongside it. */
 static void sysutil_bgm_status(ctx_t *c) { if (ARG32(0)) { mem_zero(ARG32(0), 8); st_u8(ARG32(0), 1); } RET(0); }
-static void hle_fail_neg1(ctx_t *c) { RET(-1); }
 
 static void sys_initialize_tls(ctx_t *c) {   /* (main thread id, tls seg addr, tls seg size, tls mem size) */
     uint32_t seg = ARG32(1), filesz = ARG32(2), memsz = ARG32(3);
@@ -5145,7 +5144,7 @@ static void banner_portrait(ovl_canvas *c, int x, int y, int d, const uint8_t *r
     int b = d / 14 + 1, dd = d - 2 * b;
     ovl_fill_ellipse(c, x + b, y + b, dd, dd, 0xFF2A2D36u);
     if (!rgba || iw <= 0 || ih <= 0) return;
-    float r = dd * 0.5f, cx = x + b + r, cy = y + b + r;
+    float r = dd * 0.5f;
     for (int j = 0; j < dd; j++) {
         int py = y + b + j; if (py < 0 || py >= c->h) continue;
         uint32_t *row = c->px + (size_t)py * c->stride;
@@ -5735,7 +5734,7 @@ static int jobchain_thread(void *p) {
     if (getenv("MNR_JOBCHAIN_HIGH_PRIO")) plat_thread_set_priority(NULL, PLAT_PRIO_HIGHEST);
     while (j->running) {
         uint64_t cmd = ld_u64(j->pc);
-        uint32_t op = (uint32_t)cmd & 7, ea = (uint32_t)cmd & ~0xFu;
+        uint32_t op = (uint32_t)cmd & 7;
         if (op != 6 && !(op == 0 && cmd)) jobchain_drain(j);
         if (jobchain_log > 1) printf("[jobchain] 0x%08x: %016llx%s %08x\n", j->pc, (unsigned long long)cmd, (cmd & 7) == 0 && cmd ? " job, binary" : "",
                                      (cmd & 7) == 0 && cmd ? (uint32_t)ld_u64((uint32_t)cmd & ~0xFu) : 0);
