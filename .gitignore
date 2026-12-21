@@ -31,6 +31,10 @@ mods/
 rom/
 .claude/worktrees/
 /tools
+secrets.env
+bot.env
+site.env
+pc_settings.ini
 server/site/site.env
 server/site/site.log
 server/site/admin.json

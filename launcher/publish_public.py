@@ -19,7 +19,7 @@ server patch and its guide) is maintained by hand: this script never adds, chang
 when it doesn't exist; make it public on GitHub (Settings > General > Danger zone) once testing is done.
 Token: as publish_release.py (GITHUB_TOKEN, `gh auth token`, or %APPDATA%\\MNRLauncher\\publish_token.txt).
 """
-import argparse, json, os, shutil, subprocess, sys, tarfile, time, zipfile
+import argparse, json, os, re, shutil, subprocess, sys, tarfile, time, zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import public_files
 import publish_release as pr
@@ -184,7 +184,7 @@ def exe_sha(entry):
 def git(*a, cwd=CLONE, check=True):
     r = subprocess.run(['git', *a], cwd=cwd, capture_output=True, text=True)
     if check and r.returncode != 0:
-        sys.exit(f'git {" ".join(a)} failed:\n{r.stdout}{r.stderr}')
+        sys.exit(re.sub(r'(x-access-token:)[^@\s]+', r'\1***', f'git {" ".join(a)} failed:\n{r.stdout}{r.stderr}'))   # (the push URL holds the token)
     return r.stdout.strip()
 
 
