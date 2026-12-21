@@ -6302,7 +6302,44 @@ static const char *fs_title_alias(const char *g, char *buf, size_t cap) {
     }
     return g;
 }
+/* Guest paths with "." or ".." parts, resolved by name: "/dev_hdd0/a/../b" -> "/dev_hdd0/b". Without this the host
+ * path "<root>/hdd0/../../x" left the game folder (and passed fs_writable's prefix check). A path that climbs above
+ * "/" gives NULL (not found); paths without dot parts come back unchanged. On Windows '\\' separates too. */
+static int fs_is_sep(char ch) {
+#ifdef _WIN32
+    return ch == '/' || ch == '\\';
+#else
+    return ch == '/';
+#endif
+}
+static const char *fs_guest_clean(const char *g, char *buf, size_t cap) {
+    int dots = 0;
+    for (const char *p = g; *p; ) {
+        while (fs_is_sep(*p)) p++;
+        const char *e = p; while (*e && !fs_is_sep(*e)) e++;
+        if ((e - p == 1 && p[0] == '.') || (e - p == 2 && p[0] == '.' && p[1] == '.')) { dots = 1; break; }
+        p = e;
+    }
+    if (!dots) return g;
+    size_t len = 0, marks[128]; int depth = 0;
+    for (const char *p = g; *p; ) {
+        while (fs_is_sep(*p)) p++;
+        if (!*p) break;
+        const char *e = p; while (*e && !fs_is_sep(*e)) e++;
+        size_t n = (size_t)(e - p);
+        if (n == 1 && p[0] == '.') { p = e; continue; }
+        if (n == 2 && p[0] == '.' && p[1] == '.') { if (!depth) return NULL; len = marks[--depth]; p = e; continue; }
+        if (depth >= 128 || len + 1 + n + 1 > cap) return NULL;
+        marks[depth++] = len;
+        buf[len++] = '/'; memcpy(buf + len, p, n); len += n;
+        p = e;
+    }
+    if (!len) buf[len++] = '/';
+    buf[len] = 0;
+    return buf;
+}
 static int fs_host_path(const char *g, char *out, size_t cap) {
+    char clean_buf[1024]; if (!(g = fs_guest_clean(g, clean_buf, sizeof clean_buf))) return 0;
     char alias_buf[1024]; g = fs_title_alias(g, alias_buf, sizeof alias_buf);
     static const struct { const char *prefix, *dir; } map[] = {
         {"/dev_bdvd", "extracted"}, {"/app_home", "extracted/PS3_GAME/USRDIR"},
@@ -6323,6 +6360,7 @@ static int fs_host_path(const char *g, char *out, size_t cap) {
  * game's USRDIR, e.g. <mod>/files/DATA/WORLD/THEMEDEFS.XML replaces USRDIR/DATA/WORLD/THEMEDEFS.XML whether the game
  * reads it from the disc or the installed copy. Only reads are redirected. */
 static int fs_mod_path(const char *g, char *out, size_t cap) {
+    char clean_buf[1024]; if (!(g = fs_guest_clean(g, clean_buf, sizeof clean_buf))) return 0;
     char alias_buf[1024]; g = fs_title_alias(g, alias_buf, sizeof alias_buf);
     static char *mods[32]; static int nmods = -1;
     if (nmods < 0) {
