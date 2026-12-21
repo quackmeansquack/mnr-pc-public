@@ -470,9 +470,8 @@ sealed class CoreTests(string tmp)
     {
         var s = new Settings { ServerAddress = "" };
         var env = GameRunner.Environment(s, []);
-        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_HLE_LENIENT", "MNR_JOIN_FILE", "MNR_STATUS_FILE" }, "runner: default environment");
+        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_JOIN_FILE", "MNR_STATUS_FILE" }, "runner: default environment");
         Eq(env["MNR_STATUS_FILE"], Path.Combine(root, "launcher", "data", "status.json"), "runner: status file for the Discord status");
-        Eq(env["MNR_HLE_LENIENT"], "1", "runner: lenient");
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
                            UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
         env = GameRunner.Environment(s, []);
@@ -538,7 +537,7 @@ sealed class CoreTests(string tmp)
         if (!OperatingSystem.IsLinux()) return;
         // start a stand-in game (a shell script that isn't executable yet): +x is set, the log goes to logs/last_run.txt, an early exit is explained
         Reset();
-        var exe = Write(Paths.GameExe, "#!/bin/sh\necho \"args: $@\"\necho \"cwd: $(pwd)\"\necho \"lenient: $MNR_HLE_LENIENT\"\necho \"boom\" >&2\nexit 127\n");
+        var exe = Write(Paths.GameExe, "#!/bin/sh\necho \"args: $@\"\necho \"cwd: $(pwd)\"\necho \"status: $MNR_STATUS_FILE\"\necho \"boom\" >&2\nexit 127\n");
         File.SetUnixFileMode(exe, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         Write(Paths.Eboot, "elf");
         var early = new ManualResetEventSlim(); string? msg = null;
@@ -553,7 +552,7 @@ sealed class CoreTests(string tmp)
             Eq(p.ExitCode, 127, "runner: exit code");
             var log = File.ReadAllText(Path.Combine(Paths.LogsDir, "last_run.txt"));
             Check(log.Contains($"args: {Paths.Eboot} --boot"), "runner: arguments (EBOOT path, --boot): " + log.Replace("\n", "|"));
-            Check(log.Contains("cwd: " + Paths.ReDir), "runner: working directory is re/"); Check(log.Contains("lenient: 1"), "runner: environment passed");
+            Check(log.Contains("cwd: " + Paths.ReDir), "runner: working directory is re/"); Check(log.Contains("status: " + GameStatus.File), "runner: environment passed");
             Check(log.Contains("boom"), "runner: stderr in the log too");
             Check(msg != null && msg.Contains("library") && msg.Contains("Last lines of") && msg.Contains("args:"), "runner: early exit message explains and shows the log: " + msg);
         }

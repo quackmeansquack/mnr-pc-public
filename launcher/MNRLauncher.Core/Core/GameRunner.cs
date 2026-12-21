@@ -115,7 +115,6 @@ public static class GameRunner
     /// environment variable that the native build reads at startup.
     ///
     /// Variables set here (all prefixed MNR_):
-    /// - MNR_HLE_LENIENT: Enable lenient syscall handling (always set to "1")
     /// - MNR_SAVEDATA_DIR: Custom save profile folder
     /// - MNR_FPS_CAP / MNR_NO_FPS: Frame rate and FPS display
     /// - MNR_MUTE: Audio mute
@@ -125,17 +124,16 @@ public static class GameRunner
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
     /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
+    /// - MNR_LOW_DETAIL / MNR_GAME_AA: detail level and the game's own 2x anti-aliasing
     /// - MNR_STATUS_FILE: where the game writes what the player is doing (status.json, for the Discord status)
+    /// - MNR_JOIN_FILE: a player to join (from Discord's Join button)
     /// - MNR_HOSTS: DNS host override (hostname=IP)
     /// - MNR_NET / MNR_P2P_PORT / MNR_NET_LOG / MNR_P2P_LOG: Online networking
     /// - MNR_NP_ID / MNR_NP_HELPER: RPCN authentication credentials
     /// </summary>
     public static Dictionary<string, string> Environment(Settings s, IEnumerable<Mod> enabledMods)
     {
-        var env = new Dictionary<string, string>
-        {
-            ["MNR_HLE_LENIENT"] = "1",   // older builds stopped at the first unimplemented system call (as run_mnr.bat sets)
-        };
+        var env = new Dictionary<string, string>();   // (the game is lenient about unimplemented system calls by default; MNR_HLE_STRICT=1 stops at the first)
         var profile = Profiles.Active(s);
         if (!profile.IsDefault) env["MNR_SAVEDATA_DIR"] = profile.Folder;
         if (s.FpsCap != 30) env["MNR_FPS_CAP"] = Math.Max(0, s.FpsCap).ToString();   // 0 = unlocked (host.c, rsx.c wait_vblank)
@@ -155,8 +153,8 @@ public static class GameRunner
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)
-        env["MNR_STATUS_FILE"] = GameStatus.File;
-        env["MNR_JOIN_FILE"] = JoinTarget.File;   // a player to join, from Discord's Join button (host.c npb_join_check)   // what the player is doing, for the Discord status (host.c pcst_*)
+        env["MNR_STATUS_FILE"] = GameStatus.File;   // what the player is doing, for the Discord status (host.c pcst_*)
+        env["MNR_JOIN_FILE"] = JoinTarget.File;   // a player to join, from Discord's Join button (host.c npb_join_check)
         try { CreationInstaller.UndoRemixPatches(); } catch (Exception) { }   // .CMD bytes an earlier launcher changed
         if (patches.Length > 0) env["MNR_MOD_PATCHES"] = patches;
         // for the game's network layer (as RPCS3's "IP/hosts switches": modnation.ps3.playstationcloud.com=45.32.179.33)
