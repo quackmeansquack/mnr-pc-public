@@ -193,14 +193,17 @@ creation catalogue and archive import) and how to point players at it.
 
 ## Source
 
-- `launcher/MNRLauncher.Avalonia`: the launcher (C#, Avalonia), the same on Windows and Linux.
+How to build it by hand: [BUILDING.md](BUILDING.md). Every environment switch: [ENV_FLAGS.md](ENV_FLAGS.md). Making
+mods: [MODDING.md](MODDING.md).
+
+- `launcher/MNRLauncher.Avalonia`: the launcher (C#, Avalonia), the same on Windows, Linux and macOS.
   `launcher/MNRLauncher.Core`: its shared code (platform layer, setup, updater). `launcher/MNRLauncher.Core.Tests`:
   tests (`dotnet run --project launcher/MNRLauncher.Core.Tests`). `launcher/MNRSetupCli`: command-line setup.
-  `launcher/linux`: the Linux package's files. Public edition:
-  `dotnet publish -c Release -r win-x64|linux-x64 -p:Edition=Public` (needs the .NET 10 SDK).
-  `launcher/MNRLauncher`: the previous launcher (WPF, Windows only).
-- `re/recomp`: the PC runtime (C) and the recompiler (`ppu2c.py`, `spu2c.py`, `build.py --target windows|linux`).
-  Direct3D 11 on Windows, Vulkan and SDL3 on Linux; how the port is put together is in
+  `launcher/linux`: the Linux package's files and the script that builds the Linux build kit. Public edition:
+  `dotnet publish -c Release -r win-x64|linux-x64|linux-arm64 -p:Edition=Public` (needs the .NET 10 SDK); the macOS apps are made
+  by `.github/workflows/mac-launcher.yml`.
+- `re/recomp`: the PC runtime (C) and the recompiler (`ppu2c.py`, `spu2c.py`, `build.py --target
+  windows|linux|linux-arm64|macos-arm64|macos-x64`). Direct3D 11 on Windows, Vulkan and SDL3 on Linux and macOS; how the port is put together is in
   [re/recomp/PORTING.md](re/recomp/PORTING.md) and [launcher/PORTING_LAUNCHER.md](launcher/PORTING_LAUNCHER.md).
 - `re/functions_v111.tsv`: the game executable's function list. `re/mnr_race.profdata`: the build's play profile.
 - `patches/patches_v111.txt`: data patches.

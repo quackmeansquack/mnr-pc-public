@@ -122,3 +122,5 @@ under Settings > Advanced > Extra environment switches) when testing without the
 | `MNR_MODS` | mod folders, `;`-separated, in load order (the first one with a file wins) |
 | `MNR_MOD_PATCHES` | patch files, `;`-separated, applied in this order |
 | `MNR_PATCHES` | a different base patch file instead of `patches\patches_v111.txt` |
+
+Every other switch the game reads is listed in [ENV_FLAGS.md](ENV_FLAGS.md).
