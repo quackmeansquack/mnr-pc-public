@@ -512,6 +512,33 @@ static void surf_writeback(surf_t *s) {
     }
     rsx_gpu_wb_s += now_s() - t0;
 }
+/* Staging textures for the write-backs, kept by size and format: creating one per write-back (several a frame) cost the
+ * driver an allocation and fresh pages every time. A write-back can start another one while its own texture is mapped (it
+ * touches a page a second surface protects: lazy_fault), so an entry in use is skipped, and with none free the caller
+ * gets a texture of its own (slot -1: release it). */
+static struct { ID3D11Texture2D *tex; uint32_t w, h, fmt, used; int busy; } wb_stage[8];
+static ID3D11Texture2D *wb_stage_get(ID3D11Texture2D *like, int *slot) {
+    static uint32_t clock;
+    D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(like, &d);
+    int v = -1;
+    for (int i = 0; i < 8; i++) {
+        if (wb_stage[i].busy) continue;
+        if (wb_stage[i].tex && wb_stage[i].w == d.Width && wb_stage[i].h == d.Height && wb_stage[i].fmt == (uint32_t)d.Format) {
+            wb_stage[i].busy = 1; wb_stage[i].used = ++clock; *slot = i; return wb_stage[i].tex;
+        }
+        if (v < 0 || (wb_stage[v].tex && (!wb_stage[i].tex || wb_stage[i].used < wb_stage[v].used))) v = i;
+    }
+    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
+    if ((uint64_t)d.Width * d.Height > 2560u * 1440u) v = -1;   /* (not worth keeping: rare, and up to 33 MB each) */
+    ID3D11Texture2D *t = NULL; *slot = v;
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &t))) return NULL;
+    if (v >= 0) {
+        if (wb_stage[v].tex) ID3D11Texture2D_Release(wb_stage[v].tex);
+        wb_stage[v].tex = t; wb_stage[v].w = d.Width; wb_stage[v].h = d.Height; wb_stage[v].fmt = d.Format; wb_stage[v].used = ++clock; wb_stage[v].busy = 1;
+    }
+    return t;
+}
+static void wb_stage_put(ID3D11Texture2D *t, int slot) { if (slot >= 0) wb_stage[slot].busy = 0; else ID3D11Texture2D_Release(t); }
 static void surf_writeback_body(surf_t *s) {
     uint32_t rows = surf_dirty_rows(s);
     /* Rows below those drawn since the last sync that the game has written meanwhile: its data is newer than ours, so
@@ -532,10 +559,9 @@ static void surf_writeback_body(surf_t *s) {
         uint32_t b0 = o->addr, b1 = o->addr + surf_bytes(o);
         if (b0 < pg1 && pg0 < b1 && !(b0 < a1 && a0 < b1) && rsx_range_gen_now(b0, b1 - b0) <= o->guest_gen) keep[nkeep++] = o;
     }
-    D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(s->tex, &d);
-    d.Usage = D3D11_USAGE_STAGING; d.BindFlags = 0; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ; d.MiscFlags = 0;
-    ID3D11Texture2D *st = NULL;
-    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &st))) return;
+    int slot;
+    ID3D11Texture2D *st = wb_stage_get(s->tex, &slot);
+    if (!st) return;
     ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, (ID3D11Resource *)s->tex);
     D3D11_MAPPED_SUBRESOURCE m;
     if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
@@ -543,7 +569,7 @@ static void surf_writeback_body(surf_t *s) {
         rsxc_surf_write(&sd, rows, m.pData, m.RowPitch, s->pw, s->ph, s->dxfmt == DXGI_FORMAT_R8G8B8A8_UNORM);
         ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)st, 0);
     }
-    ID3D11Texture2D_Release(st);
+    wb_stage_put(st, slot);
     s->guest_gen = rsx_range_gen_now(s->addr, surf_bytes(s));   /* our own writes are not CPU modifications */
     for (int i = 0; i < nkeep; i++) keep[i]->guest_gen = rsx_range_gen_now(keep[i]->addr, surf_bytes(keep[i]));
 }
@@ -1462,7 +1488,10 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     static float fc[FP_MAX_INSNS][4];
     int ci = 0;
     for (int i = 0; i < nfp; i++) if (fp_prog[i].has_const) memcpy(fc[ci++], fp_prog[i].constant, 16);
-    upload(cb_fpc, fc, 16 * (ci ? ci : 1));
+    {   /* (unchanged since the last draw: the buffer still holds them) */
+        static float last[FP_MAX_INSNS][4]; static int nlast = -1;
+        if (ci != nlast || memcmp(last, fc, 16 * (size_t)ci)) { upload(cb_fpc, fc, 16 * (ci ? ci : 1)); memcpy(last, fc, 16 * (size_t)ci); nlast = ci; }
+    }
     fpd_cb_t fd; memset(&fd, 0, sizeof fd);
     ID3D11ShaderResourceView *srv[16] = {0}; ID3D11SamplerState *smp[16] = {0};
     uint32_t fp_tex_used = rsxc_fp_tex_used(fp_prog, nfp);   /* only the units the program samples (rsx_gpu_common.c) */
@@ -1509,8 +1538,8 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     fd.wps[0] = 1.0f / rt.sx; fd.wps[1] = 1.0f / rt.sy;   /* (used only by programs built with res_scale) */
     fd.alpha_ref[0] = (REG(0x030C) & 0xFF) / 255.0f;
     fd.alpha_func[0] = REG(0x0308) & 0xF; fd.alpha_func[1] = REG(0x0304) & 1;
-    { static int flat = -1; if (flat < 0) flat = getenv("MNR_D3D_FLAT") != NULL; fd.alpha_func[2] = flat && (REG(0x0A74) & 1); static uint32_t dn; fd.alpha_func[3] = ++dn % 997; }   /* debug: a colour per 3D draw */
-    upload(cb_fpd, &fd, sizeof fd);
+    { static int flat = -1; if (flat < 0) flat = getenv("MNR_D3D_FLAT") != NULL; fd.alpha_func[2] = flat && (REG(0x0A74) & 1); static uint32_t dn; if (flat) fd.alpha_func[3] = ++dn % 997; }   /* debug: a colour per 3D draw */
+    { static fpd_cb_t last; static int have; if (!have || memcmp(&last, &fd, sizeof fd)) { upload(cb_fpd, &fd, sizeof fd); last = fd; have = 1; } }
 
     apply_states(rt.ncolor, rt.ncolor ? rt.color[0]->rsx_fmt : 0);
     {   /* only what changed since the last draw (thousands of draws a frame; the driver checks every call) */
