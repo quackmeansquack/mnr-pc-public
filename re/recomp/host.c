@@ -5854,8 +5854,17 @@ static int xinput_port(unsigned port, xi_pad_t *out) {
  * in percent; MNR_RUMBLE_LOG=1: print the changes. */
 static int rumble_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_RUMBLE"); on = !(e && *e == '0'); } return on; }
 static struct { uint32_t at; int slot, run; } rumble[INPUT_PLAYERS];   /* (the game's pad thread only) */
-static void rumble_stop(unsigned p) { if (rumble[p].run) { rumble[p].run = 0; input_rumble((unsigned)rumble[p].slot, 0, 0); } }
-void pad_rumble_stop_all(void) { for (unsigned p = 0; p < INPUT_PLAYERS; p++) rumble_stop(p); }
+enum { RUMBLE_BOUND = 100 };   /* slot: a PlayStation controller bound to the player, not an Xbox-style one */
+static void rumble_stop(unsigned p) {
+    if (!rumble[p].run) return;
+    rumble[p].run = 0;
+    if (rumble[p].slot == RUMBLE_BOUND) input_bound_rumble((int)p, 0, 0); else input_rumble((unsigned)rumble[p].slot, 0, 0);
+}
+void pad_rumble_stop_all(void) {
+    int any = 0;
+    for (unsigned p = 0; p < INPUT_PLAYERS; p++) { any |= rumble[p].run && rumble[p].slot == RUMBLE_BOUND; rumble_stop(p); }
+    if (any) plat_sleep_ms(50);   /* (input.c writes it from its own thread, and the process is about to end) */
+}
 static void rumble_tick(void) { for (unsigned p = 0; p < INPUT_PLAYERS; p++) if (rumble[p].run && plat_tick_ms32() - rumble[p].at > 10000) rumble_stop(p); }
 static void pad_set_act_direct(ctx_t *c) {
     uint32_t port = ARG32(0), p = ARG32(1);
@@ -5868,10 +5877,11 @@ static void pad_set_act_direct(ctx_t *c) {
     int lo = big * 257 * gain / 100, hi = small ? 0xFFFF * gain / 200 : 0;   /* (the DualShock's small motor is weaker than an Xbox pad's at full) */
     if (lo > 0xFFFF) lo = 0xFFFF; if (hi > 0xFFFF) hi = 0xFFFF;
     int slot[INPUT_PLAYERS]; pad_assign(slot);
-    if (rumble[port].run && rumble[port].slot != slot[port]) rumble_stop(port);   /* (another pad took over) */
+    if (slot[port] < 0 && input_bound_rumble((int)port, (uint8_t)(lo >> 8), (uint8_t)(hi >> 8))) slot[port] = RUMBLE_BOUND;
     if (slot[port] < 0) return;
+    if (rumble[port].run && rumble[port].slot != slot[port]) rumble_stop(port);   /* (another pad took over) */
     rumble[port].at = plat_tick_ms32(); rumble[port].slot = slot[port]; rumble[port].run = lo || hi;
-    input_rumble((unsigned)slot[port], (uint16_t)lo, (uint16_t)hi);
+    if (slot[port] != RUMBLE_BOUND) input_rumble((unsigned)slot[port], (uint16_t)lo, (uint16_t)hi);
 }
 /* tests: MNR_PADS=<n> plugs in pads for players 2..n driven by the pad script's "p2".."p4" steps (MNR_PAD2=1 = MNR_PADS=2) */
 static int pad_fake(unsigned port) {

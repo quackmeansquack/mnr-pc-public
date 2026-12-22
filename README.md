@@ -98,7 +98,8 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 - **Sharper upscaling:** Settings > Graphics > Sharper upscaling enlarges the picture with sharper edges when the
   game draws at a lower resolution than your screen. Its sharpness goes from 0 to 100.
 - **Controller vibration:** Xbox-style controllers vibrate as the console's did. Settings > Controls turns it off or
-  changes its strength. On Windows, PlayStation controllers need Steam Input or a similar tool for it.
+  changes its strength. PlayStation 4 and 5 controllers set up on the Controls page vibrate over USB on Windows, not
+  over Bluetooth.
 - **Free camera:** press F6 in the game to fly the game's own debug camera, and F6 again to go back. I/K move
   forward and back, J/L sideways, U/O down and up, F/H turn, R/V tilt, Shift goes faster, and holding the right
   mouse button looks around with the mouse. The keys can be changed under Settings > Controls. It is for

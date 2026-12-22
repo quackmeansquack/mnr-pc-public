@@ -52,7 +52,7 @@
                     <StackPanel>
                         <TextBlock Text="VIBRATION" Classes="h2"/>
                         <CheckBox x:Name="Rumble" Margin="0,0,0,2" Click="Rumble_Click">
-                            <TextBlock Text="Controller vibration (the game's own, on Xbox-style controllers)" TextWrapping="Wrap"/>
+                            <TextBlock Text="Controller vibration (the game's own; PlayStation controllers on Windows: over USB only)" TextWrapping="Wrap"/>
                         </CheckBox>
                         <DockPanel x:Name="RumbleOptions" Margin="0,2"><TextBlock x:Name="RumbleStrengthText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/><TextBlock Text="Strength" Width="110" VerticalAlignment="Center"/><Slider x:Name="RumbleStrength" Minimum="0" Maximum="200" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="RumbleStrength_ValueChanged"/></DockPanel>
                         <TextBlock Classes="sub" Text="Used the next time the game starts." Margin="0,2,0,16"/>

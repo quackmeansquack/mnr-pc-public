@@ -38,6 +38,7 @@
 #include <dinput.h>
 #include "input.h"
 #include "present.h"
+#include "ps_rumble.h"
 
 static struct { float wheel_degrees, steer_lock, ffb, ffb_spring, ffb_damper; unsigned ffb_vid, ffb_pid; float steer_boost; } opt = {0, 0, 0, 40, 20, 0, 0, 0};
 static void ffb_start(void);
@@ -300,6 +301,75 @@ void input_rumble(unsigned slot, uint16_t low, uint16_t high) {
     }
     WORD motors[2] = {low, high};   /* XINPUT_VIBRATION */
     if (set && slot < 4) set(slot, motors);
+}
+
+/* ---- vibration of a PlayStation controller on USB, bound on the Controls page: its HID output report (ps_rumble.h). A
+ * thread of its own writes: a write waits for the USB bus, and the caller is the game's sound engine. */
+typedef struct { int kind, nth, dirty; unsigned pid; uint8_t big, small; } ps_t;
+static ps_t ps[INPUT_PLAYERS]; static SRWLOCK ps_lock = SRWLOCK_INIT; static HANDLE ps_wake;
+typedef struct { ULONG size; USHORT vid, pid, version; } hid_attr_t;
+typedef struct { USHORT usage, page, in, out, feature, reserved[17], counts[10]; } hid_caps_t;
+static HANDLE ps_open(unsigned pid, int nth, unsigned *len) {   /* the nth connected one of that model */
+    static BOOLEAN (WINAPI *attrs)(HANDLE, hid_attr_t *), (WINAPI *prep)(HANDLE, void **), (WINAPI *unprep)(void *); static LONG (WINAPI *getcaps)(void *, hid_caps_t *);
+    static int tried;
+    if (!tried) {
+        tried = 1; HMODULE m = LoadLibraryA("hid.dll");
+        if (m) { attrs = (void *)GetProcAddress(m, "HidD_GetAttributes"); prep = (void *)GetProcAddress(m, "HidD_GetPreparsedData");
+                 unprep = (void *)GetProcAddress(m, "HidD_FreePreparsedData"); getcaps = (void *)GetProcAddress(m, "HidP_GetCaps"); }
+    }
+    if (!attrs || !prep || !unprep || !getcaps) return INVALID_HANDLE_VALUE;
+    UINT n = 0; HANDLE res = INVALID_HANDLE_VALUE;
+    if (GetRawInputDeviceList(NULL, &n, sizeof(RAWINPUTDEVICELIST)) != 0 || !n) return res;
+    RAWINPUTDEVICELIST *l = malloc(n * sizeof *l); if (!l) return res;
+    n = GetRawInputDeviceList(l, &n, sizeof *l); if (n == (UINT)-1) n = 0;
+    for (UINT i = 0; i < n && res == INVALID_HANDLE_VALUE; i++) {
+        char name[512]; UINT sz = sizeof name;
+        if (l[i].dwType != RIM_TYPEHID || GetRawInputDeviceInfoA(l[i].hDevice, RIDI_DEVICENAME, name, &sz) == (UINT)-1) continue;
+        HANDLE h = CreateFileA(name, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        hid_attr_t a = {sizeof a}; hid_caps_t c = {0}; void *pd = NULL;
+        if (attrs(h, &a) && a.vid == 0x054C && a.pid == pid && prep(h, &pd)) {
+            if (getcaps(pd, &c) >= 0 && c.out && nth-- == 0) { res = h; *len = c.out; }
+            unprep(pd);
+        }
+        if (res != h) CloseHandle(h);
+    }
+    free(l);
+    return res;
+}
+static DWORD WINAPI ps_thread(void *p) {
+    (void)p;
+    for (;;) {
+        WaitForSingleObject(ps_wake, INFINITE);
+        for (int i = 0; i < INPUT_PLAYERS; i++) {
+            AcquireSRWLockExclusive(&ps_lock); ps_t w = ps[i]; ps[i].dirty = 0; ReleaseSRWLockExclusive(&ps_lock);
+            if (!w.dirty) continue;
+            uint8_t b[64]; DWORD got;
+            static HANDLE h[INPUT_PLAYERS]; static unsigned len[INPUT_PLAYERS], pid[INPUT_PLAYERS]; static int nth[INPUT_PLAYERS]; static DWORD failed[INPUT_PLAYERS];   /* (this thread's) */
+            if (h[i] && (pid[i] != w.pid || nth[i] != w.nth)) { CloseHandle(h[i]); h[i] = NULL; }
+            if (!h[i] && (!failed[i] || GetTickCount() - failed[i] > 5000)) {
+                h[i] = ps_open(w.pid, w.nth, &len[i]); pid[i] = w.pid; nth[i] = w.nth; failed[i] = 0;
+                if (h[i] == INVALID_HANDLE_VALUE) { h[i] = NULL; failed[i] = GetTickCount() | 1; }
+                else { static int said; if (said++ < 4) printf("[input] player %d's PlayStation controller %s\n", i + 1, ps_rumble_report(w.kind, b, len[i], 0, 0) ? "vibrates (USB)" : "is on Bluetooth: no vibration there"); }
+            }
+            int n = h[i] ? ps_rumble_report(w.kind, b, len[i], w.big, w.small) : 0;
+            if (n && !WriteFile(h[i], b, (DWORD)n, &got, NULL)) { CloseHandle(h[i]); h[i] = NULL; }   /* (unplugged) */
+        }
+    }
+}
+int input_bound_rumble(int player, uint8_t big, uint8_t small) {
+    if (player < 0 || player >= INPUT_PLAYERS || nbinds <= 0 || getenv("MNR_NO_XINPUT")) return 0;
+    for (int i = 0; i < nbinds; i++) {
+        int kind = binds[i].player == player && binds[i].kind != K_KEY ? ps_pad_kind(binds[i].vid, binds[i].pid) : 0;
+        if (!kind || joy_for(&binds[i]) < 0) continue;
+        AcquireSRWLockExclusive(&ps_lock);
+        ps[player].kind = kind; ps[player].pid = binds[i].pid; ps[player].nth = binds[i].nth; ps[player].big = big; ps[player].small = small; ps[player].dirty = 1;
+        if (!ps_wake) { ps_wake = CreateEventA(NULL, FALSE, FALSE, NULL); CreateThread(NULL, 1 << 16, ps_thread, NULL, 0, NULL); }
+        ReleaseSRWLockExclusive(&ps_lock);
+        SetEvent(ps_wake);
+        return 1;
+    }
+    return 0;
 }
 
 /* ---- force feedback (DirectInput): a smooth centring spring and a damper instead of the wheel's stiff autocentre */

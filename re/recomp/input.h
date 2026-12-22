@@ -30,6 +30,7 @@ int input_player_keys(int player);     /* that player has keys bound */
 int input_player_source(int player);   /* INPUT_SRC_* */
 
 void input_rumble(unsigned slot, uint16_t low, uint16_t high);   /* the pad in slot 0..3 vibrates (big motor, small motor) until told otherwise; never a wheel */
+int input_bound_rumble(int player, uint8_t big, uint8_t small);   /* the same (0..255) for a PlayStation controller bound to that player on USB; 0: there is none */
 
 #ifndef _WIN32   /* input_sdl.c */
 int input_sdl_key(int vk);   /* the Win32 virtual key is down and the game window has the keyboard (any thread) */
