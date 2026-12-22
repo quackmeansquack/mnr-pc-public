@@ -54,6 +54,11 @@ public sealed class MacPlatform : IPlatform
         _ => null,
     };
 
+    /// <summary>Apple Silicon has one chip; an Intel Mac may have two, which system_profiler names.</summary>
+    public IReadOnlyList<GraphicsAdapter> GraphicsAdapters() => Arm64 ? [new GraphicsAdapter("Apple Silicon", GraphicsAuto.Apple, OnBoard: true)]
+        : GraphicsAuto.FromSystemProfiler(PowerState.Output("/usr/sbin/system_profiler", 6000, "SPDisplaysDataType"));
+    public PowerState Power() => PowerState.FromPmset(PowerState.Output("/usr/bin/pmset", 3000, "-g", "batt"), PowerState.Output("/usr/bin/pmset", 3000, "-g"));
+
     public void MakeExecutable(string path) =>
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
                                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);

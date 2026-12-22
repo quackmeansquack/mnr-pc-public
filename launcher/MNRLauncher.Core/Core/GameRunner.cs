@@ -121,6 +121,8 @@ public static class GameRunner
     /// - MNR_GAME_LOG / MNR_SAVEDATA_LOG: Detailed logging
     /// - MNR_NO_XINPUT: Controller disable (also on Linux, where it switches the SDL gamepads off)
     /// - MNR_RESOLUTION / MNR_ANISO / MNR_FXAA / MNR_FOV / MNR_ASPECT: Graphics settings, the cameras' field of view, wide screens
+    /// - MNR_UPSCALE / MNR_UPSCALE_SHARP: sharper upscaling
+    /// - MNR_HAPTICS / MNR_HAPTICS_GAIN / MNR_HAPTICS_RUMBLE: controller haptics from the game's sound
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
     /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
@@ -148,6 +150,17 @@ public static class GameRunner
         if (s.Fxaa) env["MNR_FXAA"] = "1";
         if (!string.IsNullOrWhiteSpace(s.ScreenShape)) env["MNR_ASPECT"] = s.ScreenShape.Trim();   // wide screens (rsx_gpu_common.c)
         if (s.FieldOfView != 0) env["MNR_FOV"] = s.FieldOfView.ToString(System.Globalization.CultureInfo.InvariantCulture);   // cameras (host.c fov_adjust)
+        if (s.Upscale)
+        {
+            env["MNR_UPSCALE"] = "1";
+            if (s.UpscaleSharpness != 50) env["MNR_UPSCALE_SHARP"] = Math.Clamp(s.UpscaleSharpness, 0, 100).ToString();
+        }
+        if (s.Haptics)
+        {
+            env["MNR_HAPTICS"] = "1";
+            if (s.HapticsStrength != 100) env["MNR_HAPTICS_GAIN"] = Math.Clamp(s.HapticsStrength, 0, 200).ToString();
+            if (s.HapticsRumble) env["MNR_HAPTICS_RUMBLE"] = "1";
+        }
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
         var (mods, patches) = ModManager.Environment(enabledMods);
         if (mods.Length > 0) env["MNR_MODS"] = mods;

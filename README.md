@@ -82,15 +82,23 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
   as it always did.
 - **Controls:** Xbox controllers work without setup. Keys, wheels, pedals and other controllers can be bound under
   Settings > Controls.
-- **Slow PC or laptop?** Pick a preset under Settings > Graphics:
-  - **Very low:** 360p, the game's three-player split-screen detail, the game's own anti-aliasing off, 30 fps. For
+- **Slow PC or laptop?** The first time it starts, the launcher picks a preset for your graphics chip: Low or Medium
+  for graphics built into the processor, High for a graphics card. If it doesn't know the chip, it leaves the
+  console's look (720p, 30 fps). Settings you already have are never changed. To pick one yourself, go to
+  Settings > Graphics:
+  - **Very low:** 360p, the game's three-player split-screen detail, the game's own anti-aliasing off, sharper upscaling, 30 fps. For
     laptops with built-in graphics (Intel HD and similar).
   - **Low:** 540p and the game's two-player split-screen detail (no shadows, grass or motion blur, shorter draw
-    distances), 30 fps.
+    distances), sharper upscaling, 30 fps.
   - **Medium:** 720p as on the console, 60 fps. **High:** 1080p, FXAA and sharper textures, 60 fps.
 
   Each setting below the preset can still be changed on its own. Lower settings mostly help the graphics chip; the
   game still needs a reasonably fast processor, because the work of the PS3's own processors is now done by yours.
+  On battery or in a power-saving mode the game may run slower; the Play page says so when that's the case.
+- **Sharper upscaling:** Settings > Graphics > Sharper upscaling enlarges the picture with sharper edges when the
+  game draws at a lower resolution than your screen. Its sharpness goes from 0 to 100.
+- **Controller haptics (experimental):** Settings > Controls can turn the game's sound into haptics on a DualSense
+  connected over USB, with its own strength, and into normal rumble on other controllers.
 - **Free camera:** press F6 in the game to fly the game's own debug camera, and F6 again to go back. I/K move
   forward and back, J/L sideways, U/O down and up, F/H turn, R/V tilt, Shift goes faster, and holding the right
   mouse button looks around with the mouse. The keys can be changed under Settings > Controls. It is for

@@ -25,7 +25,7 @@ public partial class PlayPage : UserControl, IRefresh
         var bmp = Images.Load(Path.Combine(Paths.GameData, "PIC1.PNG"));
         if (bmp != null) Art.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill, AlignmentX = AlignmentX.Right };
         timer.Tick += (_, _) => UpdateRunning();
-        onlineTimer.Tick += (_, _) => _ = UpdateOnline();
+        onlineTimer.Tick += (_, _) => { _ = UpdateOnline(); _ = UpdatePower(); };
         AttachedToVisualTree += (_, _) => { timer.Start(); onlineTimer.Start(); _ = UpdateOnline(); };
         DetachedFromVisualTree += (_, _) => { timer.Stop(); onlineTimer.Stop(); };
     }
@@ -45,6 +45,29 @@ public partial class PlayPage : UserControl, IRefresh
             if (list != null) OnlineText.Text = OnlinePlayers.Describe(list);
         }
         finally { fetchingOnline = false; }
+    }
+
+    bool readingPower;
+    /// <summary>The note that the PC is on battery or saving power, checked with the page and every 30 s; never again once dismissed.</summary>
+    async Task UpdatePower()
+    {
+        if (readingPower) return;
+        if (MainWindow.Settings.PowerNoteDismissed) { PowerCard.IsVisible = false; return; }
+        readingPower = true;
+        try
+        {
+            var note = await Task.Run(() => { try { return Plat.Current.Power().Note(Plat.Current.Os); } catch (Exception) { return null; } });
+            PowerCard.IsVisible = note != null && !MainWindow.Settings.PowerNoteDismissed;
+            if (note is { } n) { PowerTitle.Text = n.title; PowerText.Text = n.text; }
+        }
+        finally { readingPower = false; }
+    }
+
+    /// <summary>Hides the battery / power-saving note for good.</summary>
+    void PowerDismiss_Click(object? sender, RoutedEventArgs e)
+    {
+        MainWindow.Settings.PowerNoteDismissed = true; MainWindow.Settings.Save();
+        PowerCard.IsVisible = false;
     }
 
     /// <summary>Updates the Play page UI: shows current settings, active accounts/profiles, server status,
@@ -89,6 +112,7 @@ public partial class PlayPage : UserControl, IRefresh
         Problem.Text = problem ?? "";
         Problem.IsVisible = problem != null;
         UpdateRunning();
+        _ = UpdatePower();
     }
 
     bool loadingAccounts;

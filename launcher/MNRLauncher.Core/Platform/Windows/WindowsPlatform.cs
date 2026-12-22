@@ -49,6 +49,9 @@ public sealed class WindowsPlatform : IPlatform
         _ => null,
     };
 
+    public IReadOnlyList<GraphicsAdapter> GraphicsAdapters() => WindowsHardware.Adapters();
+    public PowerState Power() => WindowsHardware.Power();
+
     public void MakeExecutable(string path) { }
 
     public void OpenFolder(string path) => Process.Start(new ProcessStartInfo("explorer.exe") { ArgumentList = { path } });

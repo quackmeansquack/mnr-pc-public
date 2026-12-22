@@ -228,6 +228,12 @@ void PlatformTests()
 
 void Devices()
 {
+    Console.WriteLine("graphics chips:");
+    var chips = Platform.Current.GraphicsAdapters();
+    foreach (var a in chips) Console.WriteLine($"  {a} -> {GraphicsAuto.Classify(a)}");
+    var pick = GraphicsAuto.Choose(chips, Platform.Current.Os);
+    Console.WriteLine(pick == null ? "  no preset picked" : $"  picked {pick.Preset.Name}: {GraphicsAuto.Reason(pick)}");
+    Console.WriteLine($"power: {Platform.Current.Power()}");
     var j = Platform.Current.Joysticks;
     Console.WriteLine($"joysticks ({(j.Available ? "available" : "unavailable: " + j.Problem)}):");
     var st = new JoystickState();

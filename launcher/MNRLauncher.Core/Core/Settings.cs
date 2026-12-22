@@ -68,6 +68,31 @@ public class Settings
     /// fills the width; menus and the HUD stay 16:9 in the middle.</summary>
     public string ScreenShape { get; set; } = "";
 
+    /// <summary>Sharper upscaling (MNR_UPSCALE) when the game draws at a lower resolution than its window.</summary>
+    public bool Upscale { get; set; }
+
+    /// <summary>How much the upscaling sharpens, 0-100 (MNR_UPSCALE_SHARP).</summary>
+    public int UpscaleSharpness { get; set; } = 50;
+
+    /// <summary>The preset picked for this PC's graphics chip at the first start (GraphicsAuto), or "": the player's own.</summary>
+    public string AutoPreset { get; set; } = "";
+
+    /// <summary>Why AutoPreset was picked, as the Graphics page says it.</summary>
+    public string AutoPresetReason { get; set; } = "";
+
+    // ==================== Controller haptics (experimental) ====================
+    /// <summary>Haptics made from the game's sound, on a DualSense over USB (MNR_HAPTICS).</summary>
+    public bool Haptics { get; set; }
+
+    /// <summary>Haptics strength in percent, 0-200 (MNR_HAPTICS_GAIN).</summary>
+    public int HapticsStrength { get; set; } = 100;
+
+    /// <summary>With Haptics: other controllers get it as normal rumble (MNR_HAPTICS_RUMBLE).</summary>
+    public bool HapticsRumble { get; set; }
+
+    /// <summary>The Play page's battery / power-saving note was dismissed: it doesn't come back.</summary>
+    public bool PowerNoteDismissed { get; set; }
+
     // ==================== Online / Creation Sync ====================
     /// <summary>Server hostname for creation upload/download (CreationSync protocol).</summary>
     public string CreationsServer { get; set; } = "";

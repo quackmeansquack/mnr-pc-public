@@ -42,6 +42,9 @@ public sealed class LinuxPlatform : IPlatform
         _ => null,
     };
 
+    public IReadOnlyList<GraphicsAdapter> GraphicsAdapters() => GraphicsAuto.FromSysfs("/sys/class/drm", "/usr/share/hwdata/pci.ids", "/usr/share/misc/pci.ids");
+    public PowerState Power() => PowerState.FromSysfs("/sys/class/power_supply", "/sys/firmware/acpi/platform_profile");
+
     public void MakeExecutable(string path) =>
         File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
                                    UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);

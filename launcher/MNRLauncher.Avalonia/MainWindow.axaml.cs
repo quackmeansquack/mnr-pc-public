@@ -100,7 +100,7 @@ public partial class MainWindow : Window
         Current = this;
         // first-run work (WPF MainWindow constructor)
         Paths.EnsureFolders();
-        Settings = Settings.Load();
+        Settings = GraphicsAuto.LoadSettings();   // (a first run starts with the preset for this PC's graphics chip)
         Accounts.Migrate(Settings);   // the sign-in from before accounts existed becomes the first account
         try { CreationInstaller.FixSmallThumbnails(); } catch (Exception) { }   // 64x64 menu pictures from earlier versions
         try { CreationInstaller.FixCutNames(); } catch (Exception) { }   // names cut to 24 characters by earlier versions
