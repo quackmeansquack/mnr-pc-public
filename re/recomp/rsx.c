@@ -304,7 +304,7 @@ __attribute__((noinline)) static void method_debug(unsigned sc, uint32_t m, uint
 __attribute__((noinline)) static void method_report(uint32_t arg) {   /* GET_REPORT: (type << 24) | offset into the report area (cellGcmGetReportDataAddressLocation)
                       * writes {u64 timestamp, u32 value, u32 pad}. ZPASS pixel counts (type 1) report "visible": the game uses
                       * them for occlusion culling, and 0 hid every tested object. Other types (ZCULL statistics) report 0. */
-        uint32_t a = RSX_LOCAL_BASE + 0x0FE00000u + (arg & 0xFFFFFF), type = arg >> 24;   /* the report area (GCM_REPORTS in host.c), outside the game's 249 MB */
+        uint32_t a = RSX_LOCAL_BASE + RSX_REPORTS_OFF + (arg & 0xFFFFFF), type = arg >> 24;   /* the report area (GCM_REPORTS in host.c), outside the game's pool */
         { static int n; if (ENVFLAG("MNR_RSX_REPORTLOG") && n < 40) { n++; printf("[rsx] GET_REPORT type %u offset 0x%x (flip %ld)\n", type, arg & 0xFFFFFF, rsx_flips); } }
         int64_t t = plat_ticks(), f = plat_ticks_freq();
         uint64_t ns = (uint64_t)((double)t * 1e9 / (double)f);

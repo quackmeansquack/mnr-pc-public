@@ -1289,7 +1289,7 @@ static void ww_scan_all_locked(void) {
     struct { uint32_t lo, hi; } regions[65];
     int nr = 0;
     {   uint32_t e[64], sz[64]; int n = getenv("MNR_WW_FULL") ? 0 : gcm_io_regions(e, sz, 64);
-        regions[nr].lo = 0xC0000000u; regions[nr++].hi = 0xD0000000u;   /* RSX local memory */
+        regions[nr].lo = 0xC0000000u; regions[nr++].hi = RSX_LOCAL_BASE + RSX_LOCAL_BYTES;   /* RSX local memory */
         if (n > 0) for (int i = 0; i < n; i++) { regions[nr].lo = e[i]; regions[nr++].hi = e[i] + sz[i]; }   /* main memory the RSX maps */
         else { regions[nr].lo = 0x00000000u; regions[nr++].hi = 0x20000000u; regions[nr].lo = 0x30000000u; regions[nr++].hi = 0x40000000u; }
     }

@@ -971,7 +971,7 @@ static ID3D11ShaderResourceView *tex_srv(int u, const rsx_texinfo_t *ti, uint32_
             if (hit->hash && h != hit->hash && g <= hit->gen) {
                 if (check) {
                 static volatile long n; if (InterlockedIncrement(&n) <= 40) {
-                    uint32_t e[64], sz[64]; int nr = gcm_io_regions(e, sz, 64), in = ti->addr >= 0xC0000000u && ti->addr < 0xD0000000u;
+                    uint32_t e[64], sz[64]; int nr = gcm_io_regions(e, sz, 64), in = ti->addr >= 0xC0000000u && ti->addr < RSX_LOCAL_BASE + RSX_LOCAL_BYTES;
                     for (int i = 0; i < nr && !in; i++) in = ti->addr >= e[i] && ti->addr < e[i] + sz[i];
                     printf("[texstale] 0x%08x %ux%u fmt 0x%02x linear %u: bytes changed, no write seen (gen %llu, page gen %llu, in scanned memory: %s, %d io regions)\n",
                            ti->addr, ti->w, ti->h, ti->fmt, ti->linear, (unsigned long long)hit->gen, (unsigned long long)rsx_range_gen_now(ti->addr, ti->bytes), in ? "yes" : "NO", nr);

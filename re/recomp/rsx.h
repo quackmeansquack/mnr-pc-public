@@ -3,6 +3,11 @@
 #include <stdint.h>
 
 #define RSX_LOCAL_BASE 0xC0000000u   /* guest address of RSX local memory */
+/* Its size. The PS3 leaves games 249 MB of it; the game takes what cellGcmGetConfiguration says for its video memory pool.
+ * Heavy community tracks fill that, and the pool's emergency compacting then crashed (a Monaco track, 2026-12-22): a PC has
+ * more to give. The report area sits above what the game may allocate. */
+#define RSX_LOCAL_BYTES 0x18000000u      /* committed: 384 MB */
+#define RSX_REPORTS_OFF 0x17E00000u
 
 typedef struct { uint32_t offset, pitch, width, height; } rsx_display_t;
 extern rsx_display_t rsx_display[8];   /* cellGcmSetDisplayBuffer */

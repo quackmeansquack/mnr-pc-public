@@ -1124,12 +1124,15 @@ static void video_out_one(ctx_t *c) { RET(1); }
  * callback, control register (put/get/ref), labels, reports, IO mapping, and a command
  * processor thread that follows jumps/calls and executes semaphore/reference methods (the
  * parts the CPU side waits on). Draw commands are skipped; flips are counted. */
-#define RSX_LOCAL      0xC0000000u   /* RSX local memory (256 MB) */
-#define RSX_LOCAL_SIZE 0x0F900000u
+#define RSX_LOCAL      RSX_LOCAL_BASE   /* RSX local memory (sizes in rsx.h) */
+static uint32_t rsx_local_size(void) {   /* what the game may use: 377 MB (rsx.h); MNR_VRAM=249: as on the console */
+    static uint32_t n; if (!n) { const char *e = getenv("MNR_VRAM"); uint32_t mb = e ? (uint32_t)atoi(e) : 377; if (mb < 249 || mb > 377) mb = 377; n = mb << 20; printf("[gcm] %u MB of video memory for the game\n", mb); }
+    return n;
+}
 #define GCM_LABELS     0x0E000000u   /* 256 labels x 16 bytes */
 #define GCM_CONTROL    0x0E010000u   /* CellGcmControl {put, get, ref} */
 #define GCM_CONTEXT    0x0E010100u   /* CellGcmContextData {begin, end, current, callback} */
-#define GCM_REPORTS    (RSX_LOCAL + 0x0FE00000u)   /* above the 249 MB the game may allocate (RSX_LOCAL_SIZE): at 0x0F800000 the occlusion reports overwrote a render target (black frames) */
+#define GCM_REPORTS    (RSX_LOCAL + RSX_REPORTS_OFF)   /* above what the game may allocate: inside it (0x0F800000 once), the occlusion reports overwrote textures */
 static uint32_t gcm_io_base, gcm_io_size, gcm_io_map[4096];   /* io offset (1 MB pages) -> ea */
 static uint16_t gcm_ea_io[4096];   /* reverse: ea >> 20 -> 1 + the io page whose mapping starts in that megabyte, 0 = none,
                                     * 0xFFFF = more than one (rebuilt by gcm_map) */
@@ -1396,7 +1399,7 @@ static int gcm_thread(void *p) {
 
 static void gcm_init_body(ctx_t *c) {   /* _cellGcmInitBody(CellGcmContextData **ctx, cmdSize, ioSize, ioAddress) */
     uint32_t cmd_size = ARG32(1), io_size = ARG32(2), io_addr = ARG32(3);
-    plat_mem_commit(guest_mem + RSX_LOCAL, 0x10000000);
+    plat_mem_commit(guest_mem + RSX_LOCAL, RSX_LOCAL_BYTES);
     gcm_io_base = io_addr; gcm_io_size = io_size;
     gcm_map(io_addr, 0, io_size);
     gcm_cb_opd = host_register(gcm_callback, "gcm_callback");
@@ -1414,7 +1417,7 @@ static void gcm_init_body(ctx_t *c) {   /* _cellGcmInitBody(CellGcmContextData *
 static void gcm_get_configuration(ctx_t *c) {   /* CellGcmConfig* */
     uint32_t p = ARG32(0);
     st_u32(p + 0, RSX_LOCAL); st_u32(p + 4, gcm_io_base);
-    st_u32(p + 8, RSX_LOCAL_SIZE); st_u32(p + 12, gcm_io_size);
+    st_u32(p + 8, rsx_local_size()); st_u32(p + 12, gcm_io_size);
     st_u32(p + 16, 650000000); st_u32(p + 20, 500000000);
     RET(0);
 }
@@ -4088,6 +4091,9 @@ static void shuffle_off_poll(ctx_t *c, uint32_t screen) {   /* the race setup's 
 }
 void prehook_enter_race_track(ctx_t *c) {   /* EnterRace_LoadTrack (helper): race settings at helper+112, track +720 */
     uint32_t rs = ld_u32(ARG32(0) + 112);
+    {   /* MNR_FORCE_TRACK=<creation id> (tests): every offline race is on that track, which must be downloaded */
+        const char *e = getenv("MNR_FORCE_TRACK"); if (e && rs && !game_online) { printf("[test] track %u -> %s\n", ld_u32(rs + 720), e); st_u32(rs + 720, (uint32_t)atoi(e)); return; }
+    }
     if (!rs || !shuffle_off_armed || game_online || !shuffle_val) return;
     uint32_t pool = ld_u32(shuffle_val), cur = ld_u32(rs + 720);
     if (!pool || pool > 4) return;
@@ -7382,7 +7388,7 @@ static void crash_handler(const plat_fault_t *f) {
                 (unsigned long long)crash_ctx->lr, (unsigned long long)crash_ctx->ctr);
     }
     fprintf(stderr, "\n");
-    fflush(stderr);
+    log_drain();   /* the process ends right after this: without the wait, reports stopped mid-line */
 }
 
 /* MNR_WATCH=<hex addr>[,<hex len>]: debug write watchpoint on guest memory. The page is made read-only;
@@ -7886,7 +7892,7 @@ void prehook_game_printf(ctx_t *c) {
     }
     if ((uint32_t)c->lr == 0x1fa9a4) {   /* the defragmenting heap (0x1FA890: pool r26, size r25) found no free block of this size */
         static unsigned n;
-        if (n++ < 20) printf("[mem] game memory pool 0x%08x is full: compacting it to fit %u bytes (largest block %u)\n",
+        if (n++ < 20) printf("[mem] game memory pool 0x%08x has no block of %u bytes: compacting it (%u bytes free in all)\n",
                              (uint32_t)c->r[26], (uint32_t)c->r[25], ld_u32((uint32_t)c->r[26] + 16));
     }
     if (ARG32(0)) pcst_log(c, (const char *)gp(ARG32(0)));   /* status file */
