@@ -20,8 +20,9 @@
 
             <TextBlock Text="INSTALL FOLDER" Classes="h2"/>
             <StackPanel Orientation="Horizontal">
-                <TextBox x:Name="Folder" Width="420"/>
-                <Button Content="Browse..." Click="Browse_Click" Margin="8,0,0,0"/>
+                <TextBox x:Name="Folder" Width="420" TextChanged="Folder_TextChanged"/>
+                <Button x:Name="BrowseButton" Content="Browse..." Click="Browse_Click" Margin="8,0,0,0"/>
+                <Button x:Name="UseFolderButton" Content="Use this folder" Click="UseFolder_Click" Margin="8,0,0,0" IsEnabled="False"/>
             </StackPanel>
             <TextBlock x:Name="FolderState" Classes="sub" Margin="0,4,0,0"/>
 

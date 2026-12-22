@@ -128,6 +128,15 @@ sealed class CoreTests(string tmp)
         var chosen = Path.Combine(tmp, "chosen");
         Paths.SetChosenRoot(chosen);
         Eq(Paths.ChosenRoot(), chosen, "paths: chosen root round trip");
+        // a launcher inside a game folder uses that folder, until the player picks another one in its place
+        var inside = Path.Combine(tmp, "inside"); var insideApp = Path.Combine(inside, "launcher", "app");
+        Directory.CreateDirectory(Path.Combine(inside, "re", "recomp")); Directory.CreateDirectory(insideApp);
+        Eq(Paths.FindRoot(insideApp), inside, "paths: a launcher in a game folder uses it");
+        Paths.SetChosenRoot(chosen, inside + Path.DirectorySeparatorChar);
+        Eq(Paths.FindRoot(insideApp), chosen, "paths: the folder picked instead of it wins");
+        Paths.SetChosenRoot(chosen, Path.Combine(tmp, "elsewhere"));
+        Eq(Paths.FindRoot(insideApp), inside, "paths: a pick made elsewhere does not");
+        File.Delete(Path.Combine(cfgDir, "root_from.txt"));
         Write(Paths.RootPointerFile, "  \n");
         Eq(Paths.ChosenRoot(), null, "paths: an empty root.txt means none");
         File.Delete(Paths.RootPointerFile);

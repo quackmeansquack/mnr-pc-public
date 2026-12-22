@@ -23,11 +23,17 @@ public static class Paths
     {
         var env = Environment.GetEnvironmentVariable("MNR_ROOT");
         if (!string.IsNullOrEmpty(env) && Directory.Exists(env)) return Path.GetFullPath(env);
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        return FindRoot(AppContext.BaseDirectory);
+    }
+
+    /// <summary>The install folder for a launcher in baseDir (steps 2 to 4 of the discovery).</summary>
+    public static string FindRoot(string baseDir)
+    {
+        var dir = new DirectoryInfo(baseDir);
         while (dir != null)
         {
             if (Directory.Exists(Path.Combine(dir.FullName, "re", "recomp")) || PathCase.DirExists(Path.Combine(dir.FullName, "extracted", "PS3_GAME")))
-                return dir.FullName;
+                return Replaces(dir.FullName) ? ChosenRoot() ?? dir.FullName : dir.FullName;
             dir = dir.Parent;
         }
         var chosen = ChosenRoot();   // a standalone launcher: the folder picked for the install
@@ -55,11 +61,22 @@ public static class Paths
         catch (Exception) { return null; }
     }
 
-    /// <summary>Writes the user-chosen install folder to RootPointerFile for future launcher sessions.</summary>
-    public static void SetChosenRoot(string folder)
+    /// <summary>The game folder the player moved away from (root_from.txt beside root.txt). A launcher inside a game folder
+    /// uses that folder; without this file it would keep doing so after the player picked another one.</summary>
+    static string RootFromFile => Path.Combine(ConfigDir, "root_from.txt");
+    static bool Replaces(string gameFolder)
+    {
+        try { return File.Exists(RootFromFile) && string.Equals(File.ReadAllText(RootFromFile).Trim(), Path.TrimEndingDirectorySeparator(gameFolder), Plat.Current.PathComparison); }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>Writes the user-chosen install folder to RootPointerFile for future launcher sessions; from: the folder in use
+    /// until now, which a launcher inside it then no longer picks by itself.</summary>
+    public static void SetChosenRoot(string folder, string? from = null)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(RootPointerFile)!);
         File.WriteAllText(RootPointerFile, Path.GetFullPath(folder));
+        if (from != null) File.WriteAllText(RootFromFile, Path.TrimEndingDirectorySeparator(Path.GetFullPath(from)));
     }
 
     /// <summary>Quick check: both the compiled executable and the extracted game data directory must exist.</summary>

@@ -54,19 +54,43 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
         return a;
     }
 
-    /// <summary>A different install folder: remembered, then the launcher restarts there.</summary>
+    /// <summary>The folder in the box as a full path, or null if it is empty, unusable or the one already in use.</summary>
+    string? NewFolder()
+    {
+        var want = (Folder.Text ?? "").Trim().Trim('"');
+        if (want.Length == 0) return null;
+        try { want = Path.TrimEndingDirectorySeparator(Path.GetFullPath(want)); } catch (Exception) { return null; }
+        return string.Equals(want, Path.TrimEndingDirectorySeparator(Paths.Root), Plat.Current.PathComparison) ? null : want;
+    }
+
+    /// <summary>A different install folder in the box: after a yes it is remembered and the launcher restarts there. True if
+    /// the caller must stop: the launcher is closing, or the folder in the box is not the one in use.</summary>
     async Task<bool> FolderChanged()
     {
-        var want = (Folder.Text ?? "").Trim();
-        if (want.Length == 0) return false;
-        char sep = Path.DirectorySeparatorChar;
-        if (string.Equals(Path.GetFullPath(want).TrimEnd(sep), Paths.Root.TrimEnd(sep), Plat.Current.PathComparison)) return false;
-        Directory.CreateDirectory(want);
-        Paths.SetChosenRoot(want);
-        await Dialogs.Message($"The install folder is now\n{Path.GetFullPath(want)}\n\nThe launcher restarts to use it; then press Check for updates again.", "Install folder", DialogIcon.Information);
+        var want = NewFolder();
+        if (want == null) return false;
+        if (cts != null || SetupPage.Running || GameRunner.IsRunning)
+        {
+            await Dialogs.Message("Wait for the setup, the update or the game to finish before changing the install folder.", "Install folder", DialogIcon.Information);
+            return true;
+        }
+        var text = $"Use this install folder?\n{want}\n\nThe launcher restarts to use it."
+                 + (Paths.Installed ? $"\n\nNothing is moved: the game, saves and settings stay in\n{Paths.Root}\nTo keep them, move that folder's contents to the new one while the launcher is closed. Otherwise the game is set up again there." : "");
+        if (!await Dialogs.Confirm(text, "Install folder")) return true;
+        try
+        {
+            Directory.CreateDirectory(want);
+            Paths.SetChosenRoot(want, Paths.Root);
+        }
+        catch (Exception ex) { await Dialogs.Message($"That folder can't be used: {ex.Message}", "Install folder", DialogIcon.Warning); return true; }
         RestartLauncher();
         return true;
     }
+
+    /// <summary>"Use this folder" is only there to press while the box holds another folder.</summary>
+    void Folder_TextChanged(object? sender, TextChangedEventArgs e) => UseFolderButton.IsEnabled = NewFolder() != null;
+
+    async void UseFolder_Click(object? sender, RoutedEventArgs e) => await FolderChanged();
 
     /// <summary>Starts a new launcher and closes this one (Updater.Restart only starts the new one).</summary>
     static void RestartLauncher()
@@ -79,7 +103,9 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
     async void Browse_Click(object? sender, RoutedEventArgs e)
     {
         var d = await Dialogs.OpenFolder("Install folder (about 17 GB)");
-        if (d != null) Folder.Text = Path.Combine(d, d.TrimEnd(Path.DirectorySeparatorChar).EndsWith("MNR", StringComparison.OrdinalIgnoreCase) ? "" : "MNR");
+        if (d == null) return;
+        Folder.Text = Path.Combine(d, d.TrimEnd(Path.DirectorySeparatorChar).EndsWith("MNR", StringComparison.OrdinalIgnoreCase) ? "" : "MNR");
+        await FolderChanged();
     }
 
     /// <summary>Starts a check, as the button does (the sidebar's "Update available" notice).</summary>
@@ -117,6 +143,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
     /// <summary>Backs up saves, downloads and applies the planned update, then restarts the launcher or rebuilds the game.</summary>
     async void Apply_Click(object? sender, RoutedEventArgs e)
     {
+        if (await FolderChanged()) return;
         var a = SaveAccount();
         if (a == null || plan == null) return;
         if (GameRunner.IsRunning) { Status.Text = "Close the game first."; return; }

@@ -223,8 +223,12 @@ public partial class SetupPage : UserControl, IRefresh, IShotPage
     void Cancel_Click(object? sender, RoutedEventArgs e) => cts?.Cancel();
 
     /// <summary>Switches the page between busy (progress bar and Cancel shown) and idle states.</summary>
+    /// <summary>A setup or rebuild is under way (the install folder must not change now).</summary>
+    public static bool Running { get; private set; }
+
     void Busy(bool on)
     {
+        Running = on;
         if (on) cts = new CancellationTokenSource(); else { cts?.Dispose(); cts = null; }
         SetupButton.IsEnabled = RebuildButton.IsEnabled = !on;
         CheckToolsButton.IsEnabled = !on;
