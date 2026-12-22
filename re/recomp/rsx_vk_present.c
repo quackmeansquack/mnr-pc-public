@@ -1,9 +1,9 @@
 /* Linux only; Windows: rsx_d3d.c (rsx_gpu_present, draw_osk, draw_hud, bb_shot) */
 #ifndef _WIN32
 /* The Vulkan backend's presentation: the displayed surface is drawn into a composition image the size of the window's
- * swap chain (the 16:9 picture as large as fits, centred, black bars elsewhere; MNR_FXAA=1 smooths it on the way, MNR_UPSCALE=1 enlarges a
- * smaller one with rsx_upscale.h), the
- * PC build's overlays go over it (the on-screen keyboard's text entry and the HUD: push-to-talk, volume, friend
+ * swap chain (the 16:9 picture as large as fits, centred, black bars elsewhere; MNR_FXAA=1 smooths it on the way,
+ * MNR_UPSCALE=1 enlarges a smaller one with rsx_upscale.h), the PC build's overlays go over it (the on-screen
+ * keyboard's text entry and the HUD: push-to-talk, volume, friend
  * notices), and rsx_vk_dev.c blits the result onto the swap chain image. The overlays are drawn on the CPU with
  * overlay_text.c (stb_truetype, the system's sans-serif font) into B8G8R8A8 canvases with rsx_d3d.c's GDI layout,
  * colours and sizes (proportional to the picture), uploaded while shown and alpha-blended over the picture.
