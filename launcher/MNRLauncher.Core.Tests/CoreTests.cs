@@ -1091,6 +1091,14 @@ sealed class CoreTests(string tmp)
         Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n"), "tickets: Origin");
         Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\n\r\n"), "tickets: Sec-Fetch");
         RpcnKeys();
+        using (var rsa = System.Security.Cryptography.RSA.Create(2048))
+        {   // signed manifests
+            var data = Encoding.UTF8.GetBytes("{\"version\":\"1\"}"); var mod = Convert.ToBase64String(rsa.ExportParameters(false).Modulus!);
+            var sig = Convert.ToBase64String(rsa.SignData(data, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1));
+            Check(Updater.Signed(data, sig + "\r\n", mod), "signature: right"); Check(!Updater.SignedByUs(data, sig), "signature: another key");
+            Check(!Updater.Signed(Encoding.UTF8.GetBytes("{\"version\":\"2\"}"), sig, mod), "signature: changed manifest");
+            Check(!Updater.Signed(data, "", mod) && !Updater.Signed(data, "nonsense!", mod), "signature: missing or damaged");
+        }
         Check(!TicketService.FromGame("POST /rpcn/friendmsg HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), "tickets: not a GET");
     }
 

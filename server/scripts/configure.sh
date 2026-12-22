@@ -8,6 +8,7 @@ IP="${1:?usage: configure.sh <public IP of the server>}"
 U=mnr-server
 S=/home/$U/srv
 SEC=$S/secrets.env
+umask 077   # everything written here holds keys: private from the first byte (what others need to read is opened up below)
 [ -f "$SEC" ] || {
     echo "DBPW=$(openssl rand -hex 16)" > "$SEC"
     echo "COMMKEY=$(openssl rand -hex 24)" >> "$SEC"

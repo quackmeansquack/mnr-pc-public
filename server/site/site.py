@@ -448,8 +448,8 @@ def set_password():
 
 SESSION_TTL = 12 * 3600
 _sessions = {}                 # token -> expiry
-_fails = []                    # times of failed logins (every visitor arrives from the same proxy address,
-_admin_lock = threading.Lock() #  so the limit is for everyone together)
+_fails = []                    # failed logins: (time, address)
+_admin_lock = threading.Lock()
 
 
 def new_session():
@@ -473,11 +473,13 @@ def valid_session(tok):
     return False
 
 
-def login_blocked():
+def login_blocked(who):
+    """5 wrong passwords in 10 minutes from one address, or 60 from everywhere (someone with many addresses). One limit for
+    everybody let any visitor lock the admin out with five tries."""
     with _admin_lock:
         now = time.time()
-        _fails[:] = [t for t in _fails if now - t < 600]
-        return len(_fails) >= 5
+        _fails[:] = [f for f in _fails if now - f[0] < 600]
+        return len(_fails) >= 60 or sum(f[1] == who for f in _fails) >= 5
 
 
 def systemctl(*args):
@@ -686,7 +688,7 @@ class H(BaseHTTPRequestHandler):
             return self.send(400, '{"error":"bad request"}')
         try:
             if path == '/api/admin/login':
-                if login_blocked():
+                if login_blocked(self.who()):
                     audit(self.who(), 'login refused (too many failed attempts)')
                     return self.send(429, '{"error":"Too many failed attempts. Try again in 10 minutes."}')
                 if check_password(str(body.get('password', ''))[:256]):
@@ -694,7 +696,7 @@ class H(BaseHTTPRequestHandler):
                     audit(self.who(), 'signed in')
                     return self.send(200, '{"ok":true}', extra={'Set-Cookie': f'mnr_admin={tok}; Path=/; Max-Age={SESSION_TTL}; HttpOnly; Secure; SameSite=Strict'})
                 with _admin_lock:
-                    _fails.append(time.time())
+                    _fails.append((time.time(), self.who()))
                 audit(self.who(), 'failed sign-in')
                 time.sleep(1)
                 return self.send(401, '{"error":"Wrong password."}')

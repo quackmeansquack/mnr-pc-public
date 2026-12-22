@@ -25,6 +25,7 @@ import public_files
 import publish_release as pr
 
 ROOT = public_files.ROOT
+HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_REPO = 'quackmeansquack/mnr-pc-public'
 WORK = os.path.join(ROOT, 'launcher', 'data', 'publish_public_tmp')
 CLONE = os.path.join(ROOT, 'launcher', 'data', 'public_repo')
@@ -181,6 +182,23 @@ def exe_sha(entry):
     return entry.get('exeSha256') or entry['sha256']
 
 
+def release_key(*a):
+    """launcher/release_key.ps1: the key that signs the manifest (Windows only: it is encrypted for the account)."""
+    r = subprocess.run(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', os.path.join(HERE, 'release_key.ps1'), *a], capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f'release_key.ps1 {a[0]} failed: {r.stderr.strip()[:400]}')
+    return r.stdout.strip()
+
+
+def check_release_key():
+    """Before anything is uploaded: the key is there, is the one the launchers know, and has a backup."""
+    if release_key('-Public') not in open(os.path.join(HERE, 'MNRLauncher.Core', 'Core', 'Updater.cs'), encoding='utf-8-sig').read():
+        sys.exit("The release key on this PC isn't the one in Updater.cs: launchers would refuse the release.")
+    if not os.path.exists(os.path.join(os.path.expanduser('~'), 'mnr-release-key', 'backed_up.txt')):
+        sys.exit('The release key has no backup yet. If it is lost, no launcher can ever be updated again.\n'
+                 'Plug in a USB stick and run: powershell -File launcher\\release_key.ps1 -Backup E:\\')
+
+
 def git(*a, cwd=CLONE, check=True):
     r = subprocess.run(['git', *a], cwd=cwd, capture_output=True, text=True)
     if check and r.returncode != 0:
@@ -252,6 +270,8 @@ def main():
     ap.add_argument('--version', help='the release version (default: now, YYYY.MM.DD.HHMM); the macOS launchers are built with it first')
     ap.add_argument('--out', help=f'where the launchers are built (default launcher/app_public; with --dry-run {os.path.relpath(DRY_OUT, ROOT)})')
     args = ap.parse_args()
+    if args.notes and '\n' not in args.notes and os.path.exists(args.notes):
+        sys.exit('--notes takes the text, not a file')
     if args.no_build and not args.dry_run:
         sys.exit('--no-build only goes with --dry-run.')
     pr.REPO = repo = args.repo
@@ -326,6 +346,7 @@ def main():
         print('Nothing changed in the release.')
         return
 
+    check_release_key()
     st, draft = pr.api('POST', f'/repos/{repo}/releases', tok, {'tag_name': tag, 'name': f'pending {tag}', 'draft': True,
                                                                 'body': args.notes or 'Update'})
     if st != 201:
@@ -358,6 +379,9 @@ def main():
     json.dump(manifest, open(mp, 'w'), indent=1)
     st, draft = pr.api('GET', f"/repos/{repo}/releases/{draft['id']}", tok)
     pr.upload(tok, draft, mp, 'manifest.json')
+    release_key('-Sign', mp)   # launchers install nothing without it (Updater.cs SignedByUs)
+    st, draft = pr.api('GET', f"/repos/{repo}/releases/{draft['id']}", tok)
+    pr.upload(tok, draft, os.path.join(WORK, 'manifest.sig'), 'manifest.sig')
     st, res = pr.api('PATCH', f"/repos/{repo}/releases/{draft['id']}", tok, {'draft': False, 'name': tag, 'make_latest': 'true'})
     if st != 200:
         sys.exit(f'Could not publish the release: {res}')
