@@ -54,6 +54,13 @@ public interface IPlatform
     /// <summary>Opens a web page in the default browser.</summary>
     void OpenUrl(string url);
 
+    // ------------------------------------------------------------------------------------------------ hardware
+    /// <summary>The graphics chips, in the system's order (DXGI on Windows, /sys/class/drm on Linux). Empty when they can't be read.</summary>
+    IReadOnlyList<GraphicsAdapter> GraphicsAdapters();
+
+    /// <summary>Whether the PC runs on battery or saves power now. May start a system tool (macOS): not for the UI thread.</summary>
+    PowerState Power();
+
     // ------------------------------------------------------------------------------------------------ storage
     /// <summary>Per-user configuration folder for the launcher: %APPDATA%\&lt;name&gt; or $XDG_CONFIG_HOME/&lt;name&gt;
     /// (~/.config/&lt;name&gt;). Holds root.txt, github.json and (Linux) the secret key.</summary>

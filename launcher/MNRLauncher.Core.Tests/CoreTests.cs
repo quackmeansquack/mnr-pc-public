@@ -30,6 +30,9 @@ sealed class TestPlatform(IPlatform inner, string configRoot) : IPlatform
     public void OpenUrl(string url) { }
     public string UserConfigDir(string appName) => Path.Combine(configRoot, appName);
     public long FreeBytes(string path) => inner.FreeBytes(path);
+    public IReadOnlyList<GraphicsAdapter> Adapters { get; init; } = [];
+    public IReadOnlyList<GraphicsAdapter> GraphicsAdapters() => Adapters;
+    public PowerState Power() => PowerState.Normal;
     public System.Text.Encoding IniEncoding => inner.IniEncoding;
     public StringComparison PathComparison { get; init; } = inner.PathComparison;
     public ISecretStore Secrets => inner.Secrets;
@@ -72,6 +75,8 @@ sealed class CoreTests(string tmp)
             ControlMapTests(); Reset();
             SaveImportTests(); Reset();
             GameRunnerTests(); Reset();
+            GraphicsAutoTests(); Reset();
+            PowerTests(); Reset();
             GameSetupTests(); Reset();
             BuildOutdatedTests(); Reset();
             ThumbnailAndInstallerTests(); Reset();
@@ -465,6 +470,103 @@ sealed class CoreTests(string tmp)
         Eq(SaveImport.Install(save, profile, "BCES00764"), Path.Combine(profile, "BCES00764"), "saveimport: into the European game's folder");
     }
 
+    // ------------------------------------------------------------------------------------------------------------ first-run graphics
+    void GraphicsAutoTests()
+    {
+        const long MB = 1 << 20, GB = 1 << 30;
+        const GraphicsAuto.Kind Slow = GraphicsAuto.Kind.Integrated, Fast = GraphicsAuto.Kind.IntegratedFast, Card = GraphicsAuto.Kind.Dedicated, Unknown = GraphicsAuto.Kind.Unknown;
+        // names as Windows gives them, with the memory DXGI reports
+        foreach (var (name, vendor, device, memory, want) in new (string, int, int, long, GraphicsAuto.Kind)[]
+        {
+            ("Intel(R) HD Graphics 520", 0x8086, 0x1916, 128 * MB, Slow), ("Intel(R) UHD Graphics 620", 0x8086, 0x5917, 128 * MB, Slow), ("Intel(R) UHD Graphics", 0x8086, 0x9BC4, 128 * MB, Slow),
+            ("Intel(R) Iris(R) Xe Graphics", 0x8086, 0x9A49, 128 * MB, Slow), ("Intel(R) Iris(R) Plus Graphics", 0x8086, 0x8A52, 1 * GB, Slow), ("Intel(R) Graphics", 0x8086, 0x7D45, 128 * MB, Slow),
+            ("Intel(R) Arc(TM) Graphics", 0x8086, 0x7D55, 128 * MB, Fast), ("Intel(R) Arc(TM) 140V GPU (16GB)", 0x8086, 0x64A0, 128 * MB, Fast), ("Intel(R) Arc(TM) 130T GPU (8GB)", 0x8086, 0x7D51, 128 * MB, Fast), ("Intel(R) Arc(TM) B390 GPU", 0x8086, 0, 128 * MB, Fast),
+            ("Intel(R) Arc(TM) A370M Graphics", 0x8086, 0x5693, 4 * GB, Card), ("Intel(R) Arc(TM) A770 Graphics", 0x8086, 0x56A0, 16 * GB, Card), ("Intel(R) Arc(TM) B580 Graphics", 0x8086, 0xE20B, 12 * GB, Card), ("Intel(R) Arc(TM) Pro B50 Graphics", 0x8086, 0, 16 * GB, Card),
+            ("AMD Radeon(TM) Graphics", 0x1002, 0x1638, 512 * MB, Slow), ("AMD Radeon(TM) Graphics", 0x1002, 0x1681, 4 * GB, Fast), ("AMD Radeon(TM) Graphics", 0x1002, 0x9999, 512 * MB, Slow), ("AMD Radeon(TM) Vega 8 Graphics", 0x1002, 0x15DD, 2 * GB, Slow),
+            ("AMD Radeon(TM) RX Vega 10 Graphics", 0x1002, 0, 1 * GB, Slow), ("AMD Radeon(TM) R7 Graphics", 0x1002, 0, 1 * GB, Slow), ("AMD Radeon 780M Graphics", 0x1002, 0, 4 * GB, Fast), ("AMD Radeon(TM) 8060S Graphics", 0x1002, 0, 16 * GB, Fast), ("AMD Radeon(TM) 610M", 0x1002, 0, 512 * MB, Slow), ("AMD Custom GPU 0405", 0x1002, 0, 1 * GB, Fast),
+            ("AMD Radeon RX 6600", 0x1002, 0x73FF, 8 * GB, Card), ("AMD Radeon RX 7600M XT", 0x1002, 0x7480, 8 * GB, Card), ("Radeon RX Vega 56", 0x1002, 0x687F, 8 * GB, Card), ("Radeon RX 580 Series", 0x1002, 0x67DF, 8 * GB, Card), ("AMD Radeon R9 200 Series", 0x1002, 0, 4 * GB, Card),
+            ("NVIDIA GeForce RTX 4060 Laptop GPU", 0x10DE, 0x28E0, 8 * GB, Card), ("NVIDIA GeForce GTX 1660 Ti", 0x10DE, 0x2182, 6 * GB, Card),
+            ("Qualcomm(R) Adreno(TM) X1-85 GPU", 0x4D4F4351, 0, 0, Slow),
+            ("Microsoft Basic Display Adapter", 0x1414, 0x8C, 0, Unknown), ("VMware SVGA 3D", 0x15AD, 0x405, 1 * GB, Unknown), ("Parsec Virtual Display Adapter", 0, 0, 0, Unknown), ("", 0, 0, -1, Unknown),
+        })
+            Eq(GraphicsAuto.Classify(new GraphicsAdapter(name, vendor, device, memory)), want, $"graphics: {name} {device:X4}");
+        // Arc by name alone (no memory size known), and names alone without ids
+        foreach (var (name, want) in new[] { ("Intel Arc Graphics", Fast), ("Intel Arc 140T", Fast), ("Intel Arc A770", Card), ("Intel Arc Pro A40", Card), ("Intel Arc B580", Card), ("Intel Iris Plus Graphics 655", Slow), ("AMD Radeon Pro 5500M", Card), ("NVIDIA GeForce GT 750M", Card), ("Apple Silicon", Fast) })
+            Eq(GraphicsAuto.Classify(new GraphicsAdapter(name)), want, $"graphics: {name} by name");
+
+        // the preset, and laptops with two chips: Direct3D takes the system's first, Vulkan the dedicated one
+        var arc = new GraphicsAdapter("Intel(R) Arc(TM) Graphics", 0x8086, 0x7D55, 128 * MB); var uhd = new GraphicsAdapter("Intel(R) UHD Graphics", 0x8086, 0x9BC4, 128 * MB);
+        var rtx = new GraphicsAdapter("NVIDIA GeForce RTX 4060 Laptop GPU", 0x10DE, 0x28E0, 8 * GB); var basic = new GraphicsAdapter("Microsoft Basic Display Adapter", 0x1414);
+        string? Pick(OsKind os, params GraphicsAdapter[] a) => GraphicsAuto.Choose(a, os)?.Preset.Name;
+        Eq(Pick(OsKind.Windows, arc), "Medium", "graphics: Arc in the processor"); Eq(Pick(OsKind.Windows, uhd), "Low", "graphics: UHD"); Eq(Pick(OsKind.Windows, rtx), "High", "graphics: a card");
+        Eq(Pick(OsKind.Windows, rtx, uhd), "High", "graphics: the card first on Windows"); Eq(Pick(OsKind.Windows, uhd, rtx), "Low", "graphics: the built-in chip first on Windows");
+        Eq(Pick(OsKind.Linux, uhd, rtx), "High", "graphics: Linux uses the card"); Eq(Pick(OsKind.MacOS, new GraphicsAdapter("Apple Silicon", GraphicsAuto.Apple)), "Medium", "graphics: Apple Silicon");
+        Eq(Pick(OsKind.Windows), null, "graphics: none found"); Eq(Pick(OsKind.Windows, basic, rtx), null, "graphics: an unknown first chip picks nothing");
+        Eq(GraphicsAuto.Reason(GraphicsAuto.Choose([uhd, rtx], OsKind.Windows)!), "This PC's graphics chip (Intel UHD Graphics) is built into the processor. It also has a graphics card (NVIDIA GeForce RTX 4060 Laptop GPU): if the game runs on that, try High.", "graphics: the reason names both chips");
+
+        // a first run gets the preset once; saved settings are never changed
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Windows, Adapters = [arc] });
+        var s = GraphicsAuto.LoadSettings();
+        Eq(GraphicsPresets.Current(s)?.Name, "Medium", "first run: preset"); Eq(s.AutoPreset, "Medium", "first run: remembered"); Check(s.AutoPresetReason.Contains("Intel Arc Graphics"), "first run: reason");
+        Check(File.Exists(Paths.SettingsFile), "first run: saved");
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Windows, Adapters = [rtx] });
+        Eq(GraphicsPresets.Current(GraphicsAuto.LoadSettings())?.Name, "Medium", "second run: another chip changes nothing");
+        foreach (var old in new[] { "{}", """{"SettingsVersion":2,"Resolution":1440,"FpsCap":60,"Anisotropy":8}""", """{"SettingsVersion":2,"Resolution":540,"Detail":1,"FpsCap":30}""", "not json" })
+        {
+            Write(Paths.SettingsFile, old);
+            var l = GraphicsAuto.LoadSettings(); var plain = Settings.Load();
+            Eq(File.ReadAllText(Paths.SettingsFile), old, $"existing settings: the file is untouched ({old})");
+            Eq(System.Text.Json.JsonSerializer.Serialize(l), System.Text.Json.JsonSerializer.Serialize(plain), $"existing settings: loaded as they are ({old})");
+            Check(l.AutoPreset == "" && !l.Upscale && !l.Haptics && l.UpscaleSharpness == 50 && l.HapticsStrength == 100, $"existing settings: the new options are at their defaults ({old})");
+        }
+        Write(Paths.SettingsFile, """{"SettingsVersion":2,"Resolution":540,"Detail":1,"FpsCap":30}""");
+        Eq(GraphicsPresets.Current(GraphicsAuto.LoadSettings())?.Name, "Low", "existing settings: Low from before the upscaling still reads as Low");
+        File.Delete(Paths.SettingsFile);
+        Platform.Use(new TestPlatform(real, cfg) { Os = OsKind.Windows, Adapters = [basic] });
+        s = GraphicsAuto.LoadSettings();
+        Eq(System.Text.Json.JsonSerializer.Serialize(s), System.Text.Json.JsonSerializer.Serialize(new Settings()), "first run: an unknown chip leaves the defaults");
+        Platform.Use(new TestPlatform(real, cfg));
+        GraphicsPresets.Apply(s, GraphicsPresets.All[0]); GraphicsPresets.Reset(s);
+        Eq(System.Text.Json.JsonSerializer.Serialize(s), System.Text.Json.JsonSerializer.Serialize(new Settings()), "presets: reset gives the defaults");
+
+        // Linux: /sys/class/drm (plain folders stand in for its links), names from pci.ids
+        var drm = Path.Combine(tmp, "drm");
+        void Dev(string card, string file, string text) => Write(Path.Combine(drm, card, "device", file), text + "\n");
+        Dev("card0", "vendor", "0x8086"); Dev("card0", "device", "0x7d55"); Dev("card0", "uevent", "DRIVER=i915\nPCI_SLOT_NAME=0000:00:02.0");
+        Dev("card1", "vendor", "0x8086"); Dev("card1", "device", "0x56a0"); Dev("card1", "uevent", "DRIVER=xe\nPCI_SLOT_NAME=0000:03:00.0");
+        Dev("card2", "vendor", "0x1002"); Dev("card2", "device", "0xabcd"); Dev("card2", "mem_info_vram_total", "536870912"); File.WriteAllBytes(Path.Combine(drm, "card2", "device", "gpu_metrics"), [0x80, 0, 2, 1, 0]);
+        Dev("card3", "vendor", "0x1002"); Dev("card3", "device", "0x73ff"); File.WriteAllBytes(Path.Combine(drm, "card3", "device", "gpu_metrics"), [0x80, 0, 1, 3, 0]);
+        Dev("card4", "uevent", "DRIVER=msm_dpu"); Dev("card5", "vendor", "0x1af4"); Dev("card0-eDP-1", "vendor", "0x10de");
+        var ids = Write(Path.Combine(tmp, "pci.ids"), "# list\n1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t73ff  Navi 23 [Radeon RX 6600/6600 XT/6600M]\n\t\t1002 0001  A board\n8086  Intel Corporation\n\t56a0  DG2 [Arc A770]\n\t7d55  Meteor Lake-P [Intel Arc Graphics]\n");
+        var found = GraphicsAuto.FromSysfs(drm, Path.Combine(tmp, "none.ids"), ids);
+        Eq(string.Join(", ", found.Select(GraphicsAuto.DisplayName)), "Intel Arc Graphics, Intel Arc A770, AMD graphics, AMD Radeon RX 6600/6600 XT/6600M, Qualcomm Adreno, unnamed", "linux: names");
+        Eq(string.Join(", ", found.Select(GraphicsAuto.Classify)), "IntegratedFast, Dedicated, Integrated, Dedicated, Integrated, Unknown", "linux: kinds");
+        Eq(GraphicsAuto.FromSysfs(Path.Combine(tmp, "nothing")).Count, 0, "linux: no /sys/class/drm");
+        var mac = GraphicsAuto.FromSystemProfiler("Graphics/Displays:\n\n    Intel UHD Graphics 630:\n\n      Chipset Model: Intel UHD Graphics 630\n      Bus: Built-In\n\n    Radeon Pro 5300M:\n\n      Chipset Model: AMD Radeon Pro 5300M\n");
+        Eq(GraphicsAuto.Choose(mac, OsKind.MacOS)?.Chip, "AMD Radeon Pro 5300M", "mac: an Intel Mac's card");
+        try { Check(real.GraphicsAdapters() != null, "graphics: this PC's chips can be read"); } catch (Exception e) { Check(false, "graphics: this PC's chips can be read: " + e.Message); }
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ battery and power saving
+    void PowerTests()
+    {
+        Check(PowerState.Normal.Note(OsKind.Windows) == null, "power: nothing to say normally");
+        Check(new PowerState(true, false).Note(OsKind.Windows)!.Value.title.Contains("battery"), "power: battery note");
+        Check(new PowerState(false, true).Note(OsKind.Windows)!.Value.title.Contains("Windows is saving power"), "power: saving note");
+        var dir = Path.Combine(tmp, "power"); var none = Path.Combine(tmp, "no-profile");
+        void Sup(string name, string file, string text) => Write(Path.Combine(dir, name, file), text + "\n");
+        Eq(PowerState.FromSysfs(dir, none), PowerState.Normal, "power: a desktop");
+        Sup("hidpp_battery_0", "type", "Battery"); Sup("hidpp_battery_0", "scope", "Device"); Sup("hidpp_battery_0", "status", "Discharging");
+        Eq(PowerState.FromSysfs(dir, none), PowerState.Normal, "power: a mouse's battery doesn't count");
+        Sup("BAT0", "type", "Battery"); Sup("BAT0", "status", "Discharging"); Sup("AC", "type", "Mains"); Sup("AC", "online", "0");
+        Eq(PowerState.FromSysfs(dir, none), new PowerState(true, false), "power: on battery");
+        Sup("AC", "online", "1");
+        Eq(PowerState.FromSysfs(dir, Write(Path.Combine(tmp, "profile"), "low-power\n")), new PowerState(false, true), "power: plugged in, low-power profile");
+        Eq(PowerState.FromPmset("Now drawing from 'Battery Power'\n", " lowpowermode         1\n sleep 1\n"), new PowerState(true, true), "power: a Mac on battery in low power mode");
+        Eq(PowerState.FromPmset("Now drawing from 'AC Power'\n", " lowpowermode         0\n"), PowerState.Normal, "power: a Mac plugged in");
+        try { Check(real.Power() != null, "power: this PC's state can be read"); } catch (Exception e) { Check(false, "power: this PC's state can be read: " + e.Message); }
+    }
+
     // ------------------------------------------------------------------------------------------------------------ GameRunner
     void GameRunnerTests()
     {
@@ -491,12 +593,21 @@ sealed class CoreTests(string tmp)
             Eq(pe.GetValueOrDefault("MNR_RESOLUTION"), gp.Resolution == 720 ? null : gp.Resolution.ToString(), $"presets: {gp.Name} resolution");
             Eq(pe.GetValueOrDefault("MNR_LOW_DETAIL"), gp.Detail == 0 ? null : gp.Detail.ToString(), $"presets: {gp.Name} detail");
             Eq(pe.GetValueOrDefault("MNR_GAME_AA"), gp.GameAa ? null : "0", $"presets: {gp.Name} game anti-aliasing");
+            Eq(pe.GetValueOrDefault("MNR_UPSCALE"), gp.Upscale ? "1" : null, $"presets: {gp.Name} upscaling");
+            ps.Upscale = !ps.Upscale; Eq(GraphicsPresets.Current(ps)?.Name, gp.Name, $"presets: {gp.Name} reads back with the upscaling switched");
             ps.Anisotropy = ps.Anisotropy == 2 ? 4 : 2; Check(GraphicsPresets.Current(ps) == null, $"presets: {gp.Name} changed by hand is Custom");
         }
         Check(GraphicsPresets.Current(new Settings()) == null, "presets: the defaults (30 fps, 720p, full detail) are Custom");
         Eq(GameRunner.Environment(new Settings { Resolution = 540, Detail = 2 }, [])["MNR_LOW_DETAIL"], "2", "runner: detail setting");
         Check(!GameRunner.Environment(new Settings { Resolution = 100 }, []).ContainsKey("MNR_RESOLUTION"), "runner: no resolution below 360");
         Check(!env.ContainsKey("MNR_ASPECT"), "runner: 16:9 by default"); Eq(GameRunner.Environment(new Settings { ScreenShape = "64:27" }, [])["MNR_ASPECT"], "64:27", "runner: screen shape");
+        // sharper upscaling and haptics: only what isn't at its default (the default environment above has none of them)
+        string Added(Settings x) => string.Join(" ", GameRunner.Environment(x, []).Where(k => k.Key.StartsWith("MNR_UPSCALE") || k.Key.StartsWith("MNR_HAPTICS")).Select(k => k.Key + "=" + k.Value));
+        Eq(Added(new Settings { ServerAddress = "", Upscale = true }), "MNR_UPSCALE=1", "runner: upscaling");
+        Eq(Added(new Settings { ServerAddress = "", Upscale = true, UpscaleSharpness = 0 }), "MNR_UPSCALE=1 MNR_UPSCALE_SHARP=0", "runner: upscaling sharpness");
+        Eq(Added(new Settings { ServerAddress = "", UpscaleSharpness = 80, HapticsStrength = 150, HapticsRumble = true }), "", "runner: options of features that are off aren't set");
+        Eq(Added(new Settings { ServerAddress = "", Haptics = true }), "MNR_HAPTICS=1", "runner: haptics");
+        Eq(Added(new Settings { ServerAddress = "", Haptics = true, HapticsStrength = 900, HapticsRumble = true }), "MNR_HAPTICS=1 MNR_HAPTICS_GAIN=200 MNR_HAPTICS_RUMBLE=1", "runner: haptics strength (at most 200) and rumble");
         Check(!env.ContainsKey("MNR_INPUT_CONFIG"), "runner: no input config before the Controls page saved one");
         ControlMap.Save(ControlMap.DefaultKeys());
         Eq(GameRunner.Environment(s, [])["MNR_INPUT_CONFIG"], ControlMap.File, "runner: input config once saved");
