@@ -111,6 +111,9 @@ int rsx_gpu_res_scaled(void);
 float rsxc_res_scale(void);   /* the factor (1 = off) */
 float rsxc_aspect(void);      /* MNR_ASPECT: the picture's shape (16:9 = off) */
 float rsxc_wide(void);        /* that over 16:9: how much wider the main scene is drawn (1 = off) */
+/* MNR_UPSCALE=1: 1 if a picture of sw x sh pixels goes onto the window at vw x vh through the upscale (rsx_upscale.h):
+ * only when it is drawn smaller than that. *sharp: MNR_UPSCALE_SHARP, 0..1. */
+int rsxc_upscale(float sw, float sh, float vw, float vh, float *sharp);
 float rsxc_ui_xscale(uint32_t vp_start, float sx, float sy);   /* a menu/HUD draw on a widened target: its viewport x scale factor */
 void rsxc_ui_clip(float xs, float full_w, int *x0, int *x1);   /* ... and its scissor, cut to that middle part */
 void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph);   /* a surface's texture size (scale, MNR_GAME_AA) */

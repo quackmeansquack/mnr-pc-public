@@ -1,8 +1,9 @@
 /* Linux only; Windows: rsx_d3d.c (rsx_gpu_present, draw_osk, draw_hud, bb_shot) */
 #ifndef _WIN32
 /* The Vulkan backend's presentation: the displayed surface is drawn into a composition image the size of the window's
- * swap chain (the 16:9 picture as large as fits, centred, black bars elsewhere; MNR_FXAA=1 smooths it on the way), the
- * PC build's overlays go over it (the on-screen keyboard's text entry and the HUD: push-to-talk, volume, friend
+ * swap chain (the 16:9 picture as large as fits, centred, black bars elsewhere; MNR_FXAA=1 smooths it on the way,
+ * MNR_UPSCALE=1 enlarges a smaller one with rsx_upscale.h), the PC build's overlays go over it (the on-screen
+ * keyboard's text entry and the HUD: push-to-talk, volume, friend
  * notices), and rsx_vk_dev.c blits the result onto the swap chain image. The overlays are drawn on the CPU with
  * overlay_text.c (stb_truetype, the system's sans-serif font) into B8G8R8A8 canvases with rsx_d3d.c's GDI layout,
  * colours and sizes (proportional to the picture), uploaded while shown and alpha-blended over the picture.
@@ -22,6 +23,7 @@
 #include "voice.h"
 #include "rsx.h"
 #include "rsx_gpu.h"
+#include "rsx_upscale.h"
 #include "rsx_vk.h"
 #include "overlay_text.h"
 
@@ -29,34 +31,14 @@ static vkimg_t comp;                         /* the composed picture (R8G8B8A8, 
 static VkPipeline pipe_pic, pipe_fxaa, pipe_ovl;
 static VkSampler smp_lin, smp_near;
 static int init_state;                       /* 0 not yet, 1 ready, -1 failed */
-typedef struct { float rect[4], uvr[4], px[4]; } pres_pc_t;   /* rect: x0 y0 x1 y1 in NDC (y down), uvr: u0 v0 u1 v1, px: texel size */
+typedef struct { float rect[4], uvr[4], px[4]; } pres_pc_t;   /* rect: x0 y0 x1 y1 in NDC (y down), uvr: u0 v0 u1 v1, px: texel size (the upscale: size, sharpening) */
 
 static const char vs_src[] =
     "#version 450\nlayout(push_constant) uniform PC { vec4 rect; vec4 uvr; vec4 px; } pc;\nlayout(location = 0) out vec2 uv;\n"
     "void main() { vec2 t = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1); gl_Position = vec4(mix(pc.rect.xy, pc.rect.zw, t), 0.0, 1.0); uv = mix(pc.uvr.xy, pc.uvr.zw, t); }\n";
-static const char fs_pic_src[] =
-    "#version 450\nlayout(set = 0, binding = 0) uniform sampler2D t;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\n"
-    "void main() { o = vec4(texture(t, uv).rgb, 1.0); }\n";
-/* MNR_FXAA=1 (rsx_d3d.c's shader): edges found by brightness contrast, blended along them. px: the source's texel size. */
-static const char fs_fxaa_src[] =
-    "#version 450\nlayout(set = 0, binding = 0) uniform sampler2D t;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\n"
-    "layout(push_constant) uniform PC { vec4 rect; vec4 uvr; vec4 px; } pc;\n"
-    "vec3 S(vec2 c) { return textureLod(t, c, 0.0).rgb; }\n"
-    "float L(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }\n"
-    "void main() {\n"
-    "  vec2 px = pc.px.xy;\n"
-    "  vec3 m = S(uv);\n"
-    "  float lnw = L(S(uv - px)), lne = L(S(uv + vec2(px.x, -px.y))), lsw = L(S(uv + vec2(-px.x, px.y))), lse = L(S(uv + px)), lm = L(m);\n"
-    "  float lmin = min(lm, min(min(lnw, lne), min(lsw, lse))), lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));\n"
-    "  if (lmax - lmin < max(0.0312, lmax * 0.125)) { o = vec4(m, 1.0); return; }\n"
-    "  vec2 dir = vec2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));\n"
-    "  float red = max((lnw + lne + lsw + lse) * (0.25 / 8.0), 1.0 / 128.0);\n"
-    "  dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + red), -8.0, 8.0) * px;\n"
-    "  vec3 a = 0.5 * (S(uv + dir * (1.0 / 3.0 - 0.5)) + S(uv + dir * (2.0 / 3.0 - 0.5)));\n"
-    "  vec3 b = a * 0.5 + 0.25 * (S(uv - dir * 0.5) + S(uv + dir * 0.5));\n"
-    "  float lb = L(b);\n"
-    "  o = vec4(lb < lmin || lb > lmax ? a : b, 1.0);\n"
-    "}\n";
+/* the picture's shaders are rsx_upscale.h's (shared with rsx_d3d.c). MNR_UPSCALE=1 (rsxc_upscale): the picture copied at
+ * its own size (with FXAA, if on) into up_im, brightness in alpha, then onto the composition with the upscale */
+static vkimg_t up_im; static VkPipeline pipe_pre, pipe_up;
 static const char fs_ovl_src[] =
     "#version 450\nlayout(set = 0, binding = 0) uniform sampler2D t;\nlayout(location = 0) in vec2 uv;\nlayout(location = 0) out vec4 o;\n"
     "void main() { o = texture(t, uv); }\n";
@@ -94,7 +76,7 @@ static VkPipeline pipeline(VkShaderModule vs, VkShaderModule fs, int blend) {
 static int pres_init(void) {
     if (init_state) return init_state > 0;
     init_state = -1;
-    VkShaderModule vs = module(vs_src, 0), fp = module(fs_pic_src, 1), ff = module(fs_fxaa_src, 1), fo = module(fs_ovl_src, 1);
+    VkShaderModule vs = module(vs_src, 0), fp = module(UPS_GLSL_PIC, 1), ff = module(UPS_GLSL_FXAA, 1), fo = module(fs_ovl_src, 1);
     if (vs && fp) pipe_pic = pipeline(vs, fp, 0);
     if (vs && ff) pipe_fxaa = pipeline(vs, ff, 0);
     if (vs && fo) pipe_ovl = pipeline(vs, fo, 1);
@@ -112,25 +94,44 @@ static int pres_init(void) {
     return 1;
 }
 
-/* one textured quad at x, y, w, h (composition pixels), sampling uvr of im */
-static void quad(const vkimg_t *im, VkPipeline p, VkSampler smp, float x, float y, float w, float h, const float uvr[4], const float px[2]) {
+static int up_ready(uint32_t w, uint32_t h) {   /* the upscale's pipelines and a w x h up_im; 0: not possible */
+    static int bad;
+    if (bad) return 0;
+    if (!pipe_up) {
+        VkShaderModule vs = module(vs_src, 0), fp = module(fxaa_on() ? UPS_GLSL_PRE_FXAA : UPS_GLSL_PRE, 1), fu = module(UPS_GLSL_UP, 1);
+        if (vs && fp) pipe_pre = pipeline(vs, fp, 0);
+        if (vs && fu) pipe_up = pipeline(vs, fu, 0);
+        VkShaderModule all[3] = {vs, fp, fu};
+        for (int i = 0; i < 3; i++) if (all[i]) vkDestroyShaderModule(vk.dev, all[i], NULL);
+        if (!pipe_pre || !pipe_up) { bad = 1; printf("[vk] the upscale shaders failed: MNR_UPSCALE is ignored\n"); return 0; }
+    }
+    if (up_im.img && up_im.w == w && up_im.h == h) return 1;
+    vki_destroy(&up_im);
+    if (vki_create(&up_im, VK_FORMAT_R8G8B8A8_UNORM, w, h, 1, 1, 1, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT)) return 1;
+    bad = 1; printf("[vk] no %ux%u image for the upscale: MNR_UPSCALE is ignored\n", w, h);
+    return 0;
+}
+
+/* one textured quad at x, y, w, h (pixels of dst, the image being drawn), sampling uvr of im */
+static void quad_on(const vkimg_t *dst, const vkimg_t *im, VkPipeline p, VkSampler smp, float x, float y, float w, float h, const float uvr[4], const float px[4]) {
     vkCmdBindPipeline(vk_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     VkViewport vp = {x, y, w, h, 0, 1};
     vkCmdSetViewport(vk_cb, 0, 1, &vp);
     int32_t sx = (int32_t)floorf(x), sy = (int32_t)floorf(y);
     if (sx < 0) sx = 0; if (sy < 0) sy = 0;
     int32_t ex = (int32_t)ceilf(x + w), ey = (int32_t)ceilf(y + h);
-    if (ex > (int32_t)comp.w) ex = (int32_t)comp.w; if (ey > (int32_t)comp.h) ey = (int32_t)comp.h;
+    if (ex > (int32_t)dst->w) ex = (int32_t)dst->w; if (ey > (int32_t)dst->h) ey = (int32_t)dst->h;
     if (ex <= sx || ey <= sy) return;
     VkRect2D sc = {{sx, sy}, {(uint32_t)(ex - sx), (uint32_t)(ey - sy)}};
     vkCmdSetScissor(vk_cb, 0, 1, &sc);
     VkDescriptorImageInfo ii = {smp, im->view, VK_IMAGE_LAYOUT_GENERAL};
     VkWriteDescriptorSet wd = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 0, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii};
     vk.PushDescriptorSet(vk_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl1, 0, 1, &wd);
-    pres_pc_t pc = {{-1, -1, 1, 1}, {uvr[0], uvr[1], uvr[2], uvr[3]}, {px ? px[0] : 0, px ? px[1] : 0, 0, 0}};
+    pres_pc_t pc = {{-1, -1, 1, 1}, {uvr[0], uvr[1], uvr[2], uvr[3]}, {px ? px[0] : 0, px ? px[1] : 0, px ? px[2] : 0, 0}};
     vkCmdPushConstants(vk_cb, vk.pl1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
     vkCmdDraw(vk_cb, 4, 1, 0, 0);
 }
+static void quad(const vkimg_t *im, VkPipeline p, VkSampler smp, float x, float y, float w, float h, const float uvr[4], const float px[4]) { quad_on(&comp, im, p, smp, x, y, w, h, uvr, px); }
 
 /* ------------------------------------------------------------------ overlays (CPU canvases, uploaded while shown) */
 typedef struct { vkimg_t im; uint32_t *px; int w, h; } ovl_t;
@@ -369,6 +370,19 @@ void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_m
     int hud = ovl_init() && hud_prepare(vx, vy, vw, vh, &hx, &hy);
     float bx = 0, by = 0; int ban = ovl_init() && banner_prepare(vx, vy, vw, vh, &bx, &by);
     {   static int said; if (!said && !ovl_init()) { said = 1; printf("[vk] no font for the overlays (MNR_FONT=<.ttf>): the text entry and HUD are not drawn\n"); } }
+    static const float full[4] = {0, 0, 1, 1};
+    float sharp = 0; int up = src && rsxc_upscale((float)sw, (float)sh, vw, vh, &sharp) && up_ready(sw, sh);
+    if (up) {   /* the upscale's first pass */
+        VkRenderingAttachmentInfo ua = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        ua.imageView = up_im.att; ua.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ua.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; ua.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo ur = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {sw, sh}}, 1, 0, 1, &ua, NULL, NULL};
+        float uvr[4] = {0, 0, (float)sw / src->w, (float)sh / src->h}, px[4] = {1.0f / src->w, 1.0f / src->h, 0, 0};
+        vk_pass_tag = VK_TAG_PRESENT;
+        vk_render_begin(&ur);
+        quad_on(&up_im, src, pipe_pre, smp_lin, 0, 0, (float)sw, (float)sh, uvr, px);
+        vk_render_end();   /* (the next pass's begin has the barrier) */
+    }
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     ca.imageView = comp.att; ca.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     ca.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR; ca.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -376,12 +390,14 @@ void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_m
     VkRenderingInfo ri = {VK_STRUCTURE_TYPE_RENDERING_INFO, NULL, 0, {{0, 0}, {W, H}}, 1, 0, 1, &ca, NULL, NULL};
     vk_pass_tag = VK_TAG_PRESENT;
     vk_render_begin(&ri);
-    if (src && sw && sh) {
-        float uvr[4] = {0, 0, (float)sw / src->w, (float)sh / src->h}, px[2] = {1.0f / src->w, 1.0f / src->h};
+    if (up) {
+        float px[4] = {(float)sw, (float)sh, sharp, 0};
+        quad(&up_im, pipe_up, smp_lin, vx, vy, vw, vh, full, px);
+    } else if (src && sw && sh) {
+        float uvr[4] = {0, 0, (float)sw / src->w, (float)sh / src->h}, px[4] = {1.0f / src->w, 1.0f / src->h, 0, 0};
         int fx = fxaa_on() && pipe_fxaa;
         quad(src, fx ? pipe_fxaa : pipe_pic, smp_lin, vx, vy, vw, vh, uvr, px);
     }
-    static const float full[4] = {0, 0, 1, 1};
     if (osk) quad(&osk_o.im, pipe_ovl, smp_near, ox, oy, (float)osk_o.w, (float)osk_o.h, full, NULL);
     if (hud) quad(&hud_o.im, pipe_ovl, smp_near, hx, hy, (float)hud_o.w, (float)hud_o.h, full, NULL);
     if (ban) quad(&ban_o.im, pipe_ovl, smp_near, bx, by, (float)ban_o.w, (float)ban_o.h, full, NULL);

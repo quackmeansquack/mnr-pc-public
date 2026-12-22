@@ -77,6 +77,20 @@ float rsxc_aspect(void) {
     return aspect;
 }
 float rsxc_wide(void) { return rsxc_aspect() * 9.0f / 16.0f; }
+/* MNR_UPSCALE=1: a picture drawn smaller than the window is shown with the edge-adaptive upscale of rsx_upscale.h instead
+ * of plain bilinear stretching. MNR_UPSCALE_SHARP=0..100 (default 50): how much it sharpens. */
+int rsxc_upscale(float sw, float sh, float vw, float vh, float *sharp) {
+    static int on = -1; static float amount;
+    if (on < 0) {
+        const char *e = getenv("MNR_UPSCALE"), *s = getenv("MNR_UPSCALE_SHARP");
+        on = e && atoi(e) > 0; int v = s && *s ? atoi(s) : 50;
+        amount = (float)(v < 0 ? 0 : v > 100 ? 100 : v) / 100.0f;
+        if (on) printf("[gpu] upscale on, sharpening %.0f\n", amount * 100);
+    }
+    if (!on || sw < 1 || sh < 1 || vw < sw + 1 || vh < sh + 1) return 0;   /* (+ 1: the window's rounding) */
+    *sharp = amount;
+    return 1;
+}
 /* The menus and HUD (the game's Flash UI) are laid out for 16:9: drawn across a wider screen they'd stretch. Their
  * vertex program maps twips to the screen with two constant rows (o[0].x = v[0] . c[263], y from c[264], c[262].x a
  * flag); on a widened target such a draw keeps a 16:9 area in the middle (the viewport's x scale over the wide factor,
