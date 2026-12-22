@@ -97,6 +97,8 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
   On battery or in a power-saving mode the game may run slower; the Play page says so when that's the case.
 - **Sharper upscaling:** Settings > Graphics > Sharper upscaling enlarges the picture with sharper edges when the
   game draws at a lower resolution than your screen. Its sharpness goes from 0 to 100.
+- **Adjust resolution to keep up (Windows):** Settings > Graphics. Draws the game smaller while your graphics chip
+  can't hold the frame rate.
 - **Controller vibration:** Xbox-style controllers vibrate as the console's did. Settings > Controls turns it off or
   changes its strength. PlayStation 4 and 5 controllers set up on the Controls page vibrate over USB on Windows, not
   over Bluetooth.

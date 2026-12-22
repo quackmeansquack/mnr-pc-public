@@ -165,11 +165,14 @@ public class GraphicsSettings : SettingsSection
         sharpRow.Margin = new Thickness(0, 6, 0, 0); sharpRow.IsEnabled = S.Upscale;
         Card("Sharper upscaling", "When the resolution above is lower than your screen's, the picture is enlarged with sharper edges instead of being stretched.",
              Toggle(S.Upscale, v => { S.Upscale = v; sharpRow.IsEnabled = v; }), sharpRow);
+        if (OperatingSystem.IsWindows())
+            Card("Adjust resolution to keep up", "While your graphics chip can't hold the frame rate, the game is drawn smaller, in steps, and goes back up when there is room. Works best with Sharper upscaling on. It doesn't help when the processor is the slow part.",
+                 Toggle(S.DynamicResolution, v => S.DynamicResolution = v));
         Card("Detail", "Lower uses the game's own split-screen detail in single player: no shadows or grass, no motion blur, shorter draw distance.",
              Choice(new[] { ("Full (as on the console)", 0), ("Low (two-player split-screen)", 1), ("Lowest (three-player split-screen)", 2) }, S.Detail, v => { S.Detail = v; Changed(); }, 260));
         Card("The game's anti-aliasing", "The console's own 2x anti-aliasing. Off draws half the pixels, for slow graphics chips; edges get more jagged.",
              Toggle(S.GameAa, v => { S.GameAa = v; Changed(); }));
-        Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost. Text in the HUD gets slightly softer.", Toggle(S.Fxaa, v => { S.Fxaa = v; Changed(); }));
+        Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost.", Toggle(S.Fxaa, v => { S.Fxaa = v; Changed(); }));
         Card("Texture filtering", "Anisotropic filtering keeps roads and ground sharp at a distance.",
              Choice(new[] { ("Off (as on the console)", 0), ("2x", 2), ("4x", 4), ("8x", 8), ("16x", 16) }, S.Anisotropy, v => { S.Anisotropy = v; Changed(); }));
         Card("Screen shape", "For ultrawide monitors: the race and the 3D scenes fill the whole width, while the menus and HUD keep the console's 16:9 shape in the middle. Pick your monitor's shape; fullscreen works best.",

@@ -149,6 +149,7 @@ public static class GameRunner
         if (s.Anisotropy > 1) env["MNR_ANISO"] = s.Anisotropy.ToString();
         if (s.Fxaa) env["MNR_FXAA"] = "1";
         if (!string.IsNullOrWhiteSpace(s.ScreenShape)) env["MNR_ASPECT"] = s.ScreenShape.Trim();   // wide screens (rsx_gpu_common.c)
+        if (s.DynamicResolution) env["MNR_DYNRES"] = "1";   // (rsx_gpu_common.c; the Vulkan renderer ignores it)
         if (s.FieldOfView != 0) env["MNR_FOV"] = s.FieldOfView.ToString(System.Globalization.CultureInfo.InvariantCulture);   // cameras (host.c fov_adjust)
         if (s.Upscale)
         {

@@ -600,6 +600,7 @@ sealed class CoreTests(string tmp)
         Check(GraphicsPresets.Current(new Settings()) == null, "presets: the defaults (30 fps, 720p, full detail) are Custom");
         Eq(GameRunner.Environment(new Settings { Resolution = 540, Detail = 2 }, [])["MNR_LOW_DETAIL"], "2", "runner: detail setting");
         Check(!GameRunner.Environment(new Settings { Resolution = 100 }, []).ContainsKey("MNR_RESOLUTION"), "runner: no resolution below 360");
+        Check(!env.ContainsKey("MNR_DYNRES"), "runner: fixed resolution by default"); Eq(GameRunner.Environment(new Settings { DynamicResolution = true }, [])["MNR_DYNRES"], "1", "runner: resolution that adjusts");
         Check(!env.ContainsKey("MNR_ASPECT"), "runner: 16:9 by default"); Eq(GameRunner.Environment(new Settings { ScreenShape = "64:27" }, [])["MNR_ASPECT"], "64:27", "runner: screen shape");
         // sharper upscaling and vibration: only what isn't at its default (the default environment above has none of them)
         string Added(Settings x) => string.Join(" ", GameRunner.Environment(x, []).Where(k => k.Key.StartsWith("MNR_UPSCALE") || k.Key.StartsWith("MNR_RUMBLE")).Select(k => k.Key + "=" + k.Value));

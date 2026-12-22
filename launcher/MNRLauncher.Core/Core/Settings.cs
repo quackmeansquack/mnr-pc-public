@@ -61,6 +61,9 @@ public class Settings
     /// <summary>Fast approximate anti-aliasing. Smooths jagged edges at minimal performance cost.</summary>
     public bool Fxaa { get; set; }
 
+    /// <summary>The scene's resolution goes down while the graphics chip can't keep up, and back up (MNR_DYNRES, Windows only: Direct3D).</summary>
+    public bool DynamicResolution { get; set; }
+
     /// <summary>Degrees added to the game cameras' field of view (MNR_FOV): 0 = the game's own (race camera 95-105).</summary>
     public int FieldOfView { get; set; }
 
