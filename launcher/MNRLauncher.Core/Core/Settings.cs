@@ -80,15 +80,12 @@ public class Settings
     /// <summary>Why AutoPreset was picked, as the Graphics page says it.</summary>
     public string AutoPresetReason { get; set; } = "";
 
-    // ==================== Controller haptics (experimental) ====================
-    /// <summary>Haptics made from the game's sound, on a DualSense over USB (MNR_HAPTICS).</summary>
-    public bool Haptics { get; set; }
+    // ==================== Controller vibration ====================
+    /// <summary>The game's own controller vibration (MNR_RUMBLE=0 when off).</summary>
+    public bool Rumble { get; set; } = true;
 
-    /// <summary>Haptics strength in percent, 0-200 (MNR_HAPTICS_GAIN).</summary>
-    public int HapticsStrength { get; set; } = 100;
-
-    /// <summary>With Haptics: other controllers get it as normal rumble (MNR_HAPTICS_RUMBLE).</summary>
-    public bool HapticsRumble { get; set; }
+    /// <summary>Vibration strength in percent, 0-200 (MNR_RUMBLE_GAIN).</summary>
+    public int RumbleStrength { get; set; } = 100;
 
     /// <summary>The Play page's battery / power-saving note was dismissed: it doesn't come back.</summary>
     public bool PowerNoteDismissed { get; set; }

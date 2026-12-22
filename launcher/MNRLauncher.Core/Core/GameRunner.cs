@@ -122,7 +122,7 @@ public static class GameRunner
     /// - MNR_NO_XINPUT: Controller disable (also on Linux, where it switches the SDL gamepads off)
     /// - MNR_RESOLUTION / MNR_ANISO / MNR_FXAA / MNR_FOV / MNR_ASPECT: Graphics settings, the cameras' field of view, wide screens
     /// - MNR_UPSCALE / MNR_UPSCALE_SHARP: sharper upscaling
-    /// - MNR_HAPTICS / MNR_HAPTICS_GAIN / MNR_HAPTICS_RUMBLE: controller haptics from the game's sound
+    /// - MNR_RUMBLE / MNR_RUMBLE_GAIN: the game's controller vibration
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
     /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
@@ -155,12 +155,8 @@ public static class GameRunner
             env["MNR_UPSCALE"] = "1";
             if (s.UpscaleSharpness != 50) env["MNR_UPSCALE_SHARP"] = Math.Clamp(s.UpscaleSharpness, 0, 100).ToString();
         }
-        if (s.Haptics)
-        {
-            env["MNR_HAPTICS"] = "1";
-            if (s.HapticsStrength != 100) env["MNR_HAPTICS_GAIN"] = Math.Clamp(s.HapticsStrength, 0, 200).ToString();
-            if (s.HapticsRumble) env["MNR_HAPTICS_RUMBLE"] = "1";
-        }
+        if (!s.Rumble) env["MNR_RUMBLE"] = "0";   // the game's controller vibration (host.c pad_set_act_direct)
+        else if (s.RumbleStrength != 100) env["MNR_RUMBLE_GAIN"] = Math.Clamp(s.RumbleStrength, 0, 200).ToString();
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
         var (mods, patches) = ModManager.Environment(enabledMods);
         if (mods.Length > 0) env["MNR_MODS"] = mods;

@@ -50,16 +50,11 @@
                     </ListBox>
                     <StackPanel x:Name="Live" Margin="0,12,0,0"/>
                     <StackPanel>
-                        <TextBlock Text="HAPTICS (EXPERIMENTAL)" Classes="h2"/>
-                        <CheckBox x:Name="Haptics" Margin="0,0,0,2" Click="Haptics_Click">
-                            <TextBlock Text="Controller haptics from game sound (DualSense over USB)" TextWrapping="Wrap"/>
+                        <TextBlock Text="VIBRATION" Classes="h2"/>
+                        <CheckBox x:Name="Rumble" Margin="0,0,0,2" Click="Rumble_Click">
+                            <TextBlock Text="Controller vibration (the game's own, on Xbox-style controllers)" TextWrapping="Wrap"/>
                         </CheckBox>
-                        <StackPanel x:Name="HapticsOptions">
-                            <DockPanel Margin="0,2"><TextBlock x:Name="HapticsStrengthText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/><TextBlock Text="Strength" Width="110" VerticalAlignment="Center"/><Slider x:Name="HapticsStrength" Minimum="0" Maximum="200" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="HapticsStrength_ValueChanged"/></DockPanel>
-                            <CheckBox x:Name="HapticsRumble" Margin="0,2" Click="Haptics_Click">
-                                <TextBlock Text="Use normal rumble on other controllers" TextWrapping="Wrap"/>
-                            </CheckBox>
-                        </StackPanel>
+                        <DockPanel x:Name="RumbleOptions" Margin="0,2"><TextBlock x:Name="RumbleStrengthText" DockPanel.Dock="Right" Width="44" TextAlignment="Right" VerticalAlignment="Center"/><TextBlock Text="Strength" Width="110" VerticalAlignment="Center"/><Slider x:Name="RumbleStrength" Minimum="0" Maximum="200" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="RumbleStrength_ValueChanged"/></DockPanel>
                         <TextBlock Classes="sub" Text="Used the next time the game starts." Margin="0,2,0,16"/>
                         <TextBlock Text="WHEEL" Classes="h2"/>
                         <Grid ColumnDefinitions="170,*" RowDefinitions="Auto,Auto">

@@ -5848,6 +5848,31 @@ static int xinput_port(unsigned port, xi_pad_t *out) {
     int slot[INPUT_PLAYERS]; pad_assign(slot);
     return port < INPUT_PLAYERS && slot[port] >= 0 && xinput_read((uint32_t)slot[port], out);
 }
+/* ---- vibration: cellPadSetActDirect(port, {u8 small on/off, u8 big 0..255}). The game only asks when the pad says it has
+ * motors (device capability bit 4), which it now does. It passes changes, and repeats a steady one now and then; motors
+ * that hear nothing for 10 s are stopped (a load, a freeze). MNR_RUMBLE=0: no vibration; MNR_RUMBLE_GAIN=0..200: strength
+ * in percent; MNR_RUMBLE_LOG=1: print the changes. */
+static int rumble_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_RUMBLE"); on = !(e && *e == '0'); } return on; }
+static struct { uint32_t at; int slot, run; } rumble[INPUT_PLAYERS];   /* (the game's pad thread only) */
+static void rumble_stop(unsigned p) { if (rumble[p].run) { rumble[p].run = 0; input_rumble((unsigned)rumble[p].slot, 0, 0); } }
+void pad_rumble_stop_all(void) { for (unsigned p = 0; p < INPUT_PLAYERS; p++) rumble_stop(p); }
+static void rumble_tick(void) { for (unsigned p = 0; p < INPUT_PLAYERS; p++) if (rumble[p].run && plat_tick_ms32() - rumble[p].at > 10000) rumble_stop(p); }
+static void pad_set_act_direct(ctx_t *c) {
+    uint32_t port = ARG32(0), p = ARG32(1);
+    RET(0);
+    if (port >= INPUT_PLAYERS || !p || !rumble_on()) return;
+    static int gain = -1; if (gain < 0) { const char *e = getenv("MNR_RUMBLE_GAIN"); gain = e && *e ? atoi(e) : 100; if (gain < 0) gain = 0; if (gain > 200) gain = 200; }
+    static int log = -1; if (log < 0) log = getenv("MNR_RUMBLE_LOG") != NULL;
+    int small = ld_u8(p) != 0, big = ld_u8(p + 1);
+    if (log) printf("[rumble] player %u: big %d small %d\n", port + 1, big, small);
+    int lo = big * 257 * gain / 100, hi = small ? 0xFFFF * gain / 200 : 0;   /* (the DualShock's small motor is weaker than an Xbox pad's at full) */
+    if (lo > 0xFFFF) lo = 0xFFFF; if (hi > 0xFFFF) hi = 0xFFFF;
+    int slot[INPUT_PLAYERS]; pad_assign(slot);
+    if (rumble[port].run && rumble[port].slot != slot[port]) rumble_stop(port);   /* (another pad took over) */
+    if (slot[port] < 0) return;
+    rumble[port].at = plat_tick_ms32(); rumble[port].slot = slot[port]; rumble[port].run = lo || hi;
+    input_rumble((unsigned)slot[port], (uint16_t)lo, (uint16_t)hi);
+}
 /* tests: MNR_PADS=<n> plugs in pads for players 2..n driven by the pad script's "p2".."p4" steps (MNR_PAD2=1 = MNR_PADS=2) */
 static int pad_fake(unsigned port) {
     static int n = -1;
@@ -5872,12 +5897,13 @@ static void pad_get_info2(ctx_t *c) {   /* CellPadInfo2 {max_connect, now_connec
     mem_zero(p, 0x100);
     st_u32(p, 7);
     st_u32(p + 12, 1);              /* port 0: CELL_PAD_STATUS_CONNECTED */
-    st_u32(p + 12 + 56, 1 | 2);     /* PS3 conformity, pressure-sensitive */
+    uint32_t cap = 1 | 2 | (rumble_on() ? 16 : 0);   /* PS3 conformity, pressure-sensitive, vibration motors */
+    st_u32(p + 12 + 56, cap);
     static int had[INPUT_PLAYERS] = {1, -1, -1, -1};
     int now = 1;
     for (unsigned port = 1; port < INPUT_PLAYERS; port++) {   /* players 2-4 (split screen) */
         int on = pad_connected(port);
-        if (on) { st_u32(p + 12 + 4 * port, 1 | (had[port] != 1 ? 2 : 0)); st_u32(p + 12 + 56 + 4 * port, 1 | 2); now++; }   /* (2: ASSIGN_CHANGES, just plugged in) */
+        if (on) { st_u32(p + 12 + 4 * port, 1 | (had[port] != 1 ? 2 : 0)); st_u32(p + 12 + 56 + 4 * port, cap); now++; }   /* (2: ASSIGN_CHANGES, just plugged in) */
         else if (had[port] == 1) st_u32(p + 12 + 4 * port, 2);   /* just unplugged */
         if (on != had[port]) printf("[pad] player %u's controller %s (port %u)\n", port + 1, on ? "connected" : had[port] < 0 ? "not connected" : "disconnected", port);
         had[port] = on;
@@ -6089,6 +6115,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
     uint32_t d = ARG32(1);
     mem_zero(d, 0x84);
     uint32_t port = ARG32(0);
+    if (!port) rumble_tick();
     if (port >= 1 && port < INPUT_PLAYERS) {   /* players 2-4: their Xbox controller, their Controls-page keys and controllers
                                                 * (MNR_PADS / MNR_PAD2, tests: a pad driven by the script's "p2".."p4" steps) */
         static int said[INPUT_PLAYERS]; if (!said[port]++) printf("[pad] the game reads player %u's pad (port %u)\n", port + 1, port);
@@ -6920,6 +6947,7 @@ static const struct { const char *name; hle_fn fn; } hle_table[] = {
     {"sys_io::cellPadSetPortSetting", hle_ok},
     {"sys_io::cellPadGetInfo2", pad_get_info2},
     {"sys_io::cellPadGetData", pad_get_data},
+    {"sys_io::cellPadSetActDirect", pad_set_act_direct},
     {"sys_io::cellPadClearBuf", hle_ok},
     {"sys_fs::cellFsOpen", cell_fs_open},
     {"sys_fs::cellFsRead", cell_fs_read},

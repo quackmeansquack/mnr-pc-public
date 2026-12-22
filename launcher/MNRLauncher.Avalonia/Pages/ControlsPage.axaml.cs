@@ -99,27 +99,27 @@ public partial class ControlsPage : UserControl, IRefresh
         filling = true;
         try
         {
-            Haptics.IsChecked = s.Haptics; HapticsRumble.IsChecked = s.HapticsRumble; HapticsStrength.Value = s.HapticsStrength;
-            HapticsStrengthText.Text = $"{s.HapticsStrength}%"; HapticsOptions.IsEnabled = s.Haptics;
+            Rumble.IsChecked = s.Rumble; RumbleStrength.Value = s.RumbleStrength;
+            RumbleStrengthText.Text = $"{s.RumbleStrength}%"; RumbleOptions.IsEnabled = s.Rumble;
         }
         finally { filling = false; }
     }
 
-    /// <summary>Saves the haptics boxes.</summary>
-    void Haptics_Click(object? sender, RoutedEventArgs e)
+    /// <summary>Saves the vibration box.</summary>
+    void Rumble_Click(object? sender, RoutedEventArgs e)
     {
         var s = MainWindow.Settings;
-        s.Haptics = Haptics.IsChecked == true; s.HapticsRumble = HapticsRumble.IsChecked == true;
-        HapticsOptions.IsEnabled = s.Haptics;
+        s.Rumble = Rumble.IsChecked == true;
+        RumbleOptions.IsEnabled = s.Rumble;
         s.Save();
     }
 
-    /// <summary>Shows and saves the haptics strength.</summary>
-    void HapticsStrength_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    /// <summary>Shows and saves the vibration strength.</summary>
+    void RumbleStrength_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
-        if (filling || HapticsStrengthText == null) return;   // (null while the page is being made)
-        HapticsStrengthText.Text = $"{HapticsStrength.Value:0}%";
-        MainWindow.Settings.HapticsStrength = (int)HapticsStrength.Value; MainWindow.Settings.Save();
+        if (filling || RumbleStrengthText == null) return;   // (null while the page is being made)
+        RumbleStrengthText.Text = $"{RumbleStrength.Value:0}%";
+        MainWindow.Settings.RumbleStrength = (int)RumbleStrength.Value; MainWindow.Settings.Save();
     }
 
     /// <summary>Fills the player and source pickers for the player shown, then the rows.</summary>

@@ -350,6 +350,12 @@ static void xpad_fill(SDL_Gamepad *g, input_xpad_t *o) {
     o->ry = stick16(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY), 1);
 }
 
+void input_rumble(unsigned slot, uint16_t low, uint16_t high) {   /* the pads above only: wheels keep SDL_Haptic to themselves */
+    if (slot >= NPADS) return;
+    pthread_mutex_lock(&lock);
+    if (pads[slot].g && SDL_GamepadConnected(pads[slot].g)) SDL_RumbleGamepad(pads[slot].g, low, high, low || high ? 10000 : 0);   /* (10 s at most: the game repeats a long one) */
+    pthread_mutex_unlock(&lock);
+}
 int input_gamepad_read(unsigned slot, input_xpad_t *out) {
     if (slot >= NPADS) return 0;
     int ok = 0;

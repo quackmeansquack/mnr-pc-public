@@ -517,7 +517,7 @@ sealed class CoreTests(string tmp)
             var l = GraphicsAuto.LoadSettings(); var plain = Settings.Load();
             Eq(File.ReadAllText(Paths.SettingsFile), old, $"existing settings: the file is untouched ({old})");
             Eq(System.Text.Json.JsonSerializer.Serialize(l), System.Text.Json.JsonSerializer.Serialize(plain), $"existing settings: loaded as they are ({old})");
-            Check(l.AutoPreset == "" && !l.Upscale && !l.Haptics && l.UpscaleSharpness == 50 && l.HapticsStrength == 100, $"existing settings: the new options are at their defaults ({old})");
+            Check(l.AutoPreset == "" && !l.Upscale && l.Rumble && l.UpscaleSharpness == 50 && l.RumbleStrength == 100, $"existing settings: the new options are at their defaults ({old})");
         }
         Write(Paths.SettingsFile, """{"SettingsVersion":2,"Resolution":540,"Detail":1,"FpsCap":30}""");
         Eq(GraphicsPresets.Current(GraphicsAuto.LoadSettings())?.Name, "Low", "existing settings: Low from before the upscaling still reads as Low");
@@ -601,13 +601,13 @@ sealed class CoreTests(string tmp)
         Eq(GameRunner.Environment(new Settings { Resolution = 540, Detail = 2 }, [])["MNR_LOW_DETAIL"], "2", "runner: detail setting");
         Check(!GameRunner.Environment(new Settings { Resolution = 100 }, []).ContainsKey("MNR_RESOLUTION"), "runner: no resolution below 360");
         Check(!env.ContainsKey("MNR_ASPECT"), "runner: 16:9 by default"); Eq(GameRunner.Environment(new Settings { ScreenShape = "64:27" }, [])["MNR_ASPECT"], "64:27", "runner: screen shape");
-        // sharper upscaling and haptics: only what isn't at its default (the default environment above has none of them)
-        string Added(Settings x) => string.Join(" ", GameRunner.Environment(x, []).Where(k => k.Key.StartsWith("MNR_UPSCALE") || k.Key.StartsWith("MNR_HAPTICS")).Select(k => k.Key + "=" + k.Value));
+        // sharper upscaling and vibration: only what isn't at its default (the default environment above has none of them)
+        string Added(Settings x) => string.Join(" ", GameRunner.Environment(x, []).Where(k => k.Key.StartsWith("MNR_UPSCALE") || k.Key.StartsWith("MNR_RUMBLE")).Select(k => k.Key + "=" + k.Value));
         Eq(Added(new Settings { ServerAddress = "", Upscale = true }), "MNR_UPSCALE=1", "runner: upscaling");
         Eq(Added(new Settings { ServerAddress = "", Upscale = true, UpscaleSharpness = 0 }), "MNR_UPSCALE=1 MNR_UPSCALE_SHARP=0", "runner: upscaling sharpness");
-        Eq(Added(new Settings { ServerAddress = "", UpscaleSharpness = 80, HapticsStrength = 150, HapticsRumble = true }), "", "runner: options of features that are off aren't set");
-        Eq(Added(new Settings { ServerAddress = "", Haptics = true }), "MNR_HAPTICS=1", "runner: haptics");
-        Eq(Added(new Settings { ServerAddress = "", Haptics = true, HapticsStrength = 900, HapticsRumble = true }), "MNR_HAPTICS=1 MNR_HAPTICS_GAIN=200 MNR_HAPTICS_RUMBLE=1", "runner: haptics strength (at most 200) and rumble");
+        Eq(Added(new Settings { ServerAddress = "", UpscaleSharpness = 80 }), "", "runner: options of features that are off aren't set");
+        Eq(Added(new Settings { ServerAddress = "", Rumble = false, RumbleStrength = 150 }), "MNR_RUMBLE=0", "runner: vibration off");
+        Eq(Added(new Settings { ServerAddress = "", RumbleStrength = 900 }), "MNR_RUMBLE_GAIN=200", "runner: vibration strength, at most 200");
         Check(!env.ContainsKey("MNR_INPUT_CONFIG"), "runner: no input config before the Controls page saved one");
         ControlMap.Save(ControlMap.DefaultKeys());
         Eq(GameRunner.Environment(s, [])["MNR_INPUT_CONFIG"], ControlMap.File, "runner: input config once saved");

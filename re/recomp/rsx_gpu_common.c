@@ -691,11 +691,17 @@ void rsxc_sh_list_vp(uint32_t start, uint32_t end) {
     uint32_t hd[2] = {start, end - start + 1};
     sh_list_add(1, rsxc_vp_key(start, end), hd, 8, &rsx_vp[start], (end - start + 1) * 16);
 }
+/* A fragment program's inline constants (16 bytes after an instruction that has one) change from draw to draw and aren't
+ * part of the translation: recorded as zeros. With their values every change was a new record: 14,000 for 420 programs,
+ * and at 15,000 the list stopped growing, so newer programs were no longer compiled ahead. */
+static void fp_blank_consts(uint8_t *g, const fp_insn_t *prog, int n) {
+    for (int i = 0; i < n; i++) { g += 16; if (prog[i].has_const) { memset(g, 0, 16); g += 16; } }
+}
 void rsxc_sh_list_fp(uint32_t fp_addr, const fp_insn_t *prog, int n, uint32_t ctl, const uint8_t dims[16]) {
     uint32_t nb = fp_bytes(prog, n); const uint8_t *g = gp(fp_addr);   /* the program and its state */
     uint8_t hd[20]; memcpy(hd, &ctl, 4); memcpy(hd + 4, dims, 16);
     uint8_t *rec = malloc(20 + nb);
-    if (rec) { memcpy(rec, hd, 20); memcpy(rec + 20, g, nb); sh_list_add(2, rsxc_fnv(rec, 20 + nb, 0x5053) | 2, rec, 20 + nb, NULL, 0); free(rec); }
+    if (rec) { memcpy(rec, hd, 20); memcpy(rec + 20, g, nb); fp_blank_consts(rec + 20, prog, n); sh_list_add(2, rsxc_fnv(rec, 20 + nb, 0x5053) | 2, rec, 20 + nb, NULL, 0); free(rec); }
 }
 static int sh_precompile(void *arg) {   /* the startup pass over the list */
     (void)arg;
@@ -734,17 +740,29 @@ static int sh_precompile(void *arg) {   /* the startup pass over the list */
 static void sh_list_load(void) {   /* known keys, so the list isn't appended twice; then the precompile thread */
     FILE *f = fopen(SH_LIST, "rb");
     if (f) {
-        uint8_t h[8];
+        uint8_t h[8]; long total = 0, kept = 0;
+        FILE *w = fopen(SH_LIST ".new", "wb"); int wok = w != NULL;   /* the list without repeats (from before constants were blanked) */
+        fp_insn_t *prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS);
         while (fread(h, 8, 1, f) == 1) {
             uint32_t sz; memcpy(&sz, h + 4, 4); if (sz > (1u << 20)) break;
             uint8_t *b = malloc(sz); if (!b || fread(b, 1, sz, f) != sz) { free(b); break; }
             uint64_t k = 0;
             if (h[0] == 1 && sz >= 8) { uint32_t start; memcpy(&start, b, 4); k = rsxc_hash64(b + 8, sz - 8, rsxc_fnv(&start, 4, RSXC_FNV_BASIS)) | 1; }
-            else if (h[0] == 2) k = rsxc_fnv(b, sz, 0x5053) | 2;
-            if (k) sh_seen_add(k);
+            else if (h[0] == 2) {
+                int n = prog && sz > 20 ? fp_decode_buf(b + 20, sz - 20, prog, FP_MAX_INSNS) : 0;
+                if (n > 0 && fp_bytes(prog, n) == sz - 20) fp_blank_consts(b + 20, prog, n);
+                k = rsxc_fnv(b, sz, 0x5053) | 2;
+            }
+            total++;
+            if (k && sh_seen_add(k)) { kept++; if (wok && (fwrite(h, 8, 1, w) != 1 || fwrite(b, 1, sz, w) != sz)) wok = 0; }
             free(b);
         }
-        fclose(f);
+        fclose(f); free(prog);
+        if (w && fclose(w)) wok = 0;
+        if (wok && kept && kept < total) {
+            remove(SH_LIST);
+            if (!rename(SH_LIST ".new", SH_LIST)) printf("[%s] shader list: %ld repeated records dropped, %ld programs kept\n", sh_be->name, total - kept, kept);
+        } else remove(SH_LIST ".new");
         plat_thread_t *t;
         if (plat_thread_create(&t, sh_precompile, NULL, 0, 0)) { plat_thread_set_priority(t, PLAT_PRIO_LOWEST); plat_thread_release(t); }
     }

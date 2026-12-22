@@ -33,6 +33,9 @@ generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.p
 | `MNR_MUTE` | Settings > Audio: mute | =1: no sound (timing kept) |
 | `MNR_GAME_LOG` | Settings > Advanced: detailed log | =1: the game's own debug messages in the log |
 | `MNR_SAVEDATA_LOG` | Settings > Advanced: detailed log | =1: log save-data reads and writes |
+| `MNR_RUMBLE` | =0: no controller vibration (default: the game's own, on Xbox-style controllers; on Linux and macOS every gamepad SDL knows) |
+| `MNR_RUMBLE_GAIN` | 0-200: vibration strength in percent (default 100) |
+| `MNR_RUMBLE_LOG` | =1: print every vibration change the game asks for |
 | `MNR_NO_XINPUT` | Settings > Controls: controller off | =1: ignore Xbox (XInput) controllers |
 | `MNR_RESOLUTION` | Settings > Graphics: resolution (when not 720p) | =<height> (360, 540, 1080, 1440, 2160...): render resolution |
 | `MNR_ANISO` | Settings > Graphics: anisotropic filtering | =2..16: anisotropic texture filtering |

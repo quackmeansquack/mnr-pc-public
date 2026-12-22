@@ -29,6 +29,8 @@ int input_bound_present(int player);   /* a controller bound to that player (oth
 int input_player_keys(int player);     /* that player has keys bound */
 int input_player_source(int player);   /* INPUT_SRC_* */
 
+void input_rumble(unsigned slot, uint16_t low, uint16_t high);   /* the pad in slot 0..3 vibrates (big motor, small motor) until told otherwise; never a wheel */
+
 #ifndef _WIN32   /* input_sdl.c */
 int input_sdl_key(int vk);   /* the Win32 virtual key is down and the game window has the keyboard (any thread) */
 int input_gamepad_read(unsigned slot, input_xpad_t *out);   /* slot 0..3: an SDL gamepad as an XInput state; 1 when connected */

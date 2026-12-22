@@ -288,6 +288,20 @@ int input_read(int player, input_state_t *out) {
     return any;
 }
 
+/* ---- vibration (XInput): the pads host.c reads, never the wheels above. Looked up like host.c's XInputGetState */
+void input_rumble(unsigned slot, uint16_t low, uint16_t high) {
+    static DWORD (WINAPI *set)(DWORD, WORD *); static int tried;
+    if (!tried) {
+        tried = 1;
+        if (getenv("MNR_NO_XINPUT")) return;
+        HMODULE m = LoadLibraryA("xinput1_4.dll");
+        if (!m) m = LoadLibraryA("xinput9_1_0.dll");
+        if (m) set = (DWORD (WINAPI *)(DWORD, WORD *))(void *)GetProcAddress(m, "XInputSetState");
+    }
+    WORD motors[2] = {low, high};   /* XINPUT_VIBRATION */
+    if (set && slot < 4) set(slot, motors);
+}
+
 /* ---- force feedback (DirectInput): a smooth centring spring and a damper instead of the wheel's stiff autocentre */
 static LPDIRECTINPUT8 ff_di;
 static LPDIRECTINPUTDEVICE8 ff_dev;

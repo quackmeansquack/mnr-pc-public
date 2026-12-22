@@ -195,6 +195,7 @@ static void handle_event(SDL_Event *e) {
         { extern void __llvm_profile_set_filename(const char *); extern int __llvm_profile_write_file(void);
           __llvm_profile_set_filename("mnr.profraw"); __llvm_profile_write_file(); }
 #endif
+        pad_rumble_stop_all();
         plat_exit_now(0);
     case SDL_EVENT_KEY_DOWN: key_down(&e->key); break;
     case SDL_EVENT_TEXT_INPUT: if (osk_active()) text_input(e->text.text); break;

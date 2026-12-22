@@ -63,6 +63,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         { extern void __llvm_profile_set_filename(const char *); extern int __llvm_profile_write_file(void);
           __llvm_profile_set_filename("mnr.profraw"); __llvm_profile_write_file(); }
 #endif
+        pad_rumble_stop_all();
         ExitProcess(0);
     }
     return DefWindowProcA(h, msg, wp, lp);

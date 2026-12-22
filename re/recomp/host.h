@@ -34,3 +34,4 @@ extern volatile int pad_script_shot;
 extern volatile int photo_png_req;   /* F12: the present code saves the next frame with photo_save_rgba (host.c) */
 void photo_save_rgba(uint8_t *rgba, uint32_t w, uint32_t h);   /* takes the malloc'd R,G,B,A picture; PNG in <MNR>/photos */
 extern volatile int32_t spu_async_launched, spu_async_done;   /* 32-bit: waited on with plat_wait32 */
+void pad_rumble_stop_all(void);   /* host.c: every controller stops vibrating (the game is closing) */
