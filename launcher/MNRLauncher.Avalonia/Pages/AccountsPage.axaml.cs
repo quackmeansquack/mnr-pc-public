@@ -78,6 +78,19 @@ public partial class AccountsPage : UserControl, IRefresh
         Select(a.Id);
     }
 
+    /// <summary>Talks to RPCN in the background. When the server shows another key than before, asks whether to accept it (then tries again).</summary>
+    static async Task<T> Rpcn<T>(Func<T> work)
+    {
+        try { return await Task.Run(work); }
+        catch (RpcnKeyException e) when (e.Key.Length > 0)
+        {
+            if (!await Dialogs.Confirm($"{e.Server} shows a different certificate than before.\n\nThat happens when RPCN renews it, but also when someone on your network pretends to be RPCN to get your password. Check RPCS3's website or Discord for news of a change first.\n\nAccept the new certificate and sign in?",
+                    "RPCN's certificate changed", DialogIcon.Warning)) throw;
+            RpcnTrust.Default.Accept(e.Server, e.Key);
+            return await Task.Run(work);
+        }
+    }
+
     /// <summary>A new RPCN account from the fields (Create), saved to the list; RPCN e-mails its token.</summary>
     async void Create_Click(object? sender, RoutedEventArgs e)
     {
@@ -90,7 +103,7 @@ public partial class AccountsPage : UserControl, IRefresh
         AddStatus.Text = "Creating the account...";
         try
         {
-            var derived = await Task.Run(() =>
+            var derived = await Rpcn(() =>
             {
                 var d = RpcnClient.DerivePassword(typed);
                 using var c = RpcnClient.Connect(host.Length > 0 ? host : RpcnClient.DefaultHost);
@@ -115,10 +128,11 @@ public partial class AccountsPage : UserControl, IRefresh
         Status.Text = "Asking RPCN to resend the token...";
         try
         {
-            await Task.Run(() =>
+            await Rpcn(() =>
             {
                 using var c = RpcnClient.Connect(string.IsNullOrWhiteSpace(a.RpcnHost) ? RpcnClient.DefaultHost : a.RpcnHost);
                 c.ResendToken(a.RpcnUser, Accounts.Password(a));
+                return true;
             });
             Status.Text = "RPCN e-mailed the token again (check the spam folder too).";
         }
@@ -152,7 +166,7 @@ public partial class AccountsPage : UserControl, IRefresh
         Status.Text = "Signing in...";
         try
         {
-            var (name, ticket) = await Task.Run(() =>
+            var (name, ticket) = await Rpcn(() =>
             {
                 var pass = Accounts.Password(a);
                 if (a.RpcnUser.Length == 0 || pass.Length == 0) throw new IOException("This account has no password saved: add it again with the password.");

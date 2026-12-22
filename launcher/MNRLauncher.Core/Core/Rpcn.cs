@@ -94,9 +94,10 @@ public sealed class RpcnClient : IDisposable
 
     /// <summary>
     /// Connects to the RPCN server at the given host, negotiates protocol version, and returns the client.
-    /// Uses IPv4 only to avoid IPv6 hang on networks without IPv6 routing. Disables certificate validation (matching RPCS3).
+    /// Uses IPv4 only to avoid IPv6 hang on networks without IPv6 routing. The server must show the key it always had
+    /// (<see cref="RpcnTrust"/>): otherwise <see cref="RpcnKeyException"/>, before anything is sent.
     /// </summary>
-    public static RpcnClient Connect(string host, int timeoutMs = 15000)
+    public static RpcnClient Connect(string host, int timeoutMs = 15000, RpcnTrust? trust = null)
     {
         string h = host.Trim(); int port = 31313;
         int colon = h.LastIndexOf(':');
@@ -108,9 +109,16 @@ public sealed class RpcnClient : IDisposable
         if (addrs.Length == 0) throw new IOException($"Couldn't find {h}.");
         try { if (!c.tcp.ConnectAsync(addrs, port).Wait(timeoutMs)) throw new IOException($"Couldn't reach {h}:{port}."); }
         catch (AggregateException e) { throw new IOException($"Couldn't reach {h}:{port}: {e.InnerException?.Message}"); }
-        // RPCN's certificate isn't checked (RPCS3 doesn't either: SSL_VERIFY_NONE)
-        c.ssl = new SslStream(c.tcp.GetStream(), false, (_, _, _, _) => true);
-        c.ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = h, EnabledSslProtocols = SslProtocols.Tls12 });
+        // RPCN's certificate is self-signed, so its key is compared with the one known for this server
+        RpcnKeyException? wrong = null;
+        c.ssl = new SslStream(c.tcp.GetStream(), false, (_, cert, _, errors) =>
+        {
+            if (errors == SslPolicyErrors.None) return true;   // a certificate the system trusts for this name
+            wrong = cert == null ? new RpcnKeyException($"{h}:{port}", "") : (trust ?? RpcnTrust.Default).Check($"{h}:{port}", RpcnTrust.KeyOf(cert));
+            return wrong == null;
+        });
+        try { c.ssl.AuthenticateAsClient(new SslClientAuthenticationOptions { TargetHost = h, EnabledSslProtocols = SslProtocols.Tls12 }); }
+        catch (AuthenticationException) when (wrong != null) { c.Dispose(); throw wrong; }
         var (type, _, _, data) = c.ReadPacket();
         if (type != PacketType.ServerInfo || data.Length != 4) throw new IOException("RPCN didn't introduce itself.");
         c.ServerVersion = BitConverter.ToInt32(data, 0);
@@ -558,6 +566,70 @@ static class Protobuf
     public static void Bytes(List<byte> o, int field, byte[] v) { if (v.Length == 0) return; Message(o, field, v); }
     /// <summary>Writes a protobuf length-delimited message field to the output list.</summary>
     public static void Message(List<byte> o, int field, byte[] v) { Raw(o, (ulong)field << 3 | 2); Raw(o, (ulong)v.Length); o.AddRange(v); }   // (written even when empty)
+}
+
+/// <summary>The server showed another key than the one known for it: nothing was sent to it.</summary>
+public sealed class RpcnKeyException(string server, string key) : IOException(
+    $"{server} doesn't identify itself as it did before, so the launcher didn't sign in: someone may be intercepting the connection. If RPCN really changed its certificate, open Accounts and press Test sign-in to accept it.")
+{
+    /// <summary>host:port.</summary>
+    public string Server { get; } = server;
+    /// <summary>The key it showed now (<see cref="RpcnTrust.KeyOf"/>).</summary>
+    public string Key { get; } = key;
+}
+
+/// <summary>Which key each RPCN server is known by. RPCN's certificate is self-signed, so the system can't vouch for it; its
+/// key has been the same since 2020 and is built in. Another server's key is remembered the first time it is used (like
+/// SSH's known hosts). Kept in rpcn_keys.json in the launcher's configuration folder.</summary>
+public sealed class RpcnTrust(string file)
+{
+    /// <summary>np.rpcs3.net's key (seen 2026-12-22; its certificate runs from 2020-07-23 to 2030-07-21).</summary>
+    public const string OfficialKey = "ZRl2nA9H5twjoih4mAm5LEr+CMNBFwT9KjNsxeRtNrU=";
+    /// <summary>The player's own list.</summary>
+    public static RpcnTrust Default { get; } = new(System.IO.Path.Combine(Paths.ConfigDir, "rpcn_keys.json"));
+    readonly object gate = new();
+
+    /// <summary>A certificate's public key as base64 of its SHA-256 (the usual "pin" format).</summary>
+    public static string KeyOf(System.Security.Cryptography.X509Certificates.X509Certificate cert)
+    {
+        using var c = new System.Security.Cryptography.X509Certificates.X509Certificate2(cert);
+        return Convert.ToBase64String(System.Security.Cryptography.SHA256.HashData(c.PublicKey.ExportSubjectPublicKeyInfo()));
+    }
+
+    Dictionary<string, string> Load()
+    {
+        try { return System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file)) ?? new(); }
+        catch (Exception) { return new(); }
+    }
+
+    /// <summary>Null when the server may be used; a new server's key is remembered.</summary>
+    public RpcnKeyException? Check(string server, string key)
+    {
+        server = server.ToLowerInvariant();
+        lock (gate)
+        {
+            var known = Load();
+            if (known.TryGetValue(server, out var k)) return k == key ? null : new RpcnKeyException(server, key);
+            if (server == RpcnClient.DefaultHost) return key == OfficialKey ? null : new RpcnKeyException(server, key);
+            Accept(server, key);
+            return null;
+        }
+    }
+
+    /// <summary>From now on the server is known by this key.</summary>
+    public void Accept(string server, string key)
+    {
+        lock (gate)
+        {
+            var known = Load(); known[server.ToLowerInvariant()] = key;
+            try
+            {
+                Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(known));
+            }
+            catch (IOException) { }   // (not remembered: asked again next time)
+        }
+    }
 }
 
 /// <summary>

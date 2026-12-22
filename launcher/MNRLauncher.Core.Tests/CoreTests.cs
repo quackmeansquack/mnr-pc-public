@@ -1090,6 +1090,7 @@ sealed class CoreTests(string tmp)
         Check(!TicketService.FromGame("GET /rpcn/friendadd?npid=x HTTP/1.1\r\nHost: evil.example:5000\r\n\r\n"), "tickets: DNS rebinding (foreign Host)");
         Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n"), "tickets: Origin");
         Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\n\r\n"), "tickets: Sec-Fetch");
+        RpcnKeys();
         Check(!TicketService.FromGame("POST /rpcn/friendmsg HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), "tickets: not a GET");
     }
 
@@ -1384,6 +1385,53 @@ sealed class CoreTests(string tmp)
         Eq(down == null ? "" : OnlinePlayers.Describe(down), "The server is down right now.", "online: server down");
         Eq(OnlinePlayers.Url(new Settings { ServerAddress = "mnr.quackcraft.net" }), "https://mnr.quackcraft.net/api/online", "online: url");
         Eq(OnlinePlayers.Url(new Settings { ServerAddress = "10.0.0.5" }), null, "online: other servers have no list");
+    }
+
+    /// <summary>RPCN's key: known, remembered, refused when it changes (a TLS server on this PC with certificates made here).</summary>
+    void RpcnKeys()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "mnr_rpcn_keys_" + Guid.NewGuid().ToString("N"), "rpcn_keys.json");
+        var trust = new RpcnTrust(file);
+        System.Security.Cryptography.X509Certificates.X509Certificate2 Cert()
+        {
+            using var k = System.Security.Cryptography.RSA.Create(2048);
+            var r = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=RPCN", k, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+            using var x = r.CreateSelfSigned(DateTimeOffset.Now.AddDays(-1), DateTimeOffset.Now.AddDays(1));
+            return System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadPkcs12(x.Export(System.Security.Cryptography.X509Certificates.X509ContentType.Pfx), null);
+        }
+        using var one = Cert(); using var two = Cert();
+        var l = new TcpListener(IPAddress.Loopback, 0); l.Start();
+        var server = $"127.0.0.1:{((IPEndPoint)l.LocalEndpoint).Port}";
+        // what a connection ends with when the server shows this certificate, and how many bytes the launcher sent after the handshake
+        (Exception? e, int sent) Try(System.Security.Cryptography.X509Certificates.X509Certificate2 cert)
+        {
+            int sent = 0;
+            var t = Task.Run(() =>
+            {
+                try
+                {
+                    using var s = l.AcceptTcpClient(); using var ssl = new System.Net.Security.SslStream(s.GetStream());
+                    ssl.AuthenticateAsServer(cert);
+                    ssl.Write(new byte[4]); s.Client.Shutdown(SocketShutdown.Send);
+                    sent = Math.Max(0, ssl.Read(new byte[64]));
+                }
+                catch (Exception) { }
+            });
+            Exception? x = null;
+            try { RpcnClient.Connect(server, 5000, trust).Dispose(); } catch (Exception e) { x = e; }
+            t.Wait(6000);
+            return (x, sent);
+        }
+        var r = Try(one); Check(r.e is not (null or RpcnKeyException), "rpcn key: a new server is accepted (and then isn't an RPCN server)");
+        r = Try(one); Check(r.e is not (null or RpcnKeyException), "rpcn key: the same key again");
+        r = Try(two); Check(r.e is RpcnKeyException && r.sent == 0, "rpcn key: another key is refused, nothing sent");
+        if (r.e is RpcnKeyException k2) trust.Accept(k2.Server, k2.Key);
+        r = Try(two); Check(r.e is not (null or RpcnKeyException), "rpcn key: accepted by the player");
+        r = Try(one); Check(r.e is RpcnKeyException, "rpcn key: and the old one is then refused");
+        l.Stop();
+        Check(trust.Check(RpcnClient.DefaultHost, RpcnTrust.OfficialKey) == null, "rpcn key: the official server's built-in key");
+        Check(trust.Check("NP.rpcs3.net:31313", RpcnTrust.KeyOf(one)) is RpcnKeyException, "rpcn key: the official server is never first use");
+        try { Directory.Delete(Path.GetDirectoryName(file)!, true); } catch (Exception) { }
     }
 
 }
