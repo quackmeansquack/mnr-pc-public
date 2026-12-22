@@ -1337,18 +1337,15 @@ static int gcm_thread(void *p) {
     /* get is kept here and published to the control block only when the processor catches up with put, before a
      * semaphore wait, and every 64 packets: storing it after every packet shared a cache line with the game's put
      * writes (the two threads kept taking the line from each other) */
-    uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0, put = get;
+    uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
     int64_t idle_since = 0;
     for (;;) {
         RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
-        /* The control block is read when the processor has caught up with the put it knows, and every 64 packets: the game
-         * writes put all the time, so reading it for every packet meant fetching the line from the other core each time. (An
-         * old put is only ever behind the real one.) */
-        if (get == put || !(++packets & 63)) {
-            uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g;   /* get set from outside (a ring reset): follow it */
-            put = ld_u32(GCM_CONTROL);
-            if (get != pub) st_u32(GCM_CONTROL + 4, pub = get);
-        }
+        /* (Reading the control block only every 64 packets was tried on 2026-12-21: no measurable gain, and it is suspected of
+         * two start-up failures where commands were read before the game had written them.) */
+        { uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g; }   /* get set from outside (a ring reset): follow it */
+        uint32_t put = ld_u32(GCM_CONTROL);
+        if (get != pub && (get == put || !(++packets & 63))) st_u32(GCM_CONTROL + 4, pub = get);
         {   /* new commands published: SPU jobs launched before them (their output is vertex data) must be done */
             static uint32_t last_put = 0xFFFFFFFF; static int32_t need; static int spins;
             if (put != last_put) { last_put = put; need = spu_async_launched; }
@@ -1633,6 +1630,23 @@ static void gcm_set_flip_command(ctx_t *c) {   /* _cellGcmSetFlipCommand(ctx, id
                        sin(xs[i]), cos(xs[i]), tan(xs[i]), exp(xs[i]), log(xs[i]), sqrt(xs[i]), atan(xs[i]));
             }
             if (!*e) done = 1;
+        }
+    }
+    {   /* MNR_BUDGET_LOG=1: what the track editor's budget bar is made of (0x393968 takes the fullest), every 300 flips */
+        static int bl = -1; if (bl < 0) bl = getenv("MNR_BUDGET_LOG") != NULL;
+        uint32_t secs = ld_u32(0x14a06c0), props = 0x147399c;
+        if (bl && n % 300 == 0 && ld_u8(0x1468338) && secs && ld_u32(secs + 16) && ld_u32(props + 16)) {   /* (0x1468338: the editor's scene is up) */
+            static uint32_t tmp; if (!tmp) tmp = gmalloc(16);
+            ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+            t.r[3] = props; t.r[4] = tmp; t.r[5] = tmp + 4; call_guest(&t, 0x1e00e8);
+            uint32_t used = ld_u32(tmp), left = ld_u32(tmp + 4);
+            t.r[3] = secs; call_guest(&t, 0x1e004c); uint32_t sa = (uint32_t)t.r[3];
+            t.r[3] = secs; call_guest(&t, 0x1e007c); uint32_t sb = (uint32_t)t.r[3];
+            t.r[3] = ld_u32(0x1478268 + 84); uint32_t tex = 0; if ((int32_t)t.r[3] != -1) { call_guest(&t, 0x1fc29c); tex = (uint32_t)t.r[3]; }
+            uint32_t vp = 0x14384c4, fr = 0; for (uint32_t e = ld_u32(vp + 52); e != vp + 48 && fr < 100000; e = ld_u32(e + 4)) fr++;
+            float b1, b2, all; uint32_t bo = 0x1476c84, u; u = ld_u32(bo + 24); memcpy(&b1, &u, 4); u = ld_u32(bo + 28); memcpy(&b2, &u, 4); u = ld_u32(bo + 32); memcpy(&all, &u, 4);
+            printf("[budget] bars %.3f %.3f overall %.3f | props %u used %u free | sections %u of %u | textures %u free | video blocks %u of %u free | animated %u\n",
+                   b1, b2, all, used, left, sb, sa, tex, fr, ld_u32(vp + 72), ld_u32(bo + 40));
         }
     }
     {   /* MNR_DUMPMEM=<flip>:<hex addr>:<hex len>[;...]: debug dump of guest memory at that flip */
