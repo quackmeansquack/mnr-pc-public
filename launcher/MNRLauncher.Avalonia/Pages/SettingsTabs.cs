@@ -89,6 +89,14 @@ public abstract class SettingsSection : UserControl, IRefresh
         b.Click += (_, _) => click();
         return b;
     }
+    /// <summary>A slider with its value text to the right (the volume, the microphone boost).</summary>
+    protected static (Slider slider, TextBlock text) SliderWithText(double min, double max, double value, double tick, Func<double, string> format, Action<int> set)
+    {
+        var s = new Slider { Minimum = min, Maximum = max, Width = 220, Value = value, IsSnapToTickEnabled = true, TickFrequency = tick, VerticalAlignment = VerticalAlignment.Center };
+        var t = new TextBlock { Width = 44, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Text = format(s.Value) };
+        s.ValueChanged += (_, _) => { t.Text = format(s.Value); set((int)s.Value); };
+        return (s, t);
+    }
     /// <summary>Lays the given elements out horizontally.</summary>
     protected static StackPanel Row(params Control[] items)
     {
@@ -135,6 +143,13 @@ public class GraphicsSettings : SettingsSection
         var cur = GraphicsPresets.Current(S);
         var presets = GraphicsPresets.All.Select(p => (p.Name, p.Name)).ToList();
         if (cur == null) presets.Add(("Custom", ""));
+        if (S.AutoPreset.Length > 0 && cur?.Name == S.AutoPreset)   // until the player picks something else
+            Card($"Picked for this PC: {S.AutoPreset}", S.AutoPresetReason + " To change it, pick another preset below, or go back to the console's own look (720p, 30 fps).",
+                 Btn("Use the console's look", () =>
+                 {
+                     GraphicsPresets.Reset(S); S.Save();
+                     Avalonia.Threading.Dispatcher.UIThread.Post(Refresh);
+                 }));
         Card("Preset", (cur?.Description ?? "Your own mix of the settings below.") + " Picking one sets the settings below (and the frame rate); you can still change them one by one.",
              Choice(presets, cur?.Name ?? "", v =>
              {
@@ -145,6 +160,11 @@ public class GraphicsSettings : SettingsSection
              }));
         Card("Resolution", "The 3D scene and HUD are drawn at this size and fitted to the window. Above your screen's size it works as anti-aliasing; below 720p it is for slow graphics chips (the picture and text get blurrier).",
              Choice(new[] { ("360p (very low)", 360), ("540p (low)", 540), ("720p (as on the console)", 720), ("1080p", 1080), ("1440p", 1440), ("4K (2160p)", 2160) }, S.Resolution, v => { S.Resolution = v; Changed(); }));
+        var (sharp, sharpText) = SliderWithText(0, 100, S.UpscaleSharpness, 5, v => $"{v:0}%", v => { S.UpscaleSharpness = v; Save(); });
+        var sharpRow = Row(new TextBlock { Text = "Sharpness", Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center }, sharp, sharpText);
+        sharpRow.Margin = new Thickness(0, 6, 0, 0); sharpRow.IsEnabled = S.Upscale;
+        Card("Sharper upscaling", "When the resolution above is lower than your screen's, the picture is enlarged with sharper edges instead of being stretched.",
+             Toggle(S.Upscale, v => { S.Upscale = v; sharpRow.IsEnabled = v; }), sharpRow);
         Card("Detail", "Lower uses the game's own split-screen detail in single player: no shadows or grass, no motion blur, shorter draw distance.",
              Choice(new[] { ("Full (as on the console)", 0), ("Low (two-player split-screen)", 1), ("Lowest (three-player split-screen)", 2) }, S.Detail, v => { S.Detail = v; Changed(); }, 260));
         Card("The game's anti-aliasing", "The console's own 2x anti-aliasing. Off draws half the pixels, for slow graphics chips; edges get more jagged.",
@@ -165,15 +185,6 @@ public class GraphicsSettings : SettingsSection
 /// <summary>Audio and voice tab: mute, volume, voice codec, microphone and push-to-talk.</summary>
 public class AudioSettings : SettingsSection
 {
-    /// <summary>A slider with its value text to the right (the volume, the microphone boost).</summary>
-    static (Slider slider, TextBlock text) SliderWithText(double min, double max, double value, double tick, Func<double, string> format, Action<int> set)
-    {
-        var s = new Slider { Minimum = min, Maximum = max, Width = 220, Value = value, IsSnapToTickEnabled = true, TickFrequency = tick, VerticalAlignment = VerticalAlignment.Center };
-        var t = new TextBlock { Width = 44, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Text = format(s.Value) };
-        s.ValueChanged += (_, _) => { t.Text = format(s.Value); set((int)s.Value); };
-        return (s, t);
-    }
-
     /// <summary>Adds the sound and voice cards.</summary>
     protected override void Build()
     {

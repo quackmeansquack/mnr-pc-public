@@ -95,6 +95,31 @@ public partial class ControlsPage : UserControl, IRefresh
         WheelDeg.Text = o.WheelDegrees.ToString("0"); SteerLock.Text = o.SteerLock.ToString("0");
         Ffb.IsChecked = o.ForceFeedback; Boost.Value = o.SteerBoost; Spring.Value = o.Spring; Damper.Value = o.Damper; WheelSaved.Text = "";
         Ffb_ValueChanged(null, null!);
+        var s = MainWindow.Settings;
+        filling = true;
+        try
+        {
+            Haptics.IsChecked = s.Haptics; HapticsRumble.IsChecked = s.HapticsRumble; HapticsStrength.Value = s.HapticsStrength;
+            HapticsStrengthText.Text = $"{s.HapticsStrength}%"; HapticsOptions.IsEnabled = s.Haptics;
+        }
+        finally { filling = false; }
+    }
+
+    /// <summary>Saves the haptics boxes.</summary>
+    void Haptics_Click(object? sender, RoutedEventArgs e)
+    {
+        var s = MainWindow.Settings;
+        s.Haptics = Haptics.IsChecked == true; s.HapticsRumble = HapticsRumble.IsChecked == true;
+        HapticsOptions.IsEnabled = s.Haptics;
+        s.Save();
+    }
+
+    /// <summary>Shows and saves the haptics strength.</summary>
+    void HapticsStrength_ValueChanged(object? sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (filling || HapticsStrengthText == null) return;   // (null while the page is being made)
+        HapticsStrengthText.Text = $"{HapticsStrength.Value:0}%";
+        MainWindow.Settings.HapticsStrength = (int)HapticsStrength.Value; MainWindow.Settings.Save();
     }
 
     /// <summary>Fills the player and source pickers for the player shown, then the rows.</summary>

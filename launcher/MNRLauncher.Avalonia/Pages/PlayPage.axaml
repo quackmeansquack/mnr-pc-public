@@ -25,6 +25,15 @@
                     </StackPanel>
                 </StackPanel>
             </Border>
+            <Border x:Name="PowerCard" Classes="card" IsVisible="False">
+                <DockPanel>
+                    <Button DockPanel.Dock="Right" Content="Dismiss" Click="PowerDismiss_Click" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <StackPanel>
+                        <TextBlock x:Name="PowerTitle" FontWeight="SemiBold" FontSize="14"/>
+                        <TextBlock x:Name="PowerText" Classes="sub" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                    </StackPanel>
+                </DockPanel>
+            </Border>
             <Border x:Name="OnlineCard" Classes="card" IsVisible="False">
                 <StackPanel>
                     <TextBlock Text="Who's online" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource Accent}"/>
