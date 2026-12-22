@@ -5894,7 +5894,7 @@ static int pad_connected(unsigned port) {
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2);
 static void pad_get_info2(ctx_t *c) {   /* CellPadInfo2 {max_connect, now_connect, system_info, port_status[7], port_setting[7], device_capability[7], device_type[7]} */
     uint32_t p = ARG32(0);
-    mem_zero(p, 0x100);
+    mem_zero(p, 124);   /* its whole size: 0x100 wiped the stack of the vibration code that asks (8d03a4) */
     st_u32(p, 7);
     st_u32(p + 12, 1);              /* port 0: CELL_PAD_STATUS_CONNECTED */
     uint32_t cap = 1 | 2 | (rumble_on() ? 16 : 0);   /* PS3 conformity, pressure-sensitive, vibration motors */

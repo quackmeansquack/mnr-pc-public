@@ -759,7 +759,7 @@ static void sh_list_load(void) {   /* known keys, so the list isn't appended twi
         }
         fclose(f); free(prog);
         if (w && fclose(w)) wok = 0;
-        if (wok && kept && kept < total) {
+        if (wok && kept && total - kept > 64) {
             remove(SH_LIST);
             if (!rename(SH_LIST ".new", SH_LIST)) printf("[%s] shader list: %ld repeated records dropped, %ld programs kept\n", sh_be->name, total - kept, kept);
         } else remove(SH_LIST ".new");
