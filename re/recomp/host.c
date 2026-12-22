@@ -613,8 +613,18 @@ static struct { uint64_t rip; uint32_t n; } prof[PROF_SLOTS], cprof[PROF_SLOTS];
 static struct { HMODULE mod; uint32_t n; uint64_t thread_mask; } modprof[64];
 static uint32_t thr_in[128], thr_out[128];   /* per guest thread: samples in mnr.exe / elsewhere */
 static struct { long t; const char *hle; uint32_t lr, n; } waitprof[1024];   /* out-of-exe samples by (thread, HLE call, caller) */
+/* MNR_PROFILE_GUEST=1: the game's own call stack of each sample too (back chain in r1, return addresses at +16), one line
+ * per sample, innermost first, appended to mnr_guest_stacks.txt: which part of the game a library's time belongs to */
+static int prof_guest_stack(uint32_t *lr, const ctx_t *c) {   /* (while the thread is suspended: no printing, no locks) */
+    int n = 0; uint32_t sp = (uint32_t)c->r[1];
+    for (; n < 40 && sp >= 0x10000 && sp < 0xC0000000u && !(sp & 15); ) {
+        uint32_t up = (uint32_t)ld_u64(sp); if (up <= sp || up - sp > 0x100000) break;
+        lr[n++] = (uint32_t)ld_u64(up + 16); sp = up;
+    }
+    return n;
+}
 static int profiler_thread(void *p) {
-    unsigned every = (unsigned)(uintptr_t)p;
+    unsigned every = (unsigned)(uintptr_t)p; FILE *gs = getenv("MNR_PROFILE_GUEST") ? fopen("mnr_guest_stacks.txt", "w") : NULL;
     uint64_t base = (uint64_t)GetModuleHandleA(NULL), total = 0;
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     uint64_t end = base + nt->OptionalHeader.SizeOfImage;   /* only samples inside mnr.exe count (not waits in system DLLs) */
@@ -671,7 +681,9 @@ static int profiler_thread(void *p) {
                 }
                 total++;
             }
+            uint32_t glr[40]; int gn = gs && race_began && tregs[t].ctx ? prof_guest_stack(glr, tregs[t].ctx) : 0;
             ResumeThread(h);
+            for (int i = 0; i < gn; i++) fprintf(gs, i + 1 < gn ? "%x " : "%x\n", glr[i]);
         }
         if (plat_tick_ms32() - last >= every * 1000) {
             last = plat_tick_ms32();

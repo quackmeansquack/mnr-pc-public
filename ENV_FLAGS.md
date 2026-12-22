@@ -40,6 +40,7 @@ generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.p
 | `MNR_RESOLUTION` | Settings > Graphics: resolution (when not 720p) | =<height> (360, 540, 1080, 1440, 2160...): render resolution |
 | `MNR_ANISO` | Settings > Graphics: anisotropic filtering | =2..16: anisotropic texture filtering |
 | `MNR_FXAA` | Settings > Graphics: FXAA | =1: FXAA edge smoothing |
+| `MNR_DYNRES` | =1: the 3D scene's resolution goes down in steps (to 55% at most, never below 360p) while the graphics chip can't keep up, and back up (Direct3D only) |
 | `MNR_UPSCALE` | Settings > Graphics: upscaling | =1: a picture drawn smaller than the window (`MNR_RESOLUTION`) is enlarged with an edge-adaptive, sharpening upscale instead of plain stretching; no effect when it is as large as the window |
 | `MNR_UPSCALE_SHARP` | Settings > Graphics: upscaling, sharpness | =0..100: how much `MNR_UPSCALE` sharpens; default 50 |
 | `MNR_INPUT_CONFIG` | Settings > Controls: any bindings | =<file>: controller bindings for wheels, pedals and non-Xbox pads (the launcher's controls.cfg) |
@@ -316,6 +317,7 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_PAD_SCRIPT` | ="<s>:<buttons>;<s>:<buttons>;...": press those buttons at those seconds (syntax: the comment above `pad_script` in host.c) |
 | `MNR_PGO_EXIT_AFTER` | =<s>: a `build.py --pgo-gen` build writes re/mnr.profraw and exits after that long |
 | `MNR_PROFILE_DELTA` | =1: each profile snapshot covers only its own interval |
+| `MNR_PROFILE_GUEST` | =1: also write the game's own call stack of every sample in races to `mnr_guest_stacks.txt` (Windows) |
 | `MNR_PROFILE_KEEP` | =1: one file per profile snapshot |
 | `MNR_PROFILE_THREAD` | =<text>: sample only threads whose name contains this |
 | `MNR_PROFILE_UNWIND` | =1: count samples outside the game under the game function that called out |

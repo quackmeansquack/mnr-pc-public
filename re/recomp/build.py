@@ -120,7 +120,7 @@ def compile_one(src, opt, lto):
     flags = ['-flto=thin'] if lto else []
     # CPU level (--march): x86-64-v2 runs on any x86-64 PC from ~2009 (SSE4.2; the VMX helpers in vmx.h have SSE versions
     # of their AVX2/FMA operations); x86-64-v3 adds AVX2/FMA. No FP contraction, so results match the Cell
-    flags = flags + (ARM_MARCH[TARGET] if TARGET in ARM_MARCH else [f'-march={MARCH}', '-mtune=haswell']) + ['-ffp-contract=off']
+    flags = flags + (ARM_MARCH[TARGET] if TARGET in ARM_MARCH else x86_cpu_flags()) + ['-ffp-contract=off']
     pgo = PGO
     if PGO == ['-fprofile-generate'] and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
     p = subprocess.run([CC, f'-{opt}', '-g', '-w', '-fwrapv', *CFLAGS, *flags, *pgo, '-c', src, '-o', obj],
@@ -143,6 +143,17 @@ def write_opts(out, args):
     want = ('#define MNR_TRACE 1' + chr(10) if args.trace else '') + ('#define MNR_PGO_GEN 1' + chr(10) if args.pgo_gen else '') or '/* no options */' + chr(10)
     if not os.path.exists(opts) or open(opts).read() != want:
         open(opts, 'w').write(want)
+
+
+_ZIG = None
+def x86_cpu_flags():
+    """-march for the compiler. Zig's clang (the Linux kit) knows no x86-64-v2 and takes -mtune=haswell as the CPU to build
+    for: every Linux build until 2026-12-21 needed a Haswell (2013) and died of an illegal instruction on anything older."""
+    global _ZIG
+    if _ZIG is None:
+        r = subprocess.run([CC, '-march=x86-64-v2', '-E', '-x', 'c', '-'], input='', capture_output=True, text=True)
+        _ZIG = r.returncode != 0
+    return ['-mcpu=' + MARCH.replace('-', '_')] if _ZIG else [f'-march={MARCH}', '-mtune=haswell']
 
 
 def host_only(args, g):
@@ -240,6 +251,7 @@ def main():
     if args.pgo_gen: PGO = ['-fprofile-generate']
     elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
     mode = MARCH + ('' if args.target == 'windows' else ' ' + args.target) + (' pgo-gen' if args.pgo_gen else f' pgo-use {os.path.getmtime(args.pgo_use):.0f}' if args.pgo_use else '')
+    if MARCH == 'x86-64-v2' and args.target == 'linux' and x86_cpu_flags()[0].startswith('-mcpu'): mode += ' cpu2'   # (objects from before x86_cpu_flags were Haswell's: made again)
     stamp_mode(OUT, mode)
     write_opts(OUT, args)
     for f in HOST_FILES:

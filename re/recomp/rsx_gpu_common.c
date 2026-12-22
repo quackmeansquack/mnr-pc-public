@@ -53,6 +53,33 @@ float rsxc_res_scale(void) {
     }
     return res_scale;
 }
+/* MNR_DYNRES=1: the main scene's resolution goes down in steps while the graphics chip can't keep up, and back up when it
+ * can again. What tells the chip from a slow processor is whether it was still busy with the previous frame when this one
+ * was handed over (late): slow frames alone say nothing, and a lower resolution would only blur them. */
+static float dyn = 1.0f;
+int rsxc_dynres(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_DYNRES"); on = e && *e == '1'; if (on) printf("[gpu] the resolution follows the graphics chip\n"); } return on; }
+int rsxc_dyn_flip(int late) {   /* once per frame shown; 1: the scale changed (the targets have to be made again) */
+    static const float step[] = {1.0f, 0.85f, 0.75f, 0.65f, 0.55f}; enum { STEPS = 5 };
+    static int at, n, nlate, calm, patience = 6; static double t0; static long since_up = 1000;
+    static double target; if (!target) { const char *e = getenv("MNR_FPS_CAP"); int f = e ? atoi(e) : 30; target = 1.0 / (f > 0 && f < 60 ? f : 60); }
+    double t = plat_seconds();
+    if (!n) t0 = t;
+    n++; nlate += late != 0;
+    if (n <= 45) return 0;
+    double frame = (t - t0) / (n - 1); int busy = nlate * 10 > n * 6, idle = nlate * 20 < n;   /* over 60% late / under 5% */
+    n = nlate = 0; since_up++;
+    int was = at;
+    if (busy && frame > target * 1.04 && frame < 0.5) {   /* (longer: a load) */
+        if (at < STEPS - 1 && rsxc_res_scale() * step[at + 1] >= 0.5f) at++;
+        if (since_up <= 3 && patience < 96) patience *= 2;   /* the last step up was too much: wait longer before the next */
+        calm = 0;
+    } else if (idle && at) { if (++calm >= patience) { at--; calm = 0; since_up = 0; } }
+    else calm = 0;
+    if (at == was) return 0;
+    dyn = step[at];
+    { static int said; if (said++ < 200) printf("[gpu] scene at %.0f%% of the chosen resolution (%.1f ms a frame)\n", dyn * 100, frame * 1000); }
+    return 1;
+}
 /* MNR_GAME_AA=0: the game's own 2x anti-aliasing off. The main scene is drawn into a 2560x720 target (two samples
  * across per pixel) and filtered down to 1280x720; that target is kept only 1280 wide (times the scale above), so the
  * scene costs half the pixels. It is read back by normalised coordinates like any scaled target, so the filter pass
@@ -113,6 +140,7 @@ static int vp_is_ui(uint32_t start) {
     }
     return ui = x263 && f262;
 }
+int rsxc_vp_ui(uint32_t vp_start) { return vp_is_ui(vp_start); }
 float rsxc_ui_xscale(uint32_t vp_start, float sx, float sy) {
     float W = rsxc_wide();
     if (W == 1.0f || !(sx > sy * 1.01f) || !vp_is_ui(vp_start)) return 1.0f;
@@ -125,9 +153,9 @@ void rsxc_ui_clip(float xs, float full_w, int *x0, int *x1) {   /* a scissor's x
     if (*x1 > r) *x1 = r;
     if (*x1 < *x0) *x1 = *x0;
 }
-int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f || !rsxc_game_aa() || rsxc_wide() != 1.0f; }   /* the emitters: fragment programs scale wpos */
+int rsx_gpu_res_scaled(void) { return rsxc_res_scale() != 1.0f || rsxc_dynres() || !rsxc_game_aa() || rsxc_wide() != 1.0f; }   /* the emitters: fragment programs scale wpos */
 void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph) {
-    float S = rsxc_res_scale(), sx = S * rsxc_wide();
+    float S = rsxc_res_scale() * dyn, sx = S * rsxc_wide();
     int main = !swizzled && h == 720 && (w == 1280 || w == 2560);
     if (main && w == 2560 && !rsxc_game_aa()) sx *= 0.5f;
     *pw = main && sx != 1.0f ? (uint32_t)(w * sx + 0.5f) : w;

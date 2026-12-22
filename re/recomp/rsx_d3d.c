@@ -299,6 +299,7 @@ typedef struct {
     uint32_t pw, ph;      /* the D3D texture's size: w, h, or larger for the main scene at a higher resolution (res_scale) */
 } surf_t;
 #define NSURF 128
+static uint32_t fxaa_addr, scene_addr; static long fxaa_flip, scene_flip; static int fxaa_on(void); static int surf_fxaa(surf_t *s);
 static surf_t surfs[NSURF]; static uint32_t surf_epoch = 1;   /* surf_epoch: counts the surfaces made (surf_find) */
 static uint64_t use_clock, draw_clock;
 /* Surfaces that overlap in memory, written back oldest-drawn first so the newest rendering ends up in guest memory, as
@@ -1264,6 +1265,14 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
                  ((REG(0x032C) & 0xFF) && (REG(0x033C) != 0x1E00 || REG(0x0340) != 0x1E00 || REG(0x0344) != 0x1E00))));
     { static int off = -1; if (off < 0) off = getenv("MNR_D3D_NO_RO_DEPTH") != NULL; if (off) zwrite = 1; }
     if (!bind_targets(&rt, zuse ? (zwrite ? 1 : 2) : 0)) { if (zql && rsxc_zq_running) printf("[zq]   -> no targets\n"); droplog("no targets", prim, nelems, REG(0x0208)); return 1; }
+    if (fxaa_on() && rt.ncolor && rt.color[0]->w == 1280 && rt.color[0]->h == 720 && !rt.color[0]->swizzled) {   /* (surf_fxaa) */
+        surf_t *o = rt.color[0];
+        if (!rsxc_vp_ui(REG(0x1EA0) & 511)) { scene_addr = o->addr; scene_flip = rsx_flips; }
+        else if (scene_flip == rsx_flips && scene_addr == o->addr && !(fxaa_flip == rsx_flips && fxaa_addr == o->addr) && surf_fxaa(o)) {
+            fxaa_addr = o->addr; fxaa_flip = rsx_flips;
+            if (!bind_targets(&rt, zuse ? (zwrite ? 1 : 2) : 0)) return 1;
+        }
+    }
     /* shaders still compiling in the background: the main scene skips this draw, other targets wait (see rsxc_sh_submit) */
     rsxc_sh_skip = 0; rsxc_sh_wait_pending = !(rt.ncolor && rt.color[0]->w >= 1280 && rt.color[0]->h >= 720);
     ID3D11VertexShader *vs = get_vs();
@@ -1724,19 +1733,21 @@ static ID3D11PixelShader *fxaa_ps;
 static const char fxaa_ps_src[] = UPS_HLSL_FXAA;
 /* MNR_UPSCALE=1 (rsxc_upscale): the picture copied at its own size (with FXAA, if on) into up_tex, brightness in alpha,
  * then onto the window with the edge-adaptive upscale (rsx_upscale.h) */
-static ID3D11PixelShader *up_pre_ps, *up_ps;
+static ID3D11PixelShader *up_pre_ps[2], *up_ps;   /* [1]: with FXAA */
 static ID3D11Texture2D *up_tex; static ID3D11RenderTargetView *up_rtv; static ID3D11ShaderResourceView *up_srv; static uint32_t up_w, up_h;
 static int fxaa_on(void);
 static int up_ready(uint32_t w, uint32_t h) {   /* its shaders and a w x h up_tex; 0: not possible */
     static int bad;
     if (bad) return 0;
     if (!up_ps) {
-        size_t len; void *code = compile(fxaa_on() ? UPS_HLSL_PRE_FXAA : UPS_HLSL_PRE, "ps_5_0", &len);
-        if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &up_pre_ps))) up_pre_ps = NULL;
+        size_t len; void *code = compile(UPS_HLSL_PRE, "ps_5_0", &len);
+        if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &up_pre_ps[0]))) up_pre_ps[0] = NULL;
+        free(code); code = fxaa_on() ? compile(UPS_HLSL_PRE_FXAA, "ps_5_0", &len) : NULL;
+        if (fxaa_on() && (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &up_pre_ps[1])))) up_pre_ps[1] = NULL;
         free(code); code = compile(UPS_HLSL_UP, "ps_5_0", &len);
         if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &up_ps))) up_ps = NULL;
         free(code);
-        if (!up_pre_ps || !up_ps) { bad = 1; printf("[d3d] the upscale shaders failed: MNR_UPSCALE is ignored\n"); return 0; }
+        if (!up_pre_ps[0] || (fxaa_on() && !up_pre_ps[1]) || !up_ps) { bad = 1; printf("[d3d] the upscale shaders failed: MNR_UPSCALE is ignored\n"); return 0; }
     }
     if (up_tex && up_w == w && up_h == h) return 1;
     if (up_srv) ID3D11ShaderResourceView_Release(up_srv);
@@ -1806,6 +1817,47 @@ static int surf_upscale_gpu(surf_t *s, uint32_t y0, uint32_t y1, const void *buf
     return 1;
 }
 static int fxaa_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_FXAA"); on = e && atoi(e) > 0; if (on) printf("[d3d] FXAA on\n"); } return on; }
+/* The scene is smoothed before the menus and HUD are drawn over it: FXAA on the finished picture took small text for
+ * jagged edges and broke it up, most of all at low resolutions. Done at the first HUD draw of a frame into a display
+ * buffer the scene was drawn to in that frame; a frame without a HUD gets it on the way to the window, as before. */
+static uint32_t fxaa_addr, scene_addr; static long fxaa_flip = -10, scene_flip = -10;
+static int surf_fxaa(surf_t *s) {
+    static ID3D11BlendState *rgb;
+    if (!s->rtv || !blit_vs || !blit_cb || !blit_smp || s->dxfmt != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;
+    if (!fxaa_ps) { size_t len; void *code = compile(fxaa_ps_src, "ps_5_0", &len);
+        if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &fxaa_ps))) fxaa_ps = NULL;
+        free(code); if (!fxaa_ps) return 0; }
+    if (!rgb) { D3D11_BLEND_DESC bd = {0}; bd.RenderTarget[0].RenderTargetWriteMask = 7; if (FAILED(ID3D11Device_CreateBlendState(dev, &bd, &rgb))) { rgb = NULL; return 0; } }   /* (alpha stays) */
+    if (!s->fb_tex) {   /* the copy to read from (also tex_srv's, for a draw that samples its own target) */
+        D3D11_TEXTURE2D_DESC d; ID3D11Texture2D_GetDesc(s->tex, &d); d.BindFlags = D3D11_BIND_SHADER_RESOURCE; d.CPUAccessFlags = 0; d.MiscFlags = 0; d.Usage = D3D11_USAGE_DEFAULT;
+        D3D11_SHADER_RESOURCE_VIEW_DESC vd; ID3D11ShaderResourceView_GetDesc(s->srv, &vd);
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &s->fb_tex))) { s->fb_tex = NULL; return 0; }
+        if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)s->fb_tex, &vd, &s->fb_srv))) { ID3D11Texture2D_Release(s->fb_tex); s->fb_tex = NULL; return 0; }
+    }
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)s->fb_tex, (ID3D11Resource *)s->tex);
+    ID3D11ShaderResourceView *none[16] = {0};
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 16, none);
+    ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &s->rtv, NULL); targets_invalidate();
+    D3D11_VIEWPORT vp = {0, 0, (float)s->pw, (float)s->ph, 0, 1};
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_RSSetState(ctx, NULL);
+    ID3D11DeviceContext_OMSetBlendState(ctx, rgb, NULL, 0xFFFFFFFF);
+    ID3D11DeviceContext_OMSetDepthStencilState(ctx, NULL, 0);
+    last_blend = last_depth = last_raster = 0;
+    float c[4] = {1, 1, 1.0f / s->pw, 1.0f / s->ph};
+    upload(blit_cb, c, 16);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, fxaa_ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &s->fb_srv);
+    ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &blit_smp);
+    ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &blit_cb);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 16, none);
+    memset(&bound_sc, 0xFF, sizeof bound_sc);
+    return 1;
+}
 static ID3D11Texture2D *upl_tex; static ID3D11ShaderResourceView *upl_srv; static uint32_t upl_w, upl_h;
 
 /* ------------------------------------------------------------------ 2D engine (NV3089 scaled image) */
@@ -2408,6 +2460,7 @@ void rsx_gpu_present(uint32_t buffer) {
     if (srv) {
         float tw = sc[2] > 0 ? 1.0f / sc[2] : 0, th = sc[3] > 0 ? 1.0f / sc[3] : 0;   /* its texture's size, and the picture's in it */
         uint32_t uw = (uint32_t)(sc[0] * tw + 0.5f), uh = (uint32_t)(sc[1] * th + 0.5f); float sharp = 0;
+        int fxaa = fxaa_on() && !(s && s->addr == fxaa_addr && fxaa_flip >= rsx_flips - 1);   /* (not twice: done before the HUD) */
         int up = rsxc_upscale((float)uw, (float)uh, vw, vh, &sharp) && up_ready(uw, uh);
         upload(blit_cb, sc, 16);
         ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2420,7 +2473,7 @@ void rsx_gpu_present(uint32_t buffer) {
             D3D11_VIEWPORT uvp = {0, 0, (float)uw, (float)uh, 0, 1};
             ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &up_rtv, NULL);
             ID3D11DeviceContext_RSSetViewports(ctx, 1, &uvp);
-            ID3D11DeviceContext_PSSetShader(ctx, up_pre_ps, NULL, 0);
+            ID3D11DeviceContext_PSSetShader(ctx, up_pre_ps[fxaa], NULL, 0);
             ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
             ID3D11DeviceContext_Draw(ctx, 3, 0);
             ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
@@ -2429,7 +2482,7 @@ void rsx_gpu_present(uint32_t buffer) {
             upload(blit_cb, uc, 16);
             srv = up_srv;
         }
-        ID3D11DeviceContext_PSSetShader(ctx, up ? up_ps : fxaa_on() && fxaa_ps ? fxaa_ps : blit_ps, NULL, 0);
+        ID3D11DeviceContext_PSSetShader(ctx, up ? up_ps : fxaa && fxaa_ps ? fxaa_ps : blit_ps, NULL, 0);
         ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
         ID3D11DeviceContext_Draw(ctx, 3, 0);
     }
@@ -2442,6 +2495,20 @@ void rsx_gpu_present(uint32_t buffer) {
         IDXGISwapChain_Present(swap, 0, 0);
         QueryPerformanceCounter(&b); rsx_gpu_present_ms += (double)(b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart; }
     gpu_timing_flip();
+    if (rsxc_dynres()) {   /* (rsx_gpu_common.c) */
+        static ID3D11Query *q[4]; static unsigned k; BOOL done = TRUE; int late = 0;
+        if (!q[0]) { D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0}; for (int i = 0; i < 4; i++) if (FAILED(ID3D11Device_CreateQuery(dev, &qd, &q[i]))) q[i] = NULL; }
+        if (q[k & 3]) ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)q[k & 3]);
+        if (k && q[(k - 1) & 3]) late = ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)q[(k - 1) & 3], &done, sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH) != S_OK;
+        k++;
+        if (rsxc_dyn_flip(late))
+            for (int i = 0; i < NSURF; i++) {   /* made again at the new size when next drawn to, from what they hold now */
+                surf_t *o = &surfs[i]; uint32_t pw, ph;
+                if (!o->tex) continue;
+                rsxc_target_size(o->w, o->h, (int)o->swizzled, &pw, &ph);
+                if (pw != o->pw || ph != o->ph) { wb_why = 3; surf_writeback(o); surf_free(o); }
+            }
+    }
 }
 
 /* screenshot of the presented frame (for MNR_SHOT in D3D mode): reads the display surface back */

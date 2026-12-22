@@ -109,12 +109,15 @@ void rsx_gpu_zpass_poll(void);                  /* store finished counts (rsx_gp
  * (rsx_hlsl.c, rsx_glsl.c) then scale fragment-program window positions by the wps constant. */
 int rsx_gpu_res_scaled(void);
 float rsxc_res_scale(void);   /* the factor (1 = off) */
+int rsxc_dynres(void);        /* MNR_DYNRES=1: the scale follows the graphics chip */
+int rsxc_dyn_flip(int late);  /* ... once per frame: was the chip still on the previous one? 1: the scale changed */
 float rsxc_aspect(void);      /* MNR_ASPECT: the picture's shape (16:9 = off) */
 float rsxc_wide(void);        /* that over 16:9: how much wider the main scene is drawn (1 = off) */
 /* MNR_UPSCALE=1: 1 if a picture of sw x sh pixels goes onto the window at vw x vh through the upscale (rsx_upscale.h):
  * only when it is drawn smaller than that. *sharp: MNR_UPSCALE_SHARP, 0..1. */
 int rsxc_upscale(float sw, float sh, float vw, float vh, float *sharp);
 void rsxc_idx_range(const uint32_t *idx, uint32_t n, uint32_t *lo, uint32_t *hi);   /* smallest and largest index */
+int rsxc_vp_ui(uint32_t vp_start);   /* the vertex program is the menus' and HUD's */
 float rsxc_ui_xscale(uint32_t vp_start, float sx, float sy);   /* a menu/HUD draw on a widened target: its viewport x scale factor */
 void rsxc_ui_clip(float xs, float full_w, int *x0, int *x1);   /* ... and its scissor, cut to that middle part */
 void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph);   /* a surface's texture size (scale, MNR_GAME_AA) */
