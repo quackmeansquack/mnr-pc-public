@@ -42,6 +42,8 @@ generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.p
 | `MNR_FXAA` | Settings > Graphics: FXAA | =1: FXAA edge smoothing |
 | `MNR_DYNRES` | =1: the 3D scene's resolution goes down in steps (to 55% at most, never below 360p) while the graphics chip can't keep up, and back up (Direct3D only) |
 | `MNR_BUDGET_LOG` | =1: in the track studio, print how full each memory pool behind the budget bar is |
+| `MNR_BIG_MAP` | =0: new tracks get the PS3's map size (1024 m); =1: every track opens on the 2048 m map, also ones made on the small one (tests) |
+| `MNR_TERRAIN_DUMP` | =<flips>: every so many flips, the ground heights to terrain_a.bin (8 bytes a cell, the first two a 16-bit float) and terrain_b.bin |
 | `MNR_FORCE_TRACK` | =<creation id>: (tests) every offline race is on that downloaded track |
 | `MNR_UPSCALE` | Settings > Graphics: upscaling | =1: a picture drawn smaller than the window (`MNR_RESOLUTION`) is enlarged with an edge-adaptive, sharpening upscale instead of plain stretching; no effect when it is as large as the window |
 | `MNR_UPSCALE_SHARP` | Settings > Graphics: upscaling, sharpness | =0..100: how much `MNR_UPSCALE` sharpens; default 50 |

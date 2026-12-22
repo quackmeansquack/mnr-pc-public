@@ -1629,6 +1629,13 @@ static void gcm_set_flip_command(ctx_t *c) {   /* _cellGcmSetFlipCommand(ctx, id
             if (!*e) done = 1;
         }
     }
+    {   /* MNR_TERRAIN_DUMP=<flips>: every so many flips, the terrain's two work buffers to terrain_a.bin / terrain_b.bin */
+        static int td = -1; if (td < 0) { const char *e = getenv("MNR_TERRAIN_DUMP"); td = e ? atoi(e) : 0; }
+        if (td && n % td == 0) for (int k = 0; k < 2; k++) {
+            uint32_t p = ld_u32(0x1381C94 + 4 * k), sz = (k ? 4u : 8u) * (1u << 20); if (!p) continue;
+            FILE *f = fopen(k ? "terrain_b.bin" : "terrain_a.bin", "wb"); if (f) { fwrite(gp(p), 1, sz, f); fclose(f); }
+        }
+    }
     {   /* MNR_BUDGET_LOG=1: what the track editor's budget bar is made of (0x393968 takes the fullest), every 300 flips */
         static int bl = -1; if (bl < 0) bl = getenv("MNR_BUDGET_LOG") != NULL;
         uint32_t secs = ld_u32(0x14a06c0), props = 0x147399c;
@@ -7792,6 +7799,92 @@ static void track_limits_apply(void) {
     st_u32(0xF036B4, ld_u32(0xF036B4) + (20u << 20));
     st_u32(0x1547840, 200);                             /* the main arena in MB (a developer setting; 0: from the memory left, 178) */
 }
+/* Two map sizes. The PS3's terrain is 1024 x 1024 m around the origin in 512 x 512 cells of 2 m; new tracks get 2048 x 2048 m
+ * (the cells kept). A track made on the big map says so in its file: BIG_MAP in a spare word of the packed file's header
+ * (QCMP, 64 bytes, the last 20 unused), which saving, publishing and downloading keep and old versions ignore. Tracks without
+ * it get the PS3's size: their terrain brushes come out different on the big one. The size is picked each time the game makes
+ * a terrain (0x81F008), which is before the track is unpacked but after the editor or the race knows its id.
+ * MNR_BIG_MAP=0: new tracks have the PS3's size; =1: every track is on the big map (tests). */
+#define BIG_MAP 0x4D4E5232u   /* "MNR2" */
+static uint32_t area_k = 1;            /* the terrain now in use: 1 or 2 times 1024 m */
+static int area_new;                   /* the track studio has a new track, not a saved one */
+static uint32_t area_bounds;           /* the editor's bounds (min x, max x, min y, max y; made once, 0x374110) */
+static void area_vec(uint32_t p, int n) {   /* the floats at p that are the PS3's +-512 or 1024 m, or twice that, to the size in use */
+    for (int i = 0; i < n; i++) { float v = ld_f32(p + 4 * i), a = fabsf(v), o = a == 1024.0f && n == 16 ? 1024.0f : 512.0f;
+        if (a == o || a == 2 * o) st_f32(p + 4 * i, (v < 0 ? -o : o) * (float)area_k); }
+}
+static int track_is_big(ctx_t *c, uint32_t id, int *known) {   /* the tag in the file of a track the game knows */
+    static uint32_t str; if (!str) str = gmalloc(64);
+    ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL; char path[300] = "", host[PLAT_PATH_MAX]; uint8_t h[64] = {0};
+    t.r[3] = str; t.r[4] = ld_u32(ld_u32(0x0137F3E0u) + 20); t.r[5] = id; call_guest(&t, 0x0064F4E0u);   /* as the callers do next */
+    if (ld_u32(str + 16) && ld_u32(str + 12)) snprintf(path, sizeof path, "%s", (const char *)gp(ld_u32(str + 12)));
+    t.r[3] = str; call_guest(&t, 0x001D4BE4u);
+    *known = path[0] != 0;
+    if (!path[0] || fs_host_path_read(path, host, sizeof host) <= 0) return 0;
+    FILE *f = fopen(host, "rb"); if (!f) return 0;
+    size_t n = fread(h, 1, sizeof h, f); fclose(f);
+    int big = n == 64 && !memcmp(h, "QCMP", 4) && (uint32_t)(h[44] << 24 | h[45] << 16 | h[46] << 8 | h[47]) == BIG_MAP;
+    printf("[map] track %u %s: %s map\n", id, path, big ? "big" : "normal");
+    return big;
+}
+void prehook_terrain_size(ctx_t *c) {   /* 0x81F008(terrain system, ...) */
+    static int e = -2; if (e == -2) { const char *v = getenv("MNR_BIG_MAP"); e = v ? atoi(v) : -1; }
+    uint32_t lr = (uint32_t)c->lr, rs = 0; int big = 0, known = 1;
+    if (lr == 0x4905a8) rs = ld_u32((uint32_t)c->r[30] + 4);                               /* the track studio */
+    else if (lr == 0x48da5c || lr == 0x48daf4) rs = ld_u32((uint32_t)c->r[31] + 112);      /* a race */
+    area_new = 0;
+    if (rs) {
+        uint32_t id = ld_u32(rs + 720); big = track_is_big(c, id, &known);
+        if (lr == 0x4905a8 && !known) { area_new = 1; big = e != 0; printf("[map] new track: %s map\n", big ? "big" : "normal"); }
+        if (e == 1) big = 1;
+    }
+    area_k = big ? 2 : 1;
+    area_vec(0x14ec300, 2); area_vec(0x14ec308, 2);   /* the light map's bounds */
+    if (area_bounds) area_vec(area_bounds, 4);
+    /* how far from the middle the studio lets road, props and strokes go (450 m), the cursor (475 m, twice), and where a kart is held back (475 m) and put back on the road (500 m) */
+    static const struct { uint32_t at; float m; } reach[] = {{0xF03628, 450}, {0x3995D0, 475}, {0x3B59F8, 475}, {0xD8C954, 475}, {0xF0362C, 500}};
+    for (int i = 0; i < 5; i++) { float v = ld_f32(reach[i].at); if (v == reach[i].m || v == 2 * reach[i].m) st_f32(reach[i].at, reach[i].m * (float)area_k); else printf("[map] unexpected limit %g at 0x%x\n", v, reach[i].at); }
+}
+void prehook_terrain_new(ctx_t *c) {   /* 0x813850(terrain, manager, matrix, cells x, cells y, cells per patch, ...): bigger patches keep their number, and the draw calls, the same */
+    if (area_k == 1) return;
+    uint32_t m = ARG32(2); st_f32(m, 2048.0f); st_f32(m + 20, 2048.0f); st_f32(m + 48, -1024.0f); st_f32(m + 52, -1024.0f);
+    c->r[6] = 1024; c->r[7] = 1024; c->r[8] = 64;
+}
+void prehook_area_scale(ctx_t *c) { if ((uint32_t)c->lr == 0x561bd0 && area_k != 1) { st_f32(ARG32(1), 2048.0f); st_f32(ARG32(1) + 4, 2048.0f); } }          /* 0x1F4B14: the terrain maps' projection */
+void prehook_area_translate(ctx_t *c) { if ((uint32_t)c->lr == 0x561c2c && area_k != 1) { st_f32(ARG32(1), -1024.0f); st_f32(ARG32(1) + 4, -1024.0f); } }   /* 0x1F4AA8 */
+void prehook_area_bounds(ctx_t *c) { uint32_t l = (uint32_t)c->lr; if (l == 0x37474c || l == 0x3747e8) { area_bounds = (uint32_t)c->r[31] + 20; area_vec(area_bounds, 4); } }   /* 0x1D74DC */
+void prehook_area_corner(ctx_t *c) {   /* 0x3648B0(scene, corner) */
+    if (area_k == 1) return;
+    static uint32_t v; if (!v) v = gmalloc(16);
+    st_f32(v, -1024.0f); st_f32(v + 4, -1024.0f); st_u32(v + 8, ld_u32(ARG32(1) + 8)); c->r[4] = v;
+}
+/* The mountains around the map (the theme's "panorama") are one big prop: twice the size, they look the same from the middle and
+ * stand outside the big map. New tracks get one, saved tracks contain it, so it is known by its model (prop + 20), which the
+ * game looks up by theme. Its scale (prop + 100) is set where a prop's place is worked out (0x3467E0) or it joins the scene. */
+static void area_panorama(ctx_t *c, uint32_t prop) {
+    static uint32_t theme, model; uint32_t t = ld_u32(0xF03C18);   /* the theme's number */
+    if (area_k == 1 && !model) return;
+    if (t != theme || !model) {
+        ctx_t x = *c; x.r[1] = (x.r[1] - 2048) & ~15ULL; theme = t;
+        x.r[3] = ld_u32(0xF03D40); call_guest(&x, 0x003CCAA4u); call_guest(&x, 0x003721F8u);   /* theme -> its panorama's definition */
+        model = (uint32_t)x.r[3] ? ld_u32((uint32_t)x.r[3] + 32) : 0;
+    }
+    if (!model || ld_u32(prop + 20) != model) return;
+    float want = (float)area_k; if (ld_f32(prop + 100) == want) return;
+    printf("[map] mountains at %g times their size (theme %u, at %g %g %g)\n", want, t, ld_f32(prop + 28), ld_f32(prop + 32), ld_f32(prop + 36));
+    st_f32(prop + 100, want);
+}
+void prehook_prop_place(ctx_t *c) { area_panorama(c, ARG32(0)); }   /* 0x3467E0 and 0x346F78 (prop, ...) */
+/* A new track starts with the theme's own content: 19 brush strokes that make a ring of hills 500 m out, at the edge of the
+ * PS3's map. On the big one they go to its edge. (Strokes are lists of points with 16-bit floats, x y height: one more in the
+ * exponent doubles.) A saved track is not new when it is opened again: its ring is where it was saved. */
+void prehook_stroke_load(ctx_t *c) {   /* 0x37E668(list, stroke): a stroke has been read */
+    if (area_k == 1 || !area_new || (uint32_t)c->lr != 0x387288) return;
+    uint32_t s = ARG32(1); int n = 0;
+    for (uint32_t p = ld_u32(s + 84); p && p != s + 80 && n < 5000; p = ld_u32(p + 4), n++)
+        for (int k = 0; k < 2; k++) { uint32_t h = ld_u16(p + 8 + 2 * k); if ((h & 0x7C00) && (h & 0x7C00) < 0x7800) st_u16(p + 8 + 2 * k, (uint16_t)(h + 0x400)); }
+}
+void prehook_pack_header(ctx_t *c) { if ((uint32_t)c->lr == 0x1e4ad8 && area_k != 1) st_u32(ARG32(0) + 44, BIG_MAP); }   /* 0x1E4684: a packed file's header, about to be written */
 static void apply_patch_file(const char *path);
 static void apply_patches(void) {
     char path[PLAT_PATH_MAX];

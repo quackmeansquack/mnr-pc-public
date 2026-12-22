@@ -77,9 +77,10 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 
 - **Online:** the launcher signs in with an RPCN account and plays on the MNR PC server (below) by default; another
   server can be entered under Settings > Online.
-- **Bigger tracks:** the Track Studio has room for twice as many track pieces, props and textures as on the PS3, and
-  1,500 animated props instead of 750. Such a track needs this version or newer to load; a PS3 or an older version of
-  the port may crash on it. The build area is the same size.
+- **Bigger tracks:** a new track in the Track Studio gets a map of 2048 x 2048 m, twice as wide and twice as long as on
+  the PS3. Tracks you already have, and downloads made on the old size, keep it. Every track has room for about twice as
+  many pieces of road, props and textures, and 1,500 animated props instead of 750. Tracks that use this need this
+  version or newer; a PS3 or an older version of the port may crash on them.
 - **Creations:** browse the server's characters, karts and tracks on the launcher's Creations page, search them or
   pick a whole pack, and download them into the game. In the game, the creation station shares and downloads them
   as it always did.
