@@ -2,8 +2,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "plat.h"
+#include "cpu_pick.h"
 
 _Static_assert(sizeof(plat_rwlock_t) == sizeof(SRWLOCK), "plat_rwlock_t");
 _Static_assert(sizeof(plat_cond_t) == sizeof(CONDITION_VARIABLE), "plat_cond_t");
@@ -239,6 +242,42 @@ int plat_dir_next(plat_dir_t *d, plat_dirent_t *e) {
 void plat_dir_close(plat_dir_t *d) { if (d) { FindClose(d->h); free(d); } }
 
 /* ------------------------------------------------------------------ machine and text */
+/* Keep the game on the fast cores (once, before the game's threads start). Windows 11 may run a process it takes for
+ * background work slowly to save power, most of all on battery ("EcoQoS"), and ignore its 1 ms timer: ask for neither.
+ * And stay off a laptop processor's low power cores (cpu_pick.h). The calls are looked up: older Windows lacks them.
+ * MNR_CPU_SETUP=0 leaves everything to Windows. */
+void plat_cpu_setup(char *msg, int cap) {
+    snprintf(msg, (size_t)cap, "left to Windows");
+    const char *e = getenv("MNR_CPU_SETUP"); if (e && *e == '0') return;
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    typedef BOOL (WINAPI *spi_t)(HANDLE, int, void *, DWORD);
+    typedef BOOL (WINAPI *gsi_t)(void *, ULONG, ULONG *, HANDLE, ULONG);
+    typedef BOOL (WINAPI *spd_t)(HANDLE, const ULONG *, ULONG);
+    spi_t spi = (spi_t)(void *)GetProcAddress(k, "SetProcessInformation");
+    gsi_t gsi = (gsi_t)(void *)GetProcAddress(k, "GetSystemCpuSetInformation");
+    spd_t spd = (spd_t)(void *)GetProcAddress(k, "SetProcessDefaultCpuSets");
+    struct { ULONG version, control, state; } pt = {1, 1 | 4, 0};   /* PROCESS_POWER_THROTTLING_STATE: execution speed and timer resolution, both off */
+    int quick = spi && spi(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &pt, sizeof pt);
+    if (!quick) { pt.control = 1; quick = spi && spi(GetCurrentProcess(), 4, &pt, sizeof pt); }   /* (Windows 10 has no timer flag) */
+    static cpu_pick_t c[256]; static uint8_t avoid[256]; ULONG keep[256], nk = 0; int n = 0, na = 0, eff[4] = {0};
+    static union { uint64_t align; uint8_t b[32768]; } u; ULONG len = 0;
+    if (gsi && gsi(u.b, sizeof u.b, &len, GetCurrentProcess(), 0))
+        for (ULONG o = 0; o + 32 <= len && n < 256; ) {   /* SYSTEM_CPU_SET_INFORMATION */
+            const uint8_t *r = u.b + o; uint32_t size, type; memcpy(&size, r, 4); memcpy(&type, r + 4, 4);
+            if (size < 32) break;
+            if (!type) { uint32_t id; memcpy(&id, r + 8, 4); c[n++] = (cpu_pick_t){id, r[18], r[16]}; eff[r[18] < 3 ? r[18] : 3]++; }
+            o += size;
+        }
+    if (n) na = cpu_pick(c, n, avoid);
+    if (na) {
+        for (int i = 0; i < n; i++) if (!avoid[i]) keep[nk++] = c[i].id;
+        if (!spd || !spd(GetCurrentProcess(), keep, nk)) na = 0;
+    }
+    SYSTEM_POWER_STATUS ps; int batt = GetSystemPowerStatus(&ps) && ps.ACLineStatus == 0;
+    int o = snprintf(msg, (size_t)cap, "%s cores by speed class", batt ? "on battery," : "plugged in,");
+    for (int i = 0; i < 4; i++) if (eff[i] && o < cap) o += snprintf(msg + o, (size_t)(cap - o), " %d:%d", i, eff[i]);
+    if (o < cap) snprintf(msg + o, (size_t)(cap - o), ", low power cores avoided: %d, power throttling %s", na, quick ? "off" : "left to Windows");
+}
 int plat_cpu_count(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }
 uint64_t plat_mem_total(void) { MEMORYSTATUSEX ms = {sizeof ms}; return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0; }
 int plat_cpu_name(char *buf, size_t cap) {

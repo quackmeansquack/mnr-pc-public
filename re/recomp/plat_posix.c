@@ -591,6 +591,7 @@ void plat_dir_close(plat_dir_t *d) {
 }
 
 /* ------------------------------------------------------------------ machine and text */
+void plat_cpu_setup(char *msg, int cap) { if (cap > 0) *msg = 0; }   /* (Windows only: the Linux and macOS schedulers know these cores) */
 int plat_cpu_count(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1; }
 uint64_t plat_mem_total(void) {
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);

@@ -239,6 +239,7 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 
 | Variable | What it does |
 |---|---|
+| `MNR_CPU_SETUP` | =0: leave power throttling and the choice of cores to Windows (default: throttling off for the game, and it stays off a laptop processor's low power cores) |
 | `MNR_JOBCHAIN_HIGH_PRIO` | =1: the job-chain thread at the highest priority (experiment) |
 | `MNR_JOBCHAIN_LOCKSTEP` | =0: opening a job chain's guard doesn't wait for the batch to run (tests; can freeze races) |
 | `MNR_JOBCHAIN_LOG` | =1 or higher: log the SPURS job chains, and each job binary the first time |

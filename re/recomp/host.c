@@ -7538,9 +7538,11 @@ static int guest_thread(void *p) {
     return 0;
 }
 #endif
+static char cpu_msg[200];   /* plat_cpu_setup: what was done, for the [sys] lines */
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s EBOOT.elf [file.LBIN ...]\n", argv[0]); return 1; }
     log_async_setup();
+    plat_cpu_setup(cpu_msg, sizeof cpu_msg);
     plat_timer_hires_begin();   /* 1 ms timer resolution: guest sleeps and timed waits are short */
     plat_crash_install(crash_handler);   /* on the main thread (Linux: it gets its alternate signal stack here) */
 #ifdef _WIN32
@@ -7577,6 +7579,7 @@ static int guest_main(int argc, char **argv) {
     {   /* which machine, for the [perf] lines */
         char cpu[128] = "?"; plat_cpu_name(cpu, sizeof cpu);
         printf("[sys] CPU %s, %d logical cores, %.0f GB RAM\n", cpu, plat_cpu_count(), plat_mem_total() / 1073741824.0);
+        if (cpu_msg[0]) printf("[sys] %s\n", cpu_msg);
     }
     atexit(perf_exit);   /* after log_async_setup: atexit runs it before the log drains */
 #ifndef _WIN32
