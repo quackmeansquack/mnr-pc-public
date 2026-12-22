@@ -431,7 +431,7 @@ jmp_buf *host_jmpbuf(uint32_t guest) {
 
 /* ------------------------------------------------------------------ guest user memory (sys_memory) */
 #define USER_LO   0x30000000u   /* PS3 user memory region; committed lazily in 1 MB steps */
-#define USER_HI   0x40000000u
+#define USER_HI   0x3FF00000u   /* not 0x40000000: with a block ending there, the audio engine never waits (100 times too many mixer batches) and the game freezes in the loading screen */
 static uint32_t user_top = USER_LO;
 static uint32_t user_alloc(uint32_t size, uint32_t align) {
     plat_rwlock_lock(&alloc_lock);
@@ -1125,10 +1125,7 @@ static void video_out_one(ctx_t *c) { RET(1); }
  * processor thread that follows jumps/calls and executes semaphore/reference methods (the
  * parts the CPU side waits on). Draw commands are skipped; flips are counted. */
 #define RSX_LOCAL      RSX_LOCAL_BASE   /* RSX local memory (sizes in rsx.h) */
-static uint32_t rsx_local_size(void) {   /* what the game may use: 377 MB (rsx.h); MNR_VRAM=249: as on the console */
-    static uint32_t n; if (!n) { const char *e = getenv("MNR_VRAM"); uint32_t mb = e ? (uint32_t)atoi(e) : 377; if (mb < 249 || mb > 377) mb = 377; n = mb << 20; printf("[gcm] %u MB of video memory for the game\n", mb); }
-    return n;
-}
+#define RSX_LOCAL_SIZE (505u << 20)   /* what the game may use */
 #define GCM_LABELS     0x0E000000u   /* 256 labels x 16 bytes */
 #define GCM_CONTROL    0x0E010000u   /* CellGcmControl {put, get, ref} */
 #define GCM_CONTEXT    0x0E010100u   /* CellGcmContextData {begin, end, current, callback} */
@@ -1414,7 +1411,7 @@ static void gcm_init_body(ctx_t *c) {   /* _cellGcmInitBody(CellGcmContextData *
 static void gcm_get_configuration(ctx_t *c) {   /* CellGcmConfig* */
     uint32_t p = ARG32(0);
     st_u32(p + 0, RSX_LOCAL); st_u32(p + 4, gcm_io_base);
-    st_u32(p + 8, rsx_local_size()); st_u32(p + 12, gcm_io_size);
+    st_u32(p + 8, RSX_LOCAL_SIZE); st_u32(p + 12, gcm_io_size);
     st_u32(p + 16, 650000000); st_u32(p + 20, 500000000);
     RET(0);
 }
@@ -1645,8 +1642,8 @@ static void gcm_set_flip_command(ctx_t *c) {   /* _cellGcmSetFlipCommand(ctx, id
             t.r[3] = ld_u32(0x1478268 + 84); uint32_t tex = 0; if ((int32_t)t.r[3] != -1) { call_guest(&t, 0x1fc29c); tex = (uint32_t)t.r[3]; }
             uint32_t vp = 0x14384c4, fr = 0; for (uint32_t e = ld_u32(vp + 52); e != vp + 48 && fr < 100000; e = ld_u32(e + 4)) fr++;
             float b1, b2, all; uint32_t bo = 0x1476c84, u; u = ld_u32(bo + 24); memcpy(&b1, &u, 4); u = ld_u32(bo + 28); memcpy(&b2, &u, 4); u = ld_u32(bo + 32); memcpy(&all, &u, 4);
-            printf("[budget] bars %.3f %.3f overall %.3f | props %u used %u free | sections %u of %u | textures %u free | video blocks %u of %u free | animated %u\n",
-                   b1, b2, all, used, left, sb, sa, tex, fr, ld_u32(vp + 72), ld_u32(bo + 40));
+            printf("[budget] bars %.3f %.3f overall %.3f | props %u used %u free | sections %u of %u | textures %u free | video blocks %u of %u free, %u bytes free | animated %u\n",
+                   b1, b2, all, used, left, sb, sa, tex, fr, ld_u32(vp + 72), ld_u32(vp + 16), ld_u32(bo + 40));
         }
     }
     {   /* MNR_DUMPMEM=<flip>:<hex addr>:<hex len>[;...]: debug dump of guest memory at that flip */
@@ -6017,11 +6014,11 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * MNR_AUTOPRESS stays quiet.
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
  * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
- * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). */
+ * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). "lsu" "lsd" "lsl" "lsr" hold player 1's left stick. */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
-       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192 };
+       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192, SC_LU = 1 << 16, SC_LD = 1 << 17, SC_LL = 1 << 18, SC_LR = 1 << 19 };
 static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
 static volatile int freecam_toggle_req;     /* the script's "cam" fired */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
@@ -6039,7 +6036,7 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
                 static const struct { const char *nm; unsigned bit; } cams[] = {
                     {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
                     {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST},
-                    {"pshot", FC_PSHOT}};
+                    {"pshot", FC_PSHOT}, {"lsu", SC_LU}, {"lsd", SC_LD}, {"lsl", SC_LL}, {"lsr", SC_LR}};
                 int is_cam = 0;
                 for (unsigned k = 0; k < sizeof cams / sizeof cams[0]; k++) if (!strcmp(t, cams[k].nm)) { ev[n].cam |= cams[k].bit; is_cam = 1; }
                 if (is_cam) continue;
@@ -6237,6 +6234,10 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
         else if (t >= 1500 && t < 1700) d2 |= 0x40;
     }
     xi_pad_t xp; int xi = xinput_port(0, &xp);
+    if (freecam_script >> 16) {   /* the script holds the left stick */
+        unsigned v = freecam_script; if (!xi) { memset(&xp, 0, sizeof xp); xi = 1; }
+        xp.ly = (int16_t)(v & SC_LU ? 32767 : v & SC_LD ? -32767 : 0); xp.lx = (int16_t)(v & SC_LR ? 32767 : v & SC_LL ? -32767 : 0);
+    }
     input_state_t js; int jy = input_read(0, &js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
     pad_write(d, d1, d2, xi ? &xp : NULL, jy ? &js : NULL);
     RET(0);
@@ -7400,6 +7401,13 @@ static void crash_handler(const plat_fault_t *f) {
                 (unsigned long long)crash_ctx->r[1], (unsigned long long)crash_ctx->r[2], (unsigned long long)crash_ctx->r[3],
                 (unsigned long long)crash_ctx->r[4], (unsigned long long)crash_ctx->r[5],
                 (unsigned long long)crash_ctx->lr, (unsigned long long)crash_ctx->ctr);
+        fprintf(stderr, "\n    game call stack:");   /* back chain: the caller's frame at sp, its return address 16 above that */
+        uint32_t sp = (uint32_t)crash_ctx->r[1];
+        for (int n = 0; n < 24 && sp >= 0x10000 && sp < 0x40000000u && !(sp & 15); n++) {
+            uint32_t up = (uint32_t)ld_u64(sp);
+            if (up <= sp || up - sp > 0x100000) break;
+            fprintf(stderr, " %08x", (uint32_t)ld_u64(up + 16)); sp = up;
+        }
     }
     fprintf(stderr, "\n");
     log_drain();   /* the process ends right after this: without the wait, reports stopped mid-line */
@@ -7773,9 +7781,21 @@ static int guest_main(int argc, char **argv) {
  * per line: <byte|be16|be32|bef32> <hex address> <value>; '#' starts a comment, so a patch is turned off by
  * commenting it out. Patches to code (below G_TEXT_END) can't apply at run time: the code is recompiled
  * ahead of time. */
+/* The track studio's budget bar shows how full the game's own memory pools are (0x393968), and stops at a full one. A PC has
+ * memory to spare, so tracks may hold twice as much as on the PS3: track sections 48 MB (24), props +20 MB, textures 128 MB
+ * (64) and 1500 animated props (750; both in hooks_v111.txt), with the main arena grown to fit. Races and downloaded tracks
+ * use the same pools, so every player needs them to load such a track; PS3s and versions before 2026-12-22 may run out.
+ * The values are the game's own variables, set before it starts. */
+static void track_limits_apply(void) {
+    st_u32(0x1381908, 48u << 20);                       /* the pool mapped for the RSX that holds track sections */
+    st_u32(0xF036B0, ld_u32(0xF036B0) + (20u << 20));   /* KartTrackMemPool: its size, and the part of it for small blocks */
+    st_u32(0xF036B4, ld_u32(0xF036B4) + (20u << 20));
+    st_u32(0x1547840, 200);                             /* the main arena in MB (a developer setting; 0: from the memory left, 178) */
+}
 static void apply_patch_file(const char *path);
 static void apply_patches(void) {
     char path[PLAT_PATH_MAX];
+    track_limits_apply();
     const char *e = getenv("MNR_PATCHES");
     if (e) snprintf(path, sizeof path, "%s", e); else snprintf(path, sizeof path, "%s/patches/%s", mnr_root, G_PATCH_FILE);
     apply_patch_file(path);

@@ -578,6 +578,8 @@ class Translator:
     gate_hooks = {}  # guest function entry -> host function called first; nonzero return skips the body
     native_hooks = {}   # guest function entry -> host function replacing it; the original body stays as f_<entry>_orig
 
+    imm_patches = {}   # instruction address -> (its 16-bit constant in the game, the one to use instead)
+
     def translate(self, fn):
         if fn.entry in self.hooks:
             h = self.hooks[fn.entry]
@@ -588,6 +590,10 @@ class Translator:
         a = fn.entry
         while a < fn.end:
             w = self.img.u32(a)
+            if a in self.imm_patches:
+                old, new = self.imm_patches[a]
+                if (w & 0xFFFF) != old: sys.exit(f'hooks: {a:x} holds {w & 0xFFFF:#x}, not {old:#x}')
+                w = (w & ~0xFFFF) | new
             if w is None:
                 break
             op = bits(w, 0, 5)
@@ -756,13 +762,15 @@ def main():
 
     tr = Translator(img, funcs, stub_names)
     hooks_path = os.environ.get('MNR_HOOKS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hooks.txt')   # per build: hooks_v100.txt / hooks_v111.txt
-    if os.path.exists(hooks_path):   # lines: <hex address> <host function> [pre|gate] [# comment]
+    if os.path.exists(hooks_path):   # lines: <hex address> <host function> [pre|gate|native] [# comment]; or <hex address> <old>:<new> imm
         for line in open(hooks_path):
             parts = line.split('#', 1)[0].split()
             if len(parts) >= 3 and parts[2] == 'pre':
                 tr.pre_hooks[int(parts[0], 16)] = parts[1]
             elif len(parts) >= 3 and parts[2] == 'gate':
                 tr.gate_hooks[int(parts[0], 16)] = parts[1]
+            elif len(parts) >= 3 and parts[2] == 'imm':   # <instruction> <constant>:<new constant> imm
+                tr.imm_patches[int(parts[0], 16)] = tuple(int(v, 0) & 0xFFFF for v in parts[1].split(':'))
             elif len(parts) >= 3 and parts[2] == 'native':
                 tr.native_hooks[int(parts[0], 16)] = parts[1]
             elif len(parts) >= 2:
