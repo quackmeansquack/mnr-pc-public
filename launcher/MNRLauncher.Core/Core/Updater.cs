@@ -185,33 +185,9 @@ public static class Updater
         try
         {
             await Download(h, a.Repo, asset.Id, tmp, asset.Size, null, ct);
-            var bytes = await File.ReadAllBytesAsync(tmp, ct);
-            if (string.Equals(a.Repo, PublicRepo, StringComparison.OrdinalIgnoreCase))
-            {
-                var sig = rel.Assets.FirstOrDefault(x => x.Name == "manifest.sig") ?? throw new IOException($"Release {rel.Tag} isn't signed, so it isn't installed.");
-                await Download(h, a.Repo, sig.Id, tmp, sig.Size, null, ct);
-                if (!SignedByUs(bytes, await File.ReadAllTextAsync(tmp, ct))) throw new IOException($"Release {rel.Tag} has a wrong signature, so it isn't installed.");
-            }
-            return JsonSerializer.Deserialize<Manifest>(bytes) ?? throw new IOException("Empty manifest.");
+            return JsonSerializer.Deserialize<Manifest>(await File.ReadAllTextAsync(tmp, ct)) ?? throw new IOException("Empty manifest.");
         }
         finally { File.Delete(tmp); }
-    }
-
-    /// <summary>The public half of the key that signs releases (launcher/release_key.ps1): an RSA modulus, exponent 65537. The
-    /// private half is not on GitHub, so someone who gets into the account there can't send players an update: the manifest
-    /// holds the SHA-256 of everything that is installed, and it is only believed with this key's signature.</summary>
-    const string ReleaseKey = "zpjxSO0UwMTiZpJdZvd2jvx+WrmxbQOoMlMCogozR3wxz6+CcUXgucAZiZpntw+sw2Kj91dNEz8yaCbXEkB0ylVv9iIRMq1Qx+DcTa42hMUF5zJGCSQ5RJYIK9wu52/UaSjy/xxpyYy2+uUyDMjgiCfcZSZQPeAL/A9MU0BVZhB7BY87sln78CHo/zYIIQr45xEIPYYViXAx1gbBKw7iENof3xqqPEtXXaP0cCJs0OAjKzbeIhx8PuSq2c2g3KHmGYKdVpUoWVbMbSkS2gmeCQOe+/qqhFhkMjH7aciPcZZzditmixOScPSXxuRHF6LFNZA34J0HWOq0t/McLI5QncD/g3c5yNFjyG6r2eoOixqguCGBgFmmHuLuAVH1mKaIZ//QqRqKrMGVRP4mZVb8Pw9tZ7gDK9i3572anDfVmdy+LUCc4l/Br+Zz93vOk/9Ys5cUs4h2tIL2TJl+f7CCbSupiJGVCSeRSQRFL1nVzQL+ucPWmFmGrC0zDAvrAH+R";
-    /// <summary>Whether manifest.sig (base64, RSA PKCS#1 with SHA-256) is our signature of these bytes.</summary>
-    public static bool SignedByUs(byte[] manifest, string signature) => Signed(manifest, signature, ReleaseKey);
-    /// <summary>The same for any key (base64 modulus).</summary>
-    public static bool Signed(byte[] data, string signature, string modulus)
-    {
-        try
-        {
-            using var rsa = RSA.Create(new RSAParameters { Modulus = Convert.FromBase64String(modulus), Exponent = [1, 0, 1] });
-            return rsa.VerifyData(data, Convert.FromBase64String(signature.Trim()), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        }
-        catch (Exception e) when (e is FormatException or CryptographicException) { return false; }
     }
 
     // ---------------------------------------------------------------- comparing with the disk
