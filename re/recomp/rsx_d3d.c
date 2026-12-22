@@ -35,6 +35,7 @@
 #include "rsx_hlsl.h"
 #include "rsx_tex.h"
 #include "rsx_gpu.h"
+#include "rsx_upscale.h"
 
 uint32_t rsx_fp_addr(void);
 #define REG(m) rsx_reg(0, (m))
@@ -1713,24 +1714,35 @@ static ID3D11Buffer *blit_cb;
 /* MNR_FXAA=1: the picture is smoothed on its way to the window (FXAA: edges found by brightness contrast, blended along
  * them; about 0.2 ms at 1080p). sc.zw: the source's texel size. */
 static ID3D11PixelShader *fxaa_ps;
-static const char fxaa_ps_src[] =
-    "Texture2D t : register(t0); SamplerState s : register(s0); cbuffer C : register(b0) { float4 sc; };\n"
-    "float3 S(float2 uv) { return t.SampleLevel(s, uv, 0).rgb; }\n"
-    "float L(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }\n"
-    "float4 main(float4 pos : SV_Position, float2 uv0 : TEXCOORD0) : SV_Target {\n"
-    "  float2 uv = uv0 * sc.xy, px = sc.zw;\n"
-    "  float3 m = S(uv);\n"
-    "  float lnw = L(S(uv - px)), lne = L(S(uv + float2(px.x, -px.y))), lsw = L(S(uv + float2(-px.x, px.y))), lse = L(S(uv + px)), lm = L(m);\n"
-    "  float lmin = min(lm, min(min(lnw, lne), min(lsw, lse))), lmax = max(lm, max(max(lnw, lne), max(lsw, lse)));\n"
-    "  if (lmax - lmin < max(0.0312, lmax * 0.125)) return float4(m, 1);\n"
-    "  float2 dir = float2(-((lnw + lne) - (lsw + lse)), (lnw + lsw) - (lne + lse));\n"
-    "  float red = max((lnw + lne + lsw + lse) * (0.25 / 8.0), 1.0 / 128.0);\n"
-    "  dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + red), -8, 8) * px;\n"
-    "  float3 a = 0.5 * (S(uv + dir * (1.0 / 3.0 - 0.5)) + S(uv + dir * (2.0 / 3.0 - 0.5)));\n"
-    "  float3 b = a * 0.5 + 0.25 * (S(uv - dir * 0.5) + S(uv + dir * 0.5));\n"
-    "  float lb = L(b);\n"
-    "  return float4(lb < lmin || lb > lmax ? a : b, 1);\n"
-    "}\n";
+static const char fxaa_ps_src[] = UPS_HLSL_FXAA;
+/* MNR_UPSCALE=1 (rsxc_upscale): the picture copied at its own size (with FXAA, if on) into up_tex, brightness in alpha,
+ * then onto the window with the edge-adaptive upscale (rsx_upscale.h) */
+static ID3D11PixelShader *up_pre_ps, *up_ps;
+static ID3D11Texture2D *up_tex; static ID3D11RenderTargetView *up_rtv; static ID3D11ShaderResourceView *up_srv; static uint32_t up_w, up_h;
+static int fxaa_on(void);
+static int up_ready(uint32_t w, uint32_t h) {   /* its shaders and a w x h up_tex; 0: not possible */
+    static int bad;
+    if (bad) return 0;
+    if (!up_ps) {
+        size_t len; void *code = compile(fxaa_on() ? UPS_HLSL_PRE_FXAA : UPS_HLSL_PRE, "ps_5_0", &len);
+        if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &up_pre_ps))) up_pre_ps = NULL;
+        free(code); code = compile(UPS_HLSL_UP, "ps_5_0", &len);
+        if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &up_ps))) up_ps = NULL;
+        free(code);
+        if (!up_pre_ps || !up_ps) { bad = 1; printf("[d3d] the upscale shaders failed: MNR_UPSCALE is ignored\n"); return 0; }
+    }
+    if (up_tex && up_w == w && up_h == h) return 1;
+    if (up_srv) ID3D11ShaderResourceView_Release(up_srv);
+    if (up_rtv) ID3D11RenderTargetView_Release(up_rtv);
+    if (up_tex) ID3D11Texture2D_Release(up_tex);
+    up_tex = NULL; up_rtv = NULL; up_srv = NULL; up_w = w; up_h = h;
+    D3D11_TEXTURE2D_DESC d = {w, h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &up_tex))) { up_tex = NULL; bad = 1; }
+    else if (FAILED(ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)up_tex, NULL, &up_rtv))) { up_rtv = NULL; bad = 1; }
+    else if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)up_tex, NULL, &up_srv))) { up_srv = NULL; bad = 1; }
+    if (bad) printf("[d3d] no %ux%u texture for the upscale: MNR_UPSCALE is ignored\n", w, h);
+    return !bad;
+}
 /* CPU-drawn images (the loading screens are written straight into the display buffers) into a larger texture: the rows
  * go into a game-size texture, which is drawn stretched with bilinear filtering (nearest made 1.5x uneven and blocky).
  * r.xy keeps the filter inside the uploaded rows (the rest of the game-size texture is stale). */
@@ -2387,15 +2399,31 @@ void rsx_gpu_present(uint32_t buffer) {
     float black[4] = {0, 0, 0, 1};
     ID3D11DeviceContext_ClearRenderTargetView(ctx, back_rtv, black);
     if (srv) {
+        float tw = sc[2] > 0 ? 1.0f / sc[2] : 0, th = sc[3] > 0 ? 1.0f / sc[3] : 0;   /* its texture's size, and the picture's in it */
+        uint32_t uw = (uint32_t)(sc[0] * tw + 0.5f), uh = (uint32_t)(sc[1] * th + 0.5f); float sharp = 0;
+        int up = rsxc_upscale((float)uw, (float)uh, vw, vh, &sharp) && up_ready(uw, uh);
         upload(blit_cb, sc, 16);
         ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
         if (fxaa_on() && !fxaa_ps) { size_t len; void *code = compile(fxaa_ps_src, "ps_5_0", &len);
             if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &fxaa_ps))) fxaa_ps = NULL; free(code); }
-        ID3D11DeviceContext_PSSetShader(ctx, fxaa_on() && fxaa_ps ? fxaa_ps : blit_ps, NULL, 0);
-        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
         ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &blit_smp);
         ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 1, &blit_cb);
+        if (up) {   /* the copy with its brightness, then the window from that */
+            D3D11_VIEWPORT uvp = {0, 0, (float)uw, (float)uh, 0, 1};
+            ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &up_rtv, NULL);
+            ID3D11DeviceContext_RSSetViewports(ctx, 1, &uvp);
+            ID3D11DeviceContext_PSSetShader(ctx, up_pre_ps, NULL, 0);
+            ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
+            ID3D11DeviceContext_Draw(ctx, 3, 0);
+            ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
+            ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+            float uc[4] = {(float)uw, (float)uh, sharp, 0};
+            upload(blit_cb, uc, 16);
+            srv = up_srv;
+        }
+        ID3D11DeviceContext_PSSetShader(ctx, up ? up_ps : fxaa_on() && fxaa_ps ? fxaa_ps : blit_ps, NULL, 0);
+        ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
         ID3D11DeviceContext_Draw(ctx, 3, 0);
     }
     draw_osk(vp);
