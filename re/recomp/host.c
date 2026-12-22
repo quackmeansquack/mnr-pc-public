@@ -1322,13 +1322,18 @@ static int gcm_thread(void *p) {
     /* get is kept here and published to the control block only when the processor catches up with put, before a
      * semaphore wait, and every 64 packets: storing it after every packet shared a cache line with the game's put
      * writes (the two threads kept taking the line from each other) */
-    uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
+    uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0, put = get;
     int64_t idle_since = 0;
     for (;;) {
         RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
-        { uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g; }   /* get set from outside (a ring reset): follow it */
-        uint32_t put = ld_u32(GCM_CONTROL);
-        if (get != pub && (get == put || !(++packets & 63))) st_u32(GCM_CONTROL + 4, pub = get);
+        /* The control block is read when the processor has caught up with the put it knows, and every 64 packets: the game
+         * writes put all the time, so reading it for every packet meant fetching the line from the other core each time. (An
+         * old put is only ever behind the real one.) */
+        if (get == put || !(++packets & 63)) {
+            uint32_t g = ld_u32(GCM_CONTROL + 4); if (g != pub) get = pub = g;   /* get set from outside (a ring reset): follow it */
+            put = ld_u32(GCM_CONTROL);
+            if (get != pub) st_u32(GCM_CONTROL + 4, pub = get);
+        }
         {   /* new commands published: SPU jobs launched before them (their output is vertex data) must be done */
             static uint32_t last_put = 0xFFFFFFFF; static int32_t need; static int spins;
             if (put != last_put) { last_put = put; need = spu_async_launched; }
@@ -1363,6 +1368,7 @@ static int gcm_thread(void *p) {
         if ((method <= 0x0068 && method + 4 * count > 0x0068) || (cmd & 0xFFFC) == 0xFEAC) st_u32(GCM_CONTROL + 4, pub = get);   /* (a semaphore or flip wait may follow: the CPU sees how far we got) */
         /* vertex constant uploads (most of the words in a race frame): the whole packet at once */
         if (!ninc && sc == 0 && method >= 0x1F00 && method + 4 * count <= 0x1F80 && rsx_vpc_words(method, (const uint32_t *)gp(ea + 4), count)) { get += 4 + 4 * count; continue; }
+        if (!ninc && sc == 0 && rsx_plain_words(method, (const uint32_t *)gp(ea + 4), count)) { get += 4 + 4 * count; continue; }
         for (uint32_t i = 0; i < count; i++) {
             uint32_t m = ninc ? method : method + 4 * i, arg = ld_u32(ea + 4 + 4 * i);
             if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); int64_t a = plat_ticks(), b; rsx_flip(arg); b = plat_ticks(); tl_rec("rsx flip (pacing + present)", a, b, 0, 0); continue; }

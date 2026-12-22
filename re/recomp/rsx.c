@@ -382,6 +382,26 @@ void rsx_method(unsigned sc, uint32_t m, uint32_t arg) {
     }
 }
 
+/* An incrementing packet of subchannel 0 whose registers are all plain state (a write only stores the value): stored as
+ * they come, without a trip through rsx_method per word. The registers that do something: */
+static uint8_t acts[0x800 + 1]; static int acts_ready;   /* [method >> 2] */
+static void acts_init(void) {
+    static const struct { uint16_t lo, hi; } r[] = {   /* the cases of rsx_method and gcm_method (host.c) */
+        {0x0000, 0x006C}, {0x08E4, 0x08E4}, {0x0B80, 0x0BFC}, {0x17C8, 0x17C8}, {0x1800, 0x1800}, {0x1808, 0x1808}, {0x1814, 0x1818}, {0x1824, 0x1824},
+        {0x1D6C, 0x1D74}, {0x1D84, 0x1D84}, {0x1D94, 0x1D94}, {0x1E9C, 0x1E9C}, {0x1EFC, 0x1EFC}, {0x1F00, 0x1F7C}};
+    for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++) for (unsigned m = r[i].lo; m <= r[i].hi; m += 4) acts[m >> 2] = 1;
+    acts_ready = 1;
+}
+int rsx_plain_words(uint32_t method, const uint32_t *src, uint32_t count) {
+    if (method_debug_on) return 0;
+    if (!acts_ready) acts_init();
+    uint32_t w = method >> 2;
+    if (w + count > 0x800) return 0;
+    for (uint32_t k = 0; k < count; k++) if (acts[w + k]) return 0;
+    for (uint32_t k = 0; k < count; k++) reg[0][w + k] = __builtin_bswap32(src[k]);
+    return 1;
+}
+
 /* TRANSFORM_CONSTANT[] words method.. (subchannel 0, incrementing, all inside 0x1F00..0x1F7C) straight from the command
  * buffer (guest byte order), as rsx_method would one by one; 0 = not taken (a debug dump wants every method) */
 int rsx_vpc_words(uint32_t method, const uint32_t *src, uint32_t count) {

@@ -299,7 +299,7 @@ typedef struct {
     uint32_t pw, ph;      /* the D3D texture's size: w, h, or larger for the main scene at a higher resolution (res_scale) */
 } surf_t;
 #define NSURF 128
-static surf_t surfs[NSURF];
+static surf_t surfs[NSURF]; static uint32_t surf_epoch = 1;   /* surf_epoch: counts the surfaces made (surf_find) */
 static uint64_t use_clock, draw_clock;
 /* Surfaces that overlap in memory, written back oldest-drawn first so the newest rendering ends up in guest memory, as
  * on the console. In array order a stale 128x128 avatar target inside a newer 256x256 one was written back last and
@@ -570,7 +570,13 @@ static surf_t *surf_find(uint32_t addr, int depth) {   /* (looked up for every t
     unsigned h = ((addr >> 8) ^ (addr >> 17) ^ (unsigned)depth) & 511;
     surf_t *c = &surfs[last[h]];
     if (c->tex && c->addr == addr && c->depth == (uint32_t)depth) return c;
+    /* most textures are no surface at all, and said so by comparing all of them, twice per texture of every draw:
+     * remember that until a surface is made */
+    static struct { uint32_t addr, epoch; } none[2][1024];
+    unsigned k = ((addr >> 7) ^ (addr >> 17)) & 1023;
+    if (none[depth != 0][k].epoch == surf_epoch && none[depth != 0][k].addr == addr) return NULL;
     for (int i = 0; i < NSURF; i++) if (surfs[i].tex && surfs[i].addr == addr && surfs[i].depth == (uint32_t)depth) { last[h] = (uint8_t)i; return &surfs[i]; }
+    none[depth != 0][k].addr = addr; none[depth != 0][k].epoch = surf_epoch;
     return NULL;
 }
 static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, uint32_t h, uint32_t pitch, uint32_t aax, uint32_t aay, int swizzled) {
@@ -583,6 +589,7 @@ static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, 
         for (int i = 0; i < NSURF; i++) { if (!surfs[i].tex) { victim = &surfs[i]; break; } if (surfs[i].last_use < victim->last_use) victim = &surfs[i]; }
         if (victim->tex) { wb_why = 4; surf_writeback(victim); surf_free(victim); }
         s = victim;
+        surf_epoch++;
         s->addr = addr; s->depth = depth; s->rsx_fmt = rsx_fmt; s->w = w; s->h = h; s->pitch = pitch; s->aa_x = aax; s->aa_y = aay; s->swizzled = swizzled;
         rsxc_target_size(w, h, swizzled, &s->pw, &s->ph);   /* larger or smaller for the main scene (MNR_RESOLUTION, MNR_GAME_AA) */
         D3D11_TEXTURE2D_DESC d = {s->pw, s->ph, 1, 1, 0, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
@@ -1355,7 +1362,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     const uint32_t *tri_idx = rsxc_idx;
     if (!count) { droplog("no elements", prim, nelems, 0); return 1; }
     uint32_t lo = 0xFFFFFFFF, hi = 0;
-    for (uint32_t i = 0; i < count; i++) { if (tri_idx[i] < lo) lo = tri_idx[i]; if (tri_idx[i] > hi) hi = tri_idx[i]; }
+    rsxc_idx_range(tri_idx, count, &lo, &hi);
     if (hi - lo > 4u << 20) { droplog("index range", prim, nelems, hi - lo); return 1; }
 
     draw_cb_t dc; rsxc_vtx_t vl;

@@ -439,6 +439,14 @@ uint32_t rsxc_to_list(unsigned prim, const uint32_t *e, uint32_t n, int *topo) {
     return 0;
 }
 
+/* (its own loop over locals, so the compiler does it 4 or 8 at a time: 6% of the RSX thread one by one) */
+void rsxc_idx_range(const uint32_t *idx, uint32_t n, uint32_t *lo, uint32_t *hi) {
+    uint32_t a = 0xFFFFFFFF, b = 0;
+#pragma clang loop vectorize(enable) interleave(enable)
+    for (uint32_t i = 0; i < n; i++) { uint32_t v = idx[i]; a = v < a ? v : a; b = v > b ? v : b; }
+    *lo = a; *hi = b;
+}
+
 /* ------------------------------------------------------------------ fragment program decode cache */
 /* Decoding every draw's program field by field showed in race profiles (13% of the RSX thread). The game copies each
  * program into a ring before drawing (a new address nearly every draw) and rewrites its inline constants, so the cache is

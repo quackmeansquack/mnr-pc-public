@@ -26,6 +26,7 @@ extern long rsx_rg_caller_n[16];
 void rsx_ww_kick(long frame);
 
 void rsx_method(unsigned subchannel, uint32_t method, uint32_t arg);
+int rsx_plain_words(uint32_t method, const uint32_t *src, uint32_t count);   /* a packet of registers that only hold state (0: not taken) */
 int rsx_vpc_words(uint32_t method, const uint32_t *src, uint32_t count);   /* a packet of vertex constants at once (0: not taken) */
 void rsx_flip(uint32_t buffer);
 void rsx_present(uint32_t buffer);

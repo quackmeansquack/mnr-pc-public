@@ -141,7 +141,7 @@ typedef struct {
     int lazy_hits;        /* consecutive syncs after which the CPU touched it: written back eagerly then */
 } surf_t;
 #define NSURF 128
-static surf_t surfs[NSURF];
+static surf_t surfs[NSURF]; static uint32_t surf_epoch = 1;   /* surf_epoch: counts the surfaces made (surf_find) */
 static uint64_t use_clock, draw_clock, uid_clock;
 static int wb_sort(surf_t **v, int n) {
     for (int i = 1; i < n; i++) { surf_t *x = v[i]; int j = i - 1; while (j >= 0 && v[j]->drawn_at > x->drawn_at) { v[j + 1] = v[j]; j--; } v[j + 1] = x; }
@@ -626,7 +626,13 @@ static surf_t *surf_find(uint32_t addr, int depth) {
     unsigned h = ((addr >> 8) ^ (addr >> 17) ^ (unsigned)depth) & 511;
     surf_t *c = &surfs[last[h]];
     if (c->im.img && c->addr == addr && c->depth == (uint32_t)depth) return c;
+    /* most textures are no surface at all, and said so by comparing all of them, twice per texture of every draw:
+     * remember that until a surface is made */
+    static struct { uint32_t addr, epoch; } none[2][1024];
+    unsigned k = ((addr >> 7) ^ (addr >> 17)) & 1023;
+    if (none[depth != 0][k].epoch == surf_epoch && none[depth != 0][k].addr == addr) return NULL;
     for (int i = 0; i < NSURF; i++) if (surfs[i].im.img && surfs[i].addr == addr && surfs[i].depth == (uint32_t)depth) { last[h] = (uint8_t)i; return &surfs[i]; }
+    none[depth != 0][k].addr = addr; none[depth != 0][k].epoch = surf_epoch;
     return NULL;
 }
 static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, uint32_t h, uint32_t pitch, uint32_t aax, uint32_t aay, int swizzled) {
@@ -639,6 +645,7 @@ static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, 
         for (int i = 0; i < NSURF; i++) { if (!surfs[i].im.img) { victim = &surfs[i]; break; } if (surfs[i].last_use < victim->last_use) victim = &surfs[i]; }
         if (victim->im.img) { wb_why = 4; surf_writeback(victim); surf_free(victim); }
         s = victim;
+        surf_epoch++;
         s->addr = addr; s->depth = (uint32_t)depth; s->rsx_fmt = rsx_fmt; s->w = w; s->h = h; s->pitch = pitch; s->aa_x = aax; s->aa_y = aay; s->swizzled = (uint32_t)swizzled;
         rsxc_target_size(w, h, swizzled, &s->pw, &s->ph);   /* MNR_RESOLUTION, MNR_GAME_AA: the main scene's targets (1280x720, 2560x720 with AA) (rsx_gpu_common.c) */
         s->uid = ++uid_clock;
@@ -1403,7 +1410,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     if (!count) { droplog("no elements", prim, nelems, 0); return 1; }
     if (tp == RSXC_TOPO_POINTS && !vk.maint5) { droplog("points", prim, nelems, 0); return 1; }   /* (point size: needs maintenance5) */
     uint32_t lo = 0xFFFFFFFF, hi = 0;
-    for (uint32_t i = 0; i < count; i++) { if (tri_idx[i] < lo) lo = tri_idx[i]; if (tri_idx[i] > hi) hi = tri_idx[i]; }
+    rsxc_idx_range(tri_idx, count, &lo, &hi);
     if (hi - lo > 4u << 20) { droplog("index range", prim, nelems, hi - lo); return 1; }
 
     /* textures first: uploads, copies and write-backs must come before the render pass */
