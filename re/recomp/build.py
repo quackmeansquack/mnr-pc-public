@@ -150,8 +150,9 @@ def x86_cpu_flags():
     """-march for the compiler. Zig's clang (the Linux kit) knows no x86-64-v2 and takes -mtune=haswell as the CPU to build
     for: every Linux build until 2026-12-21 needed a Haswell (2013) and died of an illegal instruction on anything older."""
     global _ZIG
+    if _ZIG is None and TARGET != 'linux': _ZIG = False   # (only that kit; an ARM Mac's clang, asked without the -target, knows no x86 at all)
     if _ZIG is None:
-        r = subprocess.run([CC, '-march=x86-64-v2', '-E', '-x', 'c', '-'], input='', capture_output=True, text=True)
+        r = subprocess.run([CC, *CFLAGS, '-march=x86-64-v2', '-E', '-x', 'c', '-'], input='', capture_output=True, text=True)
         _ZIG = r.returncode != 0
     return ['-mcpu=' + MARCH.replace('-', '_')] if _ZIG else [f'-march={MARCH}', '-mtune=haswell']
 
