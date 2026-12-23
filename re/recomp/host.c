@@ -4024,11 +4024,43 @@ void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateLi
     else { shuffle_off_armed = 1; shuffle_off_screen = screen; shuffle_off_new_round(); }
     static int nlog; if (nlog++ < 4) printf("[shuffle] %s race setup 0x%08x: Track Shuffle row (current %u)\n", online ? "online" : "offline", screen, ld_u32(shuffle_val));
 }
+/* Hearted Tracks: the favorites a player sets in the game (up to 256 creation ids at *(0xF035A0) + 0x61C, tracks, karts and
+ * characters alike) are kept in the save and never sent, so the server had no hearted tracks for anyone. The list goes
+ * to PLGarage (mnrpc/shuffle/favorites) under a random number made at each start; the requests for tracks carry that
+ * number (online in the pool word's upper bits). A server that doesn't know the request gets the plain pool. */
+enum { FAV_NONE, FAV_SENDING, FAV_SENT, FAV_FAILED };
+static volatile int fav_state;
+static uint32_t fav_ids[256], fav_n, fav_list;
+static int so_server(char *buf, size_t n);
+static int fav_send(void *arg) {
+    (void)arg;
+    char srv[64], path[3400]; size_t o = (size_t)snprintf(path, sizeof path, "/mnrpc/shuffle/favorites?list=%u&ids=", fav_list);
+    for (uint32_t i = 0; i < fav_n; i++) o += (size_t)snprintf(path + o, sizeof path - o, "%s%u", i ? "," : "", fav_ids[i]);
+    uint8_t *b = NULL; int n = so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1; free(b);
+    printf("[shuffle] %u favorite(s) %s\n", fav_n, n > 0 ? "sent to the server" : "not sent (no answer)");
+    fav_state = n > 0 ? FAV_SENT : FAV_FAILED;
+    return 0;
+}
+static void fav_update(void) {   /* on the game thread: sends the list if it isn't there yet or has changed */
+    uint32_t base = ld_u32(0x00F035A0u), ids[256], n = 0;
+    if (!base || fav_state == FAV_SENDING) return;
+    for (uint32_t i = 0; i < 256; i++) { uint32_t v = ld_u32(base + 0x61C + 4 * i); if (v) ids[n++] = v; }
+    if (fav_state == FAV_SENT && n == fav_n && !memcmp(ids, fav_ids, 4 * n)) return;
+    if (!fav_list) { fav_list = (uint32_t)(plat_filetime_now() * 2654435761u ^ (uint32_t)(uintptr_t)&base * 40503u) & 0x0FFFFFFFu; if (!fav_list) fav_list = 1; }
+    memcpy(fav_ids, ids, 4 * n); fav_n = n; fav_state = FAV_SENDING;
+    if (!plat_thread_create(NULL, fav_send, NULL, 1 << 20, 0)) fav_state = FAV_FAILED;
+}
+static uint32_t fav_wait(int ms) {   /* the list's number once the server has it, 0 if it doesn't answer in time */
+    for (; fav_state == FAV_SENDING && ms > 0; ms -= 10) plat_sleep_ms(10);
+    return fav_state == FAV_SENT ? fav_list : 0;
+}
 void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEventSettingsUpdate (this, settings 0x14C) */
     uint32_t ev = ARG32(1);
     if (!ev) return;
     uint32_t pool = (shuffle_armed && shuffle_val) ? ld_u32(shuffle_val) : 0;
-    st_u32(ev + 0x78, pool <= 4 ? pool : 0);
+    uint32_t list = 0;
+    if (pool == 2) { fav_update(); list = fav_wait(3000); }
+    st_u32(ev + 0x78, pool <= 4 ? pool | list << 3 : 0);
     if (pool) { static int nlog; if (nlog++ < 8) printf("[shuffle] event settings sent with Track Shuffle pool %u (track %u)\n", pool, ld_u32(ev + 0x40)); }
 }
 
@@ -4071,13 +4103,14 @@ static int so_server(char *buf, size_t n) {   /* PLGarage on the launcher's serv
 static int so_fetch(void *arg) {
     (void)arg;
     char srv[64], user[200] = "", path[512];
+    uint32_t list = so_pool == 2 ? fav_wait(5000) : 0;
     const char *u = getenv("MNR_NP_ID");
     for (size_t i = 0, o = 0; u && u[i] && o + 4 < sizeof user; i++) {
         unsigned char ch = (unsigned char)u[i];
         if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.') user[o++] = (char)ch;
         else o += (size_t)snprintf(user + o, sizeof user - o, "%%%02X", ch);
     }
-    snprintf(path, sizeof path, "/mnrpc/shuffle/next?user=%s&pool=%u&track=%u&dlc=%d", user, so_pool, so_hint, so_has_dlc());
+    snprintf(path, sizeof path, "/mnrpc/shuffle/next?user=%s&pool=%u&track=%u&dlc=%d&list=%u", user, so_pool, so_hint, so_has_dlc(), list);
     uint8_t *b = NULL;
     int n = so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
     uint32_t id = 0; so_name[0] = 0;
@@ -4096,6 +4129,7 @@ static int so_fetch(void *arg) {
 }
 static void so_fetch_start(void) {
     if (so_state != SO_IDLE) return;
+    if (so_pool == 2) fav_update();
     so_state = SO_FETCHING;
     if (!plat_thread_create(NULL, so_fetch, NULL, 1 << 20, 0)) so_state = SO_NONE;
 }

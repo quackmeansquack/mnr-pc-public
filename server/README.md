@@ -116,6 +116,7 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    cd ~/srv/Bombd && git apply ~/srv/mnr/bombd/extra-race-modes.patch
    git apply ~/srv/mnr/bombd/coming-attractions-booth.patch
    git apply ~/srv/mnr/bombd/track-shuffle.patch
+   git apply ~/srv/mnr/bombd/shuffle-series-fixes.patch
    dotnet publish Bombd -c Release -o ~/srv/bombd-app
    ```
    The DATA folder is in your own game copy, where the launcher set the game up.

@@ -128,6 +128,27 @@ def compile_one(src, opt, lto):
     return src, p.returncode, p.stderr
 
 
+def free_memory():
+    """Memory programs can still get, in bytes (0: unknown)."""
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            m = (ctypes.c_uint64 * 8)(); m[0] = 64   # MEMORYSTATUSEX: length + load, total, available, ...
+            return m[2] if ctypes.windll.kernel32.GlobalMemoryStatusEx(m) else 0
+        if sys.platform == 'darwin':
+            return int(subprocess.run(['sysctl', '-n', 'hw.memsize'], capture_output=True, text=True).stdout) // 2
+        return next(int(l.split()[1]) * 1024 for l in open('/proc/meminfo') if l.startswith('MemAvailable:'))
+    except Exception:
+        return 0
+def jobs_for(jobs, base, each, what):
+    """Fewer threads at once when the memory wouldn't do for all of them: slower, but it gets there."""
+    free = free_memory()
+    n = max(1, min(jobs, int((free - base) // each))) if free else jobs
+    if n < jobs: print(f'{what}: {n} at a time instead of {jobs} ({free / 2**30:.1f} GB of memory free)', flush=True)
+    return n
+COMPILE_MEM = 650 << 20   # what the biggest files take each
+
+
 def stamp_mode(out, mode):
     """Objects built for another CPU baseline / target / PGO mode are deleted."""
     stamp = os.path.join(out, 'march.txt')
@@ -260,7 +281,7 @@ def main():
     sources = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith('.c'))
     failed = []
     print(f'[stage] compiling {len(sources)} files', flush=True)
-    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+    with concurrent.futures.ThreadPoolExecutor(jobs_for(args.jobs, 512 << 20, COMPILE_MEM, 'compiling')) as pool:
         futs = [pool.submit(compile_one, s, args.opt, args.lto) for s in sources]
         for i, fu in enumerate(concurrent.futures.as_completed(futs), 1):
             src, rc, err = fu.result()

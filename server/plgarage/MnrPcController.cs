@@ -526,7 +526,30 @@ namespace GameServer.Controllers.MnrPc
         static readonly object Lock = new();
         static string StateFile => Path.Combine(AppContext.BaseDirectory, "mnrpc.shuffle.json");
 
-        public static List<int> PoolIds(Database db, string user, int pool, int track, out string key, bool noDlc = false)
+        // The favorites players set in the game stay in its save. For Hearted Tracks the game sends their ids under a random
+        // number of its own (made anew each time it starts), and asks for tracks with that number. Kept in memory only.
+        const int MaxLists = 2000, MaxFavorites = 256;
+        static readonly Dictionary<int, (DateTime At, HashSet<int> Ids)> Lists = new();
+
+        public static int SetFavorites(int list, string ids)
+        {
+            var set = (ids ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries).Take(MaxFavorites)
+                .Select(s => int.TryParse(s, out int i) ? i : 0).Where(i => i > 0).ToHashSet();
+            lock (Lists)
+            {
+                foreach (var old in Lists.Where(l => l.Value.At < DateTime.UtcNow.AddDays(-1)).Select(l => l.Key).ToList()) Lists.Remove(old);
+                if (Lists.Count >= MaxLists && !Lists.ContainsKey(list)) Lists.Remove(Lists.MinBy(l => l.Value.At).Key);
+                Lists[list] = (DateTime.UtcNow, set);
+            }
+            return set.Count;
+        }
+
+        static List<int> Favorites(int list)
+        {
+            lock (Lists) return list != 0 && Lists.TryGetValue(list, out var l) ? l.Ids.ToList() : new List<int>();
+        }
+
+        public static List<int> PoolIds(Database db, string user, int pool, int track, out string key, bool noDlc = false, int list = 0)
         {
             key = $"{user.ToLowerInvariant()}|{pool}";
             var tracks = db.PlayerCreations.Where(c => c.IsMNR && c.Platform == Platform.PS3 && c.Type == PlayerCreationType.TRACK
@@ -538,7 +561,9 @@ namespace GameServer.Controllers.MnrPc
                 case PoolAll: break;
                 case PoolHeartedTracks:
                     var hearted = db.HeartedPlayerCreations.Where(h => h.UserId == uid).Select(h => h.HeartedPlayerCreationId);
-                    tracks = tracks.Where(c => hearted.Contains(c.PlayerCreationId));
+                    var favorites = Favorites(list);
+                    if (uid == 0 && favorites.Count == 0) return new List<int>();
+                    tracks = tracks.Where(c => hearted.Contains(c.PlayerCreationId) || favorites.Contains(c.PlayerCreationId));
                     break;
                 case PoolHeartedCreators:
                     var creators = db.HeartedProfiles.Where(h => h.UserId == uid && h.IsMNR).Select(h => h.HeartedUserId);
@@ -551,13 +576,13 @@ namespace GameServer.Controllers.MnrPc
                     break;
                 default: return new List<int>();
             }
-            if (uid == 0 && pool != PoolAll && pool != PoolCreator) return new List<int>();
+            if (uid == 0 && pool == PoolHeartedCreators) return new List<int>();
             return tracks.Select(c => c.PlayerCreationId).ToList();
         }
 
-        public static List<(int Id, string Name)> Next(Database db, string user, int pool, int track, int count, bool noDlc = false)
+        public static List<(int Id, string Name)> Next(Database db, string user, int pool, int track, int count, bool noDlc = false, int list = 0)
         {
-            var ids = PoolIds(db, user, pool, track, out string key, noDlc);
+            var ids = PoolIds(db, user, pool, track, out string key, noDlc, list);
             if (ids.Count == 0) return new();
             var inPool = new HashSet<int>(ids);
             var picked = new List<int>();
@@ -684,15 +709,15 @@ namespace GameServer.Controllers.MnrPc
         /// <summary>Track Shuffle, for Bombd (answered on the server itself only): GET /mnrpc/shuffle?user=&lt;name&gt;&amp;pool=
         /// 1..4&amp;track=&lt;id&gt;&amp;count=10. The next tracks of the user's pool, in a random order that doesn't repeat a
         /// track until the pool has run out (per user and pool, MnrPcShuffle). Pools: 1 every community track, 2 the
-        /// tracks the user has hearted, 3 tracks by the players the user has hearted, 4 tracks by the creator of
+        /// tracks the user has hearted (and the favorites in <paramref name="list"/>), 3 tracks by the players the user has hearted, 4 tracks by the creator of
         /// <paramref name="track"/> (the track the host picked). An empty list when the pool has no tracks.</summary>
         [HttpGet]
         [Route("mnrpc/shuffle")]
-        public IActionResult Shuffle(string user, int pool, int track = 0, int count = 10)
+        public IActionResult Shuffle(string user, int pool, int track = 0, int count = 10, int list = 0)
         {
             if (!FromHere(HttpContext)) return NotFound();
             count = Math.Clamp(count, 1, 10);
-            return Json(MnrPcShuffle.Next(database, user ?? "", pool, track, count).Select(t => new { id = t.Id, name = t.Name }));
+            return Json(MnrPcShuffle.Next(database, user ?? "", pool, track, count, list: list).Select(t => new { id = t.Id, name = t.Name }));
         }
 
         /// <summary>Track Shuffle offline, for the PC game: GET /mnrpc/shuffle/next?user=&lt;name&gt;&amp;pool=1..4&amp;track=&lt;id&gt;:
@@ -701,10 +726,20 @@ namespace GameServer.Controllers.MnrPc
         /// doesn't own (DRM), and the game then asks for the next. ?dlc=0 leaves them out.</summary>
         [HttpGet]
         [Route("mnrpc/shuffle/next")]
-        public IActionResult ShuffleNext(string user, int pool, int track = 0, int dlc = 1)
+        public IActionResult ShuffleNext(string user, int pool, int track = 0, int dlc = 1, int list = 0)
         {
-            var t = MnrPcShuffle.Next(database, user ?? "", pool, track, 1, noDlc: dlc == 0);
+            var t = MnrPcShuffle.Next(database, user ?? "", pool, track, 1, noDlc: dlc == 0, list: list);
             return t.Count == 0 ? Json(new { }) : Json(new { id = t[0].Id, name = t[0].Name });
+        }
+
+        /// <summary>Track Shuffle's Hearted Tracks: the favorites set in the game, sent by the PC game before a shuffled race:
+        /// GET /mnrpc/shuffle/favorites?list=&lt;the game's random number&gt;&amp;ids=1,2,3 (at most 256).</summary>
+        [HttpGet]
+        [Route("mnrpc/shuffle/favorites")]
+        public IActionResult ShuffleFavorites(int list, string ids)
+        {
+            if (list <= 0) return BadRequest("no list");
+            return Json(new { favorites = MnrPcShuffle.SetFavorites(list, ids) });
         }
 
         [HttpGet]

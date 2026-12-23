@@ -1,0 +1,90 @@
+--- a/Bombd/Core/SimServer.cs
++++ b/Bombd/Core/SimServer.cs
+@@ -61,6 +61,8 @@
+     private GenericSyncObject<SeriesInfo>? _seriesInfo;
+     // MNR PC: Track Shuffle: the host's settings (with the pool) and name, while the room shuffles
+     private EventSettings? _shuffleHost;
++    // MNR PC: the karts of the race that just ended, first to last (a series' points)
++    private List<uint> _finishOrder = [];
+     private string _shuffleUser = string.Empty;
+     
+     public SimServer(ServerType type, GameRoom room, int owner, bool isRanked, bool isSeries)
+@@ -1734,6 +1736,7 @@
+         BombdServer.Comms.NotifyEventFinished(_raceSettings.Value.CreationId, stats, IsModNation, gameType, IsRanked);
+         
+         string xml = EventResult.Serialize(_eventResults);
++        _finishOrder = _eventResults.Select(r => r.OwnerUid).ToList();
+         _eventResults.Clear();
+ 
+         Logger.LogDebug<SimServer>("Finishing event with XML:\n" + xml);
+@@ -1743,12 +1746,17 @@
+ 
+     private string FinalizeSeriesResults()
+     {
+-        var racers = _players.Where(p => !p.IsSpectator).OrderBy(p => p.Score).ToList();
++        // PC build: by the race's results. (GamePlayer.Score is never set, so this gave the points in joining order.)
++        // Players who finished come before those who didn't, and a player without a result comes last.
++        int Place(GamePlayer p) => _finishOrder.IndexOf(p.State.NameUid) is >= 0 and var at ? at : int.MaxValue;
++        var racers = _players.Where(p => !p.IsSpectator)
++            .OrderBy(p => p.HasFinishedRace ? 0 : 1).ThenBy(Place).ToList();
+         for (int i = 0; i < racers.Count; ++i)
+         {
+             racers[i].Points = RaceConstants.SeriesPoints[i];
+             racers[i].TotalPoints += RaceConstants.SeriesPoints[i];
+         }
++        Logger.LogInfo<SimServer>($"Series points: {string.Join(", ", racers.Select(p => $"{p.Username} +{p.Points} = {p.TotalPoints}"))}");
+ 
+         var results = racers.OrderByDescending(p => p.TotalPoints).Select((p, i) => new SeriesResult
+         {
+@@ -1988,6 +1996,9 @@
+                                     break;
+                                 case Destination.NextSeriesRace:
+                                     Logger.LogDebug<SimServer>($"Starting next series event!");
++                                    // PC build: the AI and the grid were cleared after the last race; without this only
++                                    // a series' first race had AI
++                                    UpdateRaceSetup();
+                                     StartEvent();
+                                     break;
+                             }
+--- a/Bombd/Core/WebApiManager.cs
++++ b/Bombd/Core/WebApiManager.cs
+@@ -134,7 +134,7 @@
+     /// race type, AI, players). Null when the pool has no tracks or the server doesn't answer.</summary>
+     public static SeriesInfo? GetShuffleSeries(string user, EventSettings host)
+     {
+-        string json = MakeRequest($"{BombdConfig.Instance.ApiURL}/mnrpc/shuffle?user={Uri.EscapeDataString(user)}&pool={host.ShufflePool}&track={host.CreationId}&count={SeriesInfo.MaxEvents}");
++        string json = MakeRequest($"{BombdConfig.Instance.ApiURL}/mnrpc/shuffle?user={Uri.EscapeDataString(user)}&pool={host.ShufflePool}&track={host.CreationId}&count={SeriesInfo.MaxEvents}&list={host.ShuffleList}");
+         if (string.IsNullOrEmpty(json)) return null;
+         var info = new SeriesInfo(Platform.ModNation);
+         try
+@@ -150,7 +150,7 @@
+                     RaceType = host.RaceType, KartSpeed = host.KartSpeed, NumLaps = host.NumLaps, AiEnabled = host.AiEnabled,
+                     OwnerNetcodeUserId = host.OwnerNetcodeUserId, Private = host.Private, IsRanked = host.IsRanked,
+                     MinHumans = host.MinHumans, MaxHumans = host.MaxHumans, KartParkHome = host.KartParkHome,
+-                    CareerEventIndex = host.CareerEventIndex, SeriesEventIndex = info.Events.Count, ShufflePool = host.ShufflePool,
++                    CareerEventIndex = host.CareerEventIndex, SeriesEventIndex = info.Events.Count, ShufflePool = host.ShufflePool, ShuffleList = host.ShuffleList,
+                 });
+             }
+         }
+--- a/Bombd/Types/Network/Objects/EventSettings.cs
++++ b/Bombd/Types/Network/Objects/EventSettings.cs
+@@ -43,6 +43,8 @@
+     // MNR PC: Track Shuffle (0 off, 1 all tracks, 2 hearted tracks, 3 hearted creators' tracks, 4 the picked track's
+     // creator), sent by the PC game's race setup in the event settings' unused word at 0x78. Not written back.
+     public int ShufflePool;
++    // The word's upper bits: the list of favorites the game sent to PLGarage (mnrpc/shuffle/favorites), 0 = none.
++    public int ShuffleList;
+ 
+     public EventSettings(Platform platform)
+     {
+@@ -98,7 +100,9 @@
+             Private = reader.ReadInt32() == 1; // 0x2d4
+             CareerEventIndex = reader.ReadInt32(); // 0x2d8
+             SeriesEventIndex = reader.ReadInt32(); // 0x2dc
+-            ShufflePool = reader.ReadInt32(); // 0x78: MNR PC Track Shuffle (0 in the game's own settings)
++            int shuffle = reader.ReadInt32(); // 0x78: MNR PC Track Shuffle (0 in the game's own settings)
++            ShufflePool = shuffle & 7;
++            ShuffleList = (int)((uint)shuffle >> 3);
+             MinHumans = reader.ReadInt32();
+             MaxHumans = reader.ReadInt32();
+             reader.Offset += 4;

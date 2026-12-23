@@ -648,7 +648,8 @@ int net_http_get(const char *hostport, const char *path, uint8_t **body) {
     struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port);
     if (inet_pton(AF_INET, host, &a.sin_addr) != 1 || connect(s, (struct sockaddr *)&a, sizeof a) != 0) { plat_sock_close(s); return -1; }
     sock_timeout(s, SO_RCVTIMEO, 30000);
-    char req[3000]; int n = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n", path, host);
+    char req[4096]; int n = snprintf(req, sizeof req, "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n", path, host);
+    if (n >= (int)sizeof req) { plat_sock_close(s); return -1; }
     send(s, req, n, MSG_NOSIGNAL);
     int cap = 1 << 20, got = 0; char *buf = malloc(cap);
     for (int r; got < cap && (r = RETRY_EINTR(recv(s, buf + got, cap - got, 0))) > 0; ) got += r;
