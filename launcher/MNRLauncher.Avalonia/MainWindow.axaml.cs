@@ -253,7 +253,7 @@ public partial class MainWindow : Window
         {
             var m = await Updater.FetchManifest(a);
             var root = Paths.Root;
-            Settings.LatestRelease = m.Version; Settings.LatestNotes = m.Notes; Settings.Save();
+            Settings.LatestRelease = m.Version; Settings.LatestNotes = m.AllNotes; Settings.Save();
             if (NavPlay.IsChecked == true && made.TryGetValue(NavPlay, out var pp) && pp is IRefresh play) play.Refresh();
             // a newer release than the one installed (files the game changes while playing don't count); without a record
             // of the installed release yet (older launchers), one full check of the files decides and records it

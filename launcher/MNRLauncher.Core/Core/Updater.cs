@@ -70,7 +70,11 @@ public static class Updater
     public sealed class Manifest
     {
         [JsonPropertyName("version")] public string Version { get; set; } = "";
+        /// <summary>The start of the notes as plain text: launchers up to 2026.12.23 show only this, and only a few lines fit.</summary>
         [JsonPropertyName("notes")] public string Notes { get; set; } = "";
+        /// <summary>All of the notes, in Markdown (ReleaseNotes); absent in manifests from before it.</summary>
+        [JsonPropertyName("notesFull")] public string NotesFull { get; set; } = "";
+        [JsonIgnore] public string AllNotes => NotesFull.Length > 0 ? NotesFull : Notes;
         [JsonPropertyName("packs")] public List<Pack> Packs { get; set; } = new();
         /// <summary>The Windows launcher (the only entry older launchers read).</summary>
         [JsonPropertyName("launcher")] public LauncherEntry? Launcher { get; set; }

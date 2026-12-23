@@ -606,6 +606,12 @@ sealed class CoreTests(string tmp)
             ps.Upscale = !ps.Upscale; Eq(GraphicsPresets.Current(ps)?.Name, gp.Name, $"presets: {gp.Name} reads back with the upscaling switched");
             ps.Anisotropy = ps.Anisotropy == 2 ? 4 : 2; Check(GraphicsPresets.Current(ps) == null, $"presets: {gp.Name} changed by hand is Custom");
         }
+        // release notes: GitHub's Markdown as runs of text
+        string Runs(string n) => string.Concat(ReleaseNotes.Parse(n).Select(r => (r.NewLine ? "/" : "") + (r.Bold ? $"<{r.Text}>" : r.Text)));
+        Eq(Runs("Hi.\r\n\r\n**Faster**\n- a **b** c\n"), "Hi.//<Faster>/• a <b> c", "notes: headings, lists and bold");
+        Eq(Runs("## Head\n2 ** 3\n[site](https://x.y)"), "<Head>/2 ** 3/site", "notes: # headings, a lone ** and links");
+        Eq(Runs(""), "", "notes: none");
+        Eq(System.Text.Json.JsonSerializer.Deserialize<Updater.Manifest>("{\"notes\":\"a\"}")!.AllNotes, "a", "manifest: only short notes"); Eq(System.Text.Json.JsonSerializer.Deserialize<Updater.Manifest>("{\"notes\":\"a\",\"notesFull\":\"b\"}")!.AllNotes, "b", "manifest: full notes win");
         Check(GraphicsPresets.Current(new Settings()) == null, "presets: the defaults (30 fps, 720p, full detail) are Custom");
         Eq(GameRunner.Environment(new Settings { Resolution = 540, Detail = 2 }, [])["MNR_LOW_DETAIL"], "2", "runner: detail setting");
         Check(!GameRunner.Environment(new Settings { Resolution = 100 }, []).ContainsKey("MNR_RESOLUTION"), "runner: no resolution below 360");

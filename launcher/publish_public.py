@@ -188,6 +188,19 @@ def git(*a, cwd=CLONE, check=True):
     return r.stdout.strip()
 
 
+def short_notes(notes, lines=11, width=84):
+    """The notes' start as plain text for the manifest's "notes": launchers up to 2026.12.23 show them unformatted on the Play
+    page, where about this many lines fit above the PLAY button. Newer ones read "notesFull"."""
+    plain = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', notes.replace('\r', '')).replace('**', '').strip()
+    out, used = [], 0
+    for l in plain.split('\n'):
+        n = max(1, -(-len(l) // width))
+        if used + n > lines:
+            while out and (not out[-1].strip() or not re.match(r'- |.*[.!)]$', out[-1])): out.pop()   # (no lonely heading at the end)
+            return '\n'.join(out + ['', 'The full notes are on the release page.'])
+        out.append(l); used += n
+    return '\n'.join(out)
+
 def push_in_place(repo, tok, version, notes):
     """ROOT is itself a clone of the repository (the working folder): commit and push it."""
     url = f'https://x-access-token:{tok}@github.com/{repo}.git'
@@ -296,7 +309,7 @@ def main():
         print(f'{len(src)} files in the repository source tree')
         built = {} if args.no_build else build_launchers(version, out)
         if args.mac_launchers: built.update(mac_launchers(args.mac_launchers, version))
-        manifest = {'version': version, 'notes': args.notes,
+        manifest = {'version': version, 'notes': short_notes(args.notes), 'notesFull': args.notes,
                     'packs': [{'name': 'runtime', 'files': f'({len(entries)} files)', 'release': tag, 'asset': 'runtime.zip',
                                'size': '(zip built at upload)', 'sha256': '(zip built at upload)'}]}
         launchers = {}
@@ -331,7 +344,7 @@ def main():
     if st != 201:
         sys.exit(f'Could not create the release: {draft}')
     os.makedirs(WORK, exist_ok=True)
-    manifest = {'version': version, 'notes': args.notes, 'packs': []}
+    manifest = {'version': version, 'notes': short_notes(args.notes), 'notesFull': args.notes, 'packs': []}
     if rt_changed:
         zp = os.path.join(WORK, 'runtime.zip')
         with zipfile.ZipFile(zp, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:

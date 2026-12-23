@@ -125,7 +125,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
             var root = Paths.Root;
             var p = await Task.Run(() => Updater.Compare(root, m, s => Dispatcher.UIThread.Post(() => Status.Text = s)));
             plan = p;
-            Notes.Text = m.Notes.Length > 0 ? $"Release {m.Version}: {m.Notes}" : $"Release {m.Version}";
+            Services.NotesText.Show(Notes, m.AllNotes, $"Release {m.Version}");
             if (p.UpToDate) Status.Text = "Everything is up to date.";
             else
             {

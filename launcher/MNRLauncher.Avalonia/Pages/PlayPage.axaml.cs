@@ -107,7 +107,7 @@ public partial class PlayPage : UserControl, IRefresh
         var installed = Updater.InstalledRelease(Paths.Root);
         NewsCard.IsVisible = s.LatestNotes.Length > 0;
         NewsTitle.Text = installed != null && installed != s.LatestRelease ? $"New: release {s.LatestRelease}" : $"What's new in {s.LatestRelease}";
-        NewsText.Text = s.LatestNotes;
+        Services.NotesText.Show(NewsText, s.LatestNotes);
         var problem = GameRunner.Problem();
         Problem.Text = problem ?? "";
         Problem.IsVisible = problem != null;

@@ -22,6 +22,8 @@ public partial class App : Application
             if (shot != null)
             {   // (tests) --shot <folder> [theme]: every page drawn to PNG files, then exit
                 w.ShowActivated = false; w.ShowInTaskbar = false;
+                w.WindowStartupLocation = Avalonia.Controls.WindowStartupLocation.Manual; w.Position = new PixelPoint(-30000, -30000);   // (nothing to see on the desktop)
+                if (System.Environment.GetEnvironmentVariable("MNR_SHOT_SIZE")?.Split('x') is [var sw, var sh] && int.TryParse(sw, out var iw) && int.TryParse(sh, out var ih)) { w.Width = iw; w.Height = ih; }
                 w.Opened += async (_, _) =>
                 {
                     int code = 0;

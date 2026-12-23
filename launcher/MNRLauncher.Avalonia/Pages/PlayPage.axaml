@@ -2,9 +2,9 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              x:Class="MNRLauncher.Pages.PlayPage">
     <!-- Port of the WPF PlayPage.xaml: the game's art behind a gradient, notices at the top, title + pickers + PLAY at the bottom. -->
-    <Grid>
-        <Border x:Name="Art" Opacity="0.55"/>
-        <Border>
+    <Grid RowDefinitions="*,Auto">
+        <Border x:Name="Art" Opacity="0.55" Grid.RowSpan="2"/>
+        <Border Grid.RowSpan="2">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0%,0%" EndPoint="0%,100%">
                     <GradientStop Color="#00000000" Offset="0.25"/>
@@ -13,8 +13,10 @@
             </Border.Background>
         </Border>
 
-        <!-- notices: the last session crashed; what the newest release brought -->
-        <StackPanel VerticalAlignment="Top" HorizontalAlignment="Left" Margin="40,24,40,0" MaxWidth="560">
+        <!-- notices: the last session crashed; what the newest release brought. They get the room above the title and no more:
+             the release notes scroll in what the other cards leave (long ones ran under the PLAY button) -->
+        <Grid Grid.Row="0" RowDefinitions="Auto,*" VerticalAlignment="Stretch" HorizontalAlignment="Left" Margin="40,24,40,12" MaxWidth="560" ClipToBounds="True">
+        <StackPanel Grid.Row="0">
             <Border x:Name="CrashCard" Classes="card" BorderBrush="{DynamicResource Warn}" IsVisible="False">
                 <StackPanel>
                     <TextBlock Text="The game crashed last time" FontWeight="SemiBold" FontSize="14" Foreground="{DynamicResource Warn}"/>
@@ -40,15 +42,18 @@
                     <TextBlock x:Name="OnlineText" Classes="sub" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,0"/>
                 </StackPanel>
             </Border>
-            <Border x:Name="NewsCard" Classes="card" IsVisible="False">
-                <StackPanel>
-                    <TextBlock x:Name="NewsTitle" FontFamily="{DynamicResource BodyFont}" FontSize="16" Foreground="{DynamicResource Accent}"/>
-                    <TextBlock x:Name="NewsText" Classes="sub" FontSize="13" Margin="0,4,0,0"/>
-                </StackPanel>
-            </Border>
         </StackPanel>
+            <Border x:Name="NewsCard" Grid.Row="1" Classes="card" VerticalAlignment="Top" Margin="0" IsVisible="False">
+                <DockPanel>
+                    <TextBlock x:Name="NewsTitle" DockPanel.Dock="Top" FontFamily="{DynamicResource BodyFont}" FontSize="16" Foreground="{DynamicResource Accent}"/>
+                    <ScrollViewer x:Name="NewsScroll" Margin="0,4,0,0" HorizontalScrollBarVisibility="Disabled" AllowAutoHide="False">
+                        <TextBlock x:Name="NewsText" Classes="sub" FontSize="13" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
 
-        <StackPanel VerticalAlignment="Bottom" Margin="40,0,40,32">
+        <StackPanel Grid.Row="1" VerticalAlignment="Bottom" Margin="40,0,40,32">
             <TextBlock Text="ModNation Racers" FontFamily="{DynamicResource TitleFont}" FontSize="52" Foreground="{DynamicResource Text}"/>
             <TextBlock x:Name="Status" Classes="sub" FontSize="13" Margin="2,0,0,14"/>
             <WrapPanel Margin="0,0,0,16">
