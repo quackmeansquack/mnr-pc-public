@@ -303,6 +303,14 @@ double plat_cpu_speed_pct(void) {   /* the performance counter Task Manager's "S
 }
 int plat_cpu_count(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }
 uint64_t plat_mem_total(void) { MEMORYSTATUSEX ms = {sizeof ms}; return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0; }
+volatile long plat_ww_faults;   /* (never here: Windows tracks the writes itself) */
+int plat_os_name(char *buf, size_t cap) {
+    typedef LONG (WINAPI *ver_t)(OSVERSIONINFOW *); HMODULE nt = GetModuleHandleA("ntdll.dll");
+    ver_t ver = nt ? (ver_t)(void *)GetProcAddress(nt, "RtlGetVersion") : NULL; OSVERSIONINFOW v = {sizeof v};
+    if (!ver || ver(&v)) return 0;
+    snprintf(buf, cap, "Windows %lu.%lu.%lu", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+    return 1;
+}
 int plat_cpu_name(char *buf, size_t cap) {
     char tmp[256]; DWORD sz = sizeof tmp;
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",

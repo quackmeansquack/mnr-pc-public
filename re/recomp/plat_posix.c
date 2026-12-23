@@ -33,6 +33,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #ifndef __APPLE__
 #include <sys/syscall.h>
 #endif
@@ -603,6 +604,34 @@ uint64_t plat_mem_total(void) {
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);
     return pages > 0 && ps > 0 ? (uint64_t)pages * (uint64_t)ps : 0;
 }
+volatile long plat_ww_faults;
+int plat_os_name(char *buf, size_t cap) {
+    struct utsname u; if (!cap || uname(&u) != 0) return 0;
+    char dist[128] = "", line[256]; FILE *f = fopen("/etc/os-release", "r");
+    if (f) {   /* PRETTY_NAME="Fedora Linux 43" */
+        while (!dist[0] && fgets(line, sizeof line, f)) if (!strncmp(line, "PRETTY_NAME=", 12)) {
+            char *p = line + 12, *e; if (*p == '"') p++;
+            e = p + strcspn(p, "\"\r\n"); *e = 0; snprintf(dist, sizeof dist, "%s", p);
+        }
+        fclose(f);
+    }
+    snprintf(buf, cap, "%s %s %s%s%s%s", u.sysname, u.release, u.machine, dist[0] ? " (" : "", dist, dist[0] ? ")" : "");
+    return 1;
+}
+/* ARM Linux: /proc/cpuinfo names no processor; the device tree names the device and its chip ("AYN Odin 2, qcom,sm8550") */
+static int device_name(char *buf, size_t cap) {
+    char model[128] = "", chip[256]; const char *last = NULL; size_t n;
+    FILE *f = fopen("/proc/device-tree/model", "r");
+    if (f) { n = fread(model, 1, sizeof model - 1, f); model[n] = 0; fclose(f); }
+    f = fopen("/proc/device-tree/compatible", "r");
+    if (f) {   /* strings one after the other, the chip last */
+        n = fread(chip, 1, sizeof chip - 1, f); chip[n] = 0; fclose(f);
+        for (size_t i = 0; i < n; i += strlen(chip + i) + 1) if (chip[i]) last = chip + i;
+    }
+    if (!model[0] && !last) return 0;
+    snprintf(buf, cap, "%s%s%s", model, model[0] && last ? ", " : "", last ? last : "");
+    return 1;
+}
 int plat_cpu_name(char *buf, size_t cap) {
 #ifdef __APPLE__
     size_t len = cap;
@@ -635,7 +664,7 @@ int plat_cpu_name(char *buf, size_t cap) {
         }
     }
     fclose(f);
-    if (!found) return 0;
+    if (!found) return device_name(buf, cap);
     snprintf(buf, cap, "%s", name);
     return 1;
 }
@@ -901,27 +930,32 @@ static int ww_set_prot(wwres_t *r, size_t p0, size_t p1, int prot, int commit) {
 static int ww_kern_register(uintptr_t a, size_t size) { (void)a; (void)size; return 0; }
 static void ww_kern_scan(wwres_t *r, size_t p0, size_t p1) { (void)r; (void)p0; (void)p1; }
 #else
+static void ww_slow(const char *what, int err) {   /* why it is version 1 (the log said nothing) */
+    static int said; if (said++) return;
+    printf("[plat] write watch: by memory protection, slower: %s%s%s\n", what, err ? ": " : "", err ? strerror(err) : "");
+}
 /* version 2 (see above): set up once, then register the reservation; 0 = version 1 for it */
 static int ww_kern_register(uintptr_t a, size_t size) {
     static int tried;
     if (!tried) {
         tried = 1;
         const char *e = getenv("MNR_WW_MPROTECT");
-        if (e && *e == '1') return 0;
+        if (e && *e == '1') { ww_slow("MNR_WW_MPROTECT", 0); return 0; }
         int fd = (int)syscall(SYS_userfaultfd, O_CLOEXEC | O_NONBLOCK | UFFD_USER_MODE_ONLY);
-        if (fd < 0) return 0;
+        if (fd < 0) { ww_slow("userfaultfd", errno); return 0; }
         struct uffdio_api api = {UFFD_API, UFFD_FEATURE_WP_ASYNC | UFFD_FEATURE_WP_UNPOPULATED, 0};
         int pm = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
-        if (ioctl(fd, UFFDIO_API, &api) || !(api.features & UFFD_FEATURE_WP_ASYNC) || pm < 0) { close(fd); if (pm >= 0) close(pm); return 0; }
+        if (pm < 0) { ww_slow("/proc/self/pagemap", errno); close(fd); return 0; }
+        if (ioctl(fd, UFFDIO_API, &api) || !(api.features & UFFD_FEATURE_WP_ASYNC)) { ww_slow("the kernel has no asynchronous write protection (userfaultfd)", errno); close(fd); close(pm); return 0; }
         ww_uffd = fd; ww_pagemap = pm;
     }
     if (ww_uffd < 0) return 0;
     struct uffdio_register reg = {{a, size}, UFFDIO_REGISTER_MODE_WP, 0};
-    if (ioctl(ww_uffd, UFFDIO_REGISTER, &reg)) return 0;
+    if (ioctl(ww_uffd, UFFDIO_REGISTER, &reg)) { ww_slow("userfaultfd registration", errno); return 0; }
     struct pm_scan_arg q;   /* the ioctl works on this range (an old kernel: version 1) */
     memset(&q, 0, sizeof q); q.size = sizeof q; q.start = a; q.end = a + WW_PAGE; q.return_mask = PAGE_IS_WRITTEN; q.category_mask = PAGE_IS_WRITTEN;
     struct page_region pr; q.vec = (uint64_t)(uintptr_t)&pr; q.vec_len = 1;
-    if (ioctl(ww_pagemap, PAGEMAP_SCAN, &q) < 0) { struct uffdio_range ur = {a, size}; ioctl(ww_uffd, UFFDIO_UNREGISTER, &ur); return 0; }
+    if (ioctl(ww_pagemap, PAGEMAP_SCAN, &q) < 0) { ww_slow("the kernel has no PAGEMAP_SCAN", errno); struct uffdio_range ur = {a, size}; ioctl(ww_uffd, UFFDIO_UNREGISTER, &ur); return 0; }
     static int said; if (!said++) printf("[plat] write watch: kernel-tracked (userfaultfd async write-protect + PAGEMAP_SCAN)\n");
     return 1;
 }
@@ -1127,6 +1161,7 @@ static int ww_fault(wwres_t *r, uintptr_t a) {
         ok = mprotect((void *)(r->base + (pg << WW_SHIFT)), WW_PAGE, PROT_READ | PROT_WRITE) == 0;
     }
     spin_unlock(&r->lock[w]);
+    PLAT_ATOMIC_INC(&plat_ww_faults);
     return ok;
 }
 

@@ -249,6 +249,8 @@ void plat_dir_close(plat_dir_t *d);                   /* FindClose; NULL ok */
 void plat_cpu_setup(char *msg, int cap);                 /* keep the process on the fast cores; msg: what was done, for the log ("" = nothing) */
 int  plat_cpu_count(void);                            /* logical processors (GetSystemInfo dwNumberOfProcessors) */
 uint64_t plat_mem_total(void);                        /* physical RAM bytes (GlobalMemoryStatusEx ullTotalPhys); 0 if unknown */
+int  plat_os_name(char *buf, size_t cap);             /* "Windows 10.0.19045", "Linux 6.12.1 aarch64 (Fedora 43)": 1 ok, 0 (buf untouched) */
+extern volatile long plat_ww_faults;                  /* write watch by memory protection (some Linux kernels, macOS): writes that interrupted the program so far */
 int  plat_cpu_name(char *buf, size_t cap);            /* CPU brand string (registry ProcessorNameString): 1 ok, 0 (buf untouched) */
 int  plat_utf8_to_utf16(const char *s, uint16_t *out, int cap);   /* MultiByteToWideChar(CP_UTF8, s, -1): units written incl. NUL, 0 if out too small; bad bytes -> U+FFFD */
 

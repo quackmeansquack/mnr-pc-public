@@ -1305,7 +1305,7 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
             int64_t q = plat_ticks(), qf = plat_ticks_freq();
             if (!keep && fs_movies_open > 0 && (q - fs_movie_read_qpc) < 2 * qf) { st_u32(GCM_LABELS + *sem_off, arg); break; }   /* read in the last 2 s (Bink reads in bursts) */
         }
-        { static int n; if (*sem_off != 0x10 && n++ < 12) printf("[gcm] semaphore acquire (flip %ld): label 0x%x = 0x%x (now 0x%x)\n", *sem_off, arg, ld_u32(GCM_LABELS + *sem_off)); }
+        { static int n; if (*sem_off != 0x10 && n++ < 12) printf("[gcm] semaphore acquire (flip %ld): label 0x%x = 0x%x (now 0x%x)\n", (long)rsx_flips, *sem_off, arg, ld_u32(GCM_LABELS + *sem_off)); }
         /* The game's flips wait on label 68 = 0x1337, which its vblank handler writes on every second vblank:
          * that is the console's 30 fps lock for gameplay (videos and loading flip without it). Bounded so a
          * label nobody writes can't hang the command processor. */
@@ -1620,6 +1620,11 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
             printf("[perf]   this PC: every program together %.0f%% of the CPU", all);
             if (sp > 0) printf(", processor at %.0f%% of its rated speed", sp);
             printf("\n");
+        }
+        if (!strcmp(what, "last")) {   /* write watch by memory protection: what it costs */
+            static long f0; long f1 = plat_ww_faults;
+            if (f1 != f0) printf("[perf]   memory tracking: %.0f interrupted writes a frame\n", (double)(f1 - f0) / w->frames);
+            f0 = f1;
         }
         if (n || sk || wt) printf("[perf]   shaders: %ld compiled (%.0f ms), %ld draws skipped while compiling, %ld draws waited\n", n, us / 1000.0, sk, wt);
     }
@@ -7779,6 +7784,7 @@ static int guest_main(int argc, char **argv) {
         char cpu[128] = "?"; plat_cpu_name(cpu, sizeof cpu);
         printf("[sys] CPU %s, %d logical cores, %.0f GB RAM\n", cpu, plat_cpu_count(), plat_mem_total() / 1073741824.0);
         if (cpu_msg[0]) printf("[sys] %s\n", cpu_msg);
+        char os[256]; if (plat_os_name(os, sizeof os)) printf("[sys] %s\n", os);
     }
     atexit(perf_exit);   /* after log_async_setup: atexit runs it before the log drains */
 #ifndef _WIN32
@@ -7808,6 +7814,11 @@ static int guest_main(int argc, char **argv) {
         plat_exe_path(mnr_root, sizeof mnr_root);
         for (int up = 0; up < 4; up++) { char *s = fs_last_sep(mnr_root); if (s) *s = 0; }
         if (getenv("MNR_ROOT")) snprintf(mnr_root, sizeof mnr_root, "%s", getenv("MNR_ROOT"));
+    }
+    {   /* the release the launcher installed (Updater.cs), for the logs players send */
+        char p[PLAT_PATH_MAX + 64], v[64] = ""; snprintf(p, sizeof p, "%s" PSEP "launcher" PSEP "data" PSEP "installed_release.txt", mnr_root);
+        FILE *f = fopen(p, "r"); if (f) { if (!fgets(v, sizeof v, f)) v[0] = 0; fclose(f); }
+        v[strcspn(v, "\r\n")] = 0; printf("[sys] release %s\n", v[0] ? v : "not recorded");
     }
     if (argc >= 3 && !strcmp(argv[2], "--shaders")) { int rsxc_sh_prepare(void); int rc = rsxc_sh_prepare(); exit(rc); }   /* rsx_gpu_common.c */
     composites_reset_once();
