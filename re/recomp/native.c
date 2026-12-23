@@ -12,10 +12,17 @@
 void f_007c08f8_orig(ctx_t *restrict c);
 void f_007c0aa8_orig(ctx_t *restrict c);
 
-static int has_fma;
+static int has_fma, has_avx2;   /* (has_avx2: and FMA) */
+#if defined(__x86_64__)
+#define NATIVE_AVX2 1
+#define AVX2_FN __attribute__((target("avx2,fma")))
+#endif
 static int native_mode(void) {   /* 0 originals, 1 native, 2 verify */
     static int m = -1;
     if (m < 0) { has_fma = __builtin_cpu_supports("fma") && !getenv("MNR_NATIVE_NOFMA"); }
+#ifdef NATIVE_AVX2
+    if (m < 0) has_avx2 = has_fma && __builtin_cpu_supports("avx2") && !getenv("MNR_NATIVE_NOAVX2");
+#endif
     if (m < 0) m = getenv("MNR_NATIVE_OFF") ? 0 : getenv("MNR_NATIVE_VERIFY") ? 2 : 1;
     return m;
 }
@@ -62,15 +69,47 @@ __attribute__((target("fma"))) static void project_points_fma(uint8_t *pts, uint
         stg(pts, _mm_or_ps(_mm_andnot_ps(mask, r), _mm_and_ps(s, mask)));
     }
 }
+#ifdef NATIVE_AVX2
+/* two points a step, and one division for the four w of a group (the same results: the same operations per lane) */
+AVX2_FN static inline __m256i bsw256(__m256i v) { return _mm256_shuffle_epi8(v, _mm256_broadcastsi128_si256(_mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12))); }
+AVX2_FN static inline __m256 bcast_ps(__m128 v) { return _mm256_insertf128_ps(_mm256_castps128_ps256(v), v, 1); }
+#define SPLAT2(v, i) _mm256_shuffle_ps((v), (v), _MM_SHUFFLE(i, i, i, i))
+AVX2_FN static void project_points_avx2(uint8_t *pts, uint32_t mat, uint32_t groups) {
+    const __m256 m0 = bcast_ps(ldg(gp(mat))), m1 = bcast_ps(ldg(gp(mat + 16))), m2 = bcast_ps(ldg(gp(mat + 32))),
+                 m3 = bcast_ps(ldg(gp(mat + 48))), mask = bcast_ps(ldg(gp(0xDFF9C0u))), zero = _mm256_setzero_ps(), one = _mm256_set1_ps(1.0f);
+    for (uint32_t i = 0; i < groups; i++, pts += 64) {
+        __m256 r[2];
+        for (int k = 0; k < 2; k++) {
+            __m256 p = _mm256_castsi256_ps(bsw256(_mm256_loadu_si256((const __m256i *)(pts + 32 * k))));
+            __m256 t = _mm256_fmadd_ps(SPLAT2(p, 0), m0, zero);
+            t = _mm256_fmadd_ps(SPLAT2(p, 1), m1, t);
+            t = _mm256_fmadd_ps(SPLAT2(p, 2), m2, t);
+            r[k] = _mm256_fmadd_ps(SPLAT2(p, 3), m3, t);
+        }
+        __m256 inv = _mm256_div_ps(one, _mm256_shuffle_ps(r[0], r[1], 0xFF));   /* w0 w0 w2 w2 | w1 w1 w3 w3 */
+        for (int k = 0; k < 2; k++) {
+            __m256 s = _mm256_fmadd_ps(r[k], k ? SPLAT2(inv, 2) : SPLAT2(inv, 0), zero);
+            s = _mm256_or_ps(_mm256_andnot_ps(mask, r[k]), _mm256_and_ps(s, mask));
+            _mm256_storeu_si256((__m256i *)(pts + 32 * k), bsw256(_mm256_castps_si256(s)));
+        }
+    }
+}
+#endif
+static void project_points_any(uint8_t *pts, uint32_t mat, uint32_t groups) {
+#ifdef NATIVE_AVX2
+    if (has_avx2) { project_points_avx2(pts, mat, groups); return; }
+#endif
+    if (has_fma) project_points_fma(pts, mat, groups); else project_points(pts, mat, groups);
+}
 void native_project_points(ctx_t *c) {
     int m = native_mode();
     if (m == 0) { f_007c08f8_orig(c); return; }
     uint32_t mat = (uint32_t)c->r[4], pts = (uint32_t)c->r[5] & ~15u, groups = ((uint32_t)c->r[6] + 3) >> 2;
-    if (m == 1) { if (groups) { if (has_fma) project_points_fma(gp(pts), mat, groups); else project_points(gp(pts), mat, groups); } return; }
+    if (m == 1) { if (groups) project_points_any(gp(pts), mat, groups); return; }
     static long calls, bad;
     uint8_t *mine = malloc((size_t)groups * 64 + 1);
     memcpy(mine, gp(pts), (size_t)groups * 64);
-    if (groups) { if (has_fma) project_points_fma(mine, mat, groups); else project_points(mine, mat, groups); }
+    if (groups) project_points_any(mine, mat, groups);
     f_007c08f8_orig(c);
     verify_report("project points 0x7C08F8", &calls, &bad, !memcmp(mine, gp(pts), (size_t)groups * 64));
     free(mine);
@@ -80,6 +119,34 @@ void native_project_points(ctx_t *c) {
  * indices, 16-byte projected vertices) kept if any w <= 0; else dropped when all x > hi, all x < lo, all y > hi,
  * all y < lo, or when its signed area * scale (absolute unless flags & 1) is below the threshold. hi, lo, scale and
  * threshold come from the table at 0x7C0A98. Kept triangles' indices are written to out. */
+#ifdef NATIVE_AVX2
+/* two triangles a step; the area's last subtraction is fused, as the PS3's fmsubs (the version below rounds it twice) */
+AVX2_FN static inline __m256 ldg2(uint32_t a, uint32_t b) { return _mm256_castsi256_ps(bsw256(_mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128((const __m128i *)gp(a))), _mm_loadu_si128((const __m128i *)gp(b)), 1))); }
+AVX2_FN static uint32_t cull_triangles_avx2(uint32_t flags, uint32_t n, uint8_t *stage, uint32_t in, uint32_t verts) {
+    const __m256 scale = _mm256_set1_ps(ld_f32(0x7C0A98u)), thresh = _mm256_set1_ps(ld_f32(0x7C0AA4u)), vhi = _mm256_set1_ps(ld_f32(0x7C0A9Cu)), vlo = _mm256_set1_ps(ld_f32(0x7C0AA0u)), z = _mm256_setzero_ps();
+    const __m256 absm = _mm256_castsi256_ps(_mm256_set1_epi32(flags & 1 ? -1 : 0x7FFFFFFF));
+    const uint8_t *ip = gp(in);
+    uint32_t kept = 0;
+    for (uint32_t t = 0; t < n; t += 2, ip += 12) {
+        uint16_t raw[6]; int two = t + 1 < n;
+        memcpy(raw, ip, 6); memcpy(raw + 3, two ? ip + 6 : ip, 6);   /* (an odd last one: the same triangle twice, one counted) */
+        #define VX(k) (verts + (uint32_t)__builtin_bswap16(raw[k]) * 16)
+        __m256 A = ldg2(VX(0), VX(3)), B = ldg2(VX(1), VX(4)), D = ldg2(VX(2), VX(5));
+        #undef VX
+        __m256 hi = _mm256_and_ps(_mm256_and_ps(_mm256_cmp_ps(A, vhi, _CMP_GT_OS), _mm256_cmp_ps(B, vhi, _CMP_GT_OS)), _mm256_cmp_ps(D, vhi, _CMP_GT_OS));
+        __m256 lo = _mm256_and_ps(_mm256_and_ps(_mm256_cmp_ps(A, vlo, _CMP_NGE_US), _mm256_cmp_ps(B, vlo, _CMP_NGE_US)), _mm256_cmp_ps(D, vlo, _CMP_NGE_US));
+        __m256 bad = _mm256_or_ps(_mm256_or_ps(_mm256_cmp_ps(A, z, _CMP_NGT_US), _mm256_cmp_ps(B, z, _CMP_NGT_US)), _mm256_cmp_ps(D, z, _CMP_NGT_US));
+        __m256 e1 = _mm256_sub_ps(B, A), e2 = _mm256_sub_ps(D, A);
+        __m256 e2s = _mm256_shuffle_ps(e2, e2, _MM_SHUFFLE(3, 2, 0, 1)), q = _mm256_mul_ps(e1, e2s);   /* lane 1: e1.y * e2.x */
+        __m256 ar = _mm256_and_ps(_mm256_mul_ps(_mm256_fmsub_ps(e1, e2s, _mm256_shuffle_ps(q, q, _MM_SHUFFLE(1, 1, 1, 1))), scale), absm);
+        int out_ = _mm256_movemask_ps(_mm256_or_ps(hi, lo)), wb = _mm256_movemask_ps(bad), sm = _mm256_movemask_ps(_mm256_cmp_ps(ar, thresh, _CMP_LT_OS));
+        int k0 = (wb & 8) || !((out_ & 3) | (sm & 1)), k1 = two & ((wb & 128) || !((out_ & 0x30) | (sm & 16)));
+        memcpy(stage + 6 * kept, raw, 6); kept += (uint32_t)k0;
+        memcpy(stage + 6 * kept, raw + 3, 6); kept += (uint32_t)k1;
+    }
+    return kept;
+}
+#endif
 static uint32_t cull_triangles(uint32_t flags, uint32_t n, uint8_t *out, uint32_t in, uint32_t verts) {
     /* each vertex is one vector load; the bound tests are vector compares combined as bit masks (no chain of branches);
      * kept triangles go to a staging buffer first, written unconditionally, then copied out (out gets exactly the
@@ -88,7 +155,10 @@ static uint32_t cull_triangles(uint32_t flags, uint32_t n, uint8_t *out, uint32_
     const float hi = ld_f32(0x7C0A9Cu), lo = ld_f32(0x7C0AA0u);
     const __m128 vhi = _mm_set1_ps(hi), vlo = _mm_set1_ps(lo), z = _mm_setzero_ps();
     static __thread uint8_t *stage; static __thread size_t cap;
-    if ((size_t)n * 6 + 6 > cap) { cap = (size_t)n * 6 + 4096; free(stage); stage = malloc(cap); }
+    if ((size_t)n * 6 + 16 > cap) { cap = (size_t)n * 6 + 4096; free(stage); stage = malloc(cap); }
+#ifdef NATIVE_AVX2
+    if (has_avx2) { uint32_t k = cull_triangles_avx2(flags, n, stage, in, verts); memcpy(out, stage, (size_t)k * 6); return k; }
+#endif
     const uint8_t *ip = gp(in);
     uint32_t kept = 0;
     for (uint32_t t = 0; t < n; t++, ip += 6) {
@@ -142,6 +212,35 @@ void native_cull_triangles(ctx_t *c) {
 void f_007c0f1c_orig(ctx_t *restrict c);
 static inline __m128i bsw32(__m128i v) { return _mm_shuffle_epi8(v, _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)); }
 static inline __m128i ldv(uint32_t a) { return bsw32(_mm_loadu_si128((const __m128i *)gp(a))); }   /* 4 guest words, host order */
+#ifdef NATIVE_AVX2
+/* convert_verts' loop over vertices the caller may read past, two a step -> how many were done. k: the shift counts and masks */
+typedef struct { __m128i m1552, m1536, m1520, c1504, m1488, n1472, n1456, n1440; } cv_k_t;
+AVX2_FN static uint32_t convert_verts_avx2(uint8_t *out, const uint8_t *s, uint32_t cnt, uint32_t fmt, const cv_k_t *k) {
+    #define BC(x) _mm256_broadcastsi128_si256(x)
+    #define PAIR(ld, a, b) _mm256_inserti128_si256(_mm256_castsi128_si256(ld((const __m128i *)(a))), ld((const __m128i *)(b)), 1)
+    uint32_t i = 0;
+    if (fmt == 2) {
+        const __m256i m1552 = BC(k->m1552), m1536 = BC(k->m1536), m1520 = BC(k->m1520), bias = _mm256_add_epi32(BC(k->c1504), _mm256_set1_epi32(-15)), m1488 = BC(k->m1488);
+        const __m256i hsh = BC(_mm_setr_epi8(1, 0, -1, -1, 3, 2, -1, -1, 5, 4, -1, -1, -1, -1, -1, -1)), hw = BC(_mm_setr_epi32(0, 0, 0, 15360));
+        for (; i + 2 <= cnt; i += 2, s += 12, out += 32) {
+            __m256i in = _mm256_or_si256(_mm256_shuffle_epi8(PAIR(_mm_loadl_epi64, s, s + 6), hsh), hw);
+            __m256i e = _mm256_and_si256(_mm256_add_epi32(_mm256_srli_epi32(_mm256_and_si256(in, m1536), 10), bias), m1488);
+            __m256i w = _mm256_or_si256(_mm256_or_si256(_mm256_sll_epi32(_mm256_and_si256(in, m1552), k->n1456), _mm256_sll_epi32(e, k->n1472)), _mm256_sll_epi32(_mm256_and_si256(in, m1520), k->n1440));
+            _mm256_storeu_si256((__m256i *)out, bsw256(w));
+        }
+    } else {
+        const __m256i one = _mm256_set1_epi32(0x3F800000), expo = _mm256_set1_epi32(0x7F800000), mant = _mm256_set1_epi32(0x7FFFFF), qbit = _mm256_set1_epi32(0x400000);
+        for (; i + 2 <= cnt; i += 2, s += 24, out += 32) {
+            __m256i w = _mm256_blend_epi32(bsw256(PAIR(_mm_loadu_si128, s, s + 12)), one, 0x88);
+            __m256i nan = _mm256_andnot_si256(_mm256_cmpeq_epi32(_mm256_and_si256(w, mant), _mm256_setzero_si256()), _mm256_cmpeq_epi32(_mm256_and_si256(w, expo), expo));
+            _mm256_storeu_si256((__m256i *)out, bsw256(_mm256_or_si256(w, _mm256_and_si256(nan, qbit))));
+        }
+    }
+    #undef BC
+    #undef PAIR
+    return i;
+}
+#endif
 static uint32_t convert_verts(uint8_t *out, uint32_t src, uint32_t bytes, uint32_t fmt, uint32_t stride) {   /* -> bytes written */
     /* half path, per lane as the vector code: e = ((h & m1536) >> 10) - 15 + c1504, w = (h & m1552) << s1456 |
      * (e & m1488) << s1472 | (h & m1520) << s1440. The shifts are per lane; when every lane of a shift is the same (the
@@ -167,7 +266,14 @@ static uint32_t convert_verts(uint8_t *out, uint32_t src, uint32_t bytes, uint32
         uint32_t cnt = div_u32(n, stride);
         int last_chunk = (int64_t)left - (int64_t)n == 0;
         const uint8_t *s = gp(src);
-        for (uint32_t k = 0; k < cnt; k++, o += 16) {
+        uint32_t k = 0;
+#ifdef NATIVE_AVX2
+        if (has_avx2 && (fmt != 2 || uniform) && cnt > 2) {   /* (all but the last vertex, see wide below) */
+            const cv_k_t kk = {m1552, m1536, m1520, c1504, m1488, n1472, n1456, n1440};
+            k = convert_verts_avx2(out + o, s, cnt - (uint32_t)last_chunk, fmt, &kk); o += 16 * k; s += (size_t)k * (fmt == 2 ? 6 : 12);
+        }
+#endif
+        for (; k < cnt; k++, o += 16) {
             __m128i w;
             int wide = !(last_chunk && k + 1 == cnt);   /* not the call's last vertex: reading past it is safe */
             if (fmt == 2) {
