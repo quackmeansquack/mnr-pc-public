@@ -59,7 +59,7 @@ generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.p
 | `MNR_P2P_LOG` | online + detailed log | =1: log player-to-player port and signalling traffic |
 | `MNR_NP_ID` | Profiles: the signed-in account | =<RPCN name>: the online identity |
 | `MNR_NP_HELPER` | online (the launcher's ticket service) | =<ip:port>: where the launcher serves sign-in tickets and RPCN events |
-| `MNR_ASPECT` | Settings > Graphics: Screen shape (when not 16:9) | =<w>:<h> (21:9, 24:10, 32:9): the race and 3D scenes fill that shape, menus and HUD stay 16:9 |
+| `MNR_ASPECT` | Settings > Graphics: Screen shape (when not 16:9) | =<w>:<h> (16:10, 3:2, 21:9, 24:10, 32:9): the race and 3D scenes fill that shape, menus and HUD stay 16:9 |
 | `MNR_FOV` | Settings > Graphics: Field of view | =<degrees>, -30..60: added to the game cameras' field of view |
 | `MNR_LOW_DETAIL` | Settings > Graphics: detail | =1: the two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances); =2: the three-player detail (lower still) |
 | `MNR_GAME_AA` | Settings > Graphics: the game's own anti-aliasing off | =0: the game's 2x anti-aliasing off |

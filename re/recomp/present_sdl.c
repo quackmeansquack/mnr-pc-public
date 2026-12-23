@@ -253,6 +253,9 @@ static int window_thread(void *p) {
         if (ar > 16.0f / 9.0f) {
             w = (int)(h * ar + 0.5f);
             if (have && w > r.w - 40) { w = r.w - 40; h = (int)(w / ar + 0.5f); }
+        } else if (ar < 16.0f / 9.0f) {
+            h = (int)(w / ar + 0.5f);
+            if (have && h > r.h - 80) { h = r.h - 80; w = (int)(h * ar + 0.5f); }
         }
     }
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;

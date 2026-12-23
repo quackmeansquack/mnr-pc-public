@@ -1500,7 +1500,8 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         dc.voff[k] = u2f(REG(0x0A20 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
     }
     float uix = rt.sx != rt.sy ? rsxc_ui_xscale(REG(0x1EA0) & 511, rt.sx, rt.sy) : 1.0f;   /* MNR_ASPECT: menus and HUD stay 16:9 */
-    dc.vscale[0] *= uix;
+    float uiy = rt.sx != rt.sy ? rsxc_ui_yscale(REG(0x1EA0) & 511, rt.sx, rt.sy) : 1.0f;
+    dc.vscale[0] *= uix; dc.vscale[1] *= uiy;
     dc.surf[0] = (float)rt.w; dc.surf[1] = (float)rt.h;
     uint8_t *dp = salloc(sizeof dc, ubo_al, &doff); if (!dp) return 1;
     memcpy(dp, &dc, sizeof dc);
@@ -1550,6 +1551,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         int x0 = (int)(rt.clip_x0 * rt.sx), y0 = (int)(rt.clip_y0 * rt.sy), x1 = (int)ceilf(rt.clip_x1 * rt.sx), y1 = (int)ceilf(rt.clip_y1 * rt.sy);
         if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0; if (x1 > (int)aw) x1 = (int)aw; if (y1 > (int)ah) y1 = (int)ah;
         if (uix != 1.0f) rsxc_ui_clip(uix, vw, &x0, &x1);   /* (in the middle, clipped to it) */
+        if (uiy != 1.0f) rsxc_ui_clip(uiy, vh, &y0, &y1);
         if (x1 < x0) x1 = x0; if (y1 < y0) y1 = y0;
         VkRect2D sc = {{x0, y0}, {(uint32_t)(x1 - x0), (uint32_t)(y1 - y0)}};
         if (!cs.dyn_ok || memcmp(&vp, &cs.vp, sizeof vp)) { vkCmdSetViewport(vk_cb, 0, 1, &vp); cs.vp = vp; }

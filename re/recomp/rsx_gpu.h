@@ -118,6 +118,8 @@ float rsxc_wide(void);        /* that over 16:9: how much wider the main scene i
 int rsxc_upscale(float sw, float sh, float vw, float vh, float *sharp);
 void rsxc_idx_range(const uint32_t *idx, uint32_t n, uint32_t *lo, uint32_t *hi);   /* smallest and largest index */
 int rsxc_vp_ui(uint32_t vp_start);   /* the vertex program is the menus' and HUD's */
+float rsxc_tall(void);        /* and how much higher (16:10 and the like) */
+float rsxc_ui_yscale(uint32_t vp_start, float sx, float sy);
 float rsxc_ui_xscale(uint32_t vp_start, float sx, float sy);   /* a menu/HUD draw on a widened target: its viewport x scale factor */
 void rsxc_ui_clip(float xs, float full_w, int *x0, int *x1);   /* ... and its scissor, cut to that middle part */
 void rsxc_target_size(uint32_t w, uint32_t h, int swizzled, uint32_t *pw, uint32_t *ph);   /* a surface's texture size (scale, MNR_GAME_AA) */

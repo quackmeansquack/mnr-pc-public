@@ -102,6 +102,10 @@ static DWORD WINAPI window_thread(void *p) {
             int sw = GetSystemMetrics(SM_CXSCREEN) - 40;
             r.right = (LONG)(r.bottom * ar + 0.5f);
             if (r.right > sw) { r.right = sw; r.bottom = (LONG)(sw / ar + 0.5f); }
+        } else if (ar < 16.0f / 9.0f) {   /* higher, as far as the screen goes */
+            int sh = GetSystemMetrics(SM_CYSCREEN) - 80;
+            r.bottom = (LONG)(r.right / ar + 0.5f);
+            if (r.bottom > sh) { r.bottom = sh; r.right = (LONG)(sh * ar + 0.5f); }
         }
     }
     AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);

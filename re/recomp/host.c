@@ -7940,7 +7940,7 @@ static void apply_patches(void) {
     {   /* MNR_ASPECT (wide screens, rsx_gpu_common.c): the game's 16:9 aspect constant (0x7CD290; 0x7CD298 returns it,
          * or the 4:3 one at 0x7CD28C on a 4:3 TV), which the camera's projection and culling read */
         float v = rsxc_aspect();
-        if (v > 16.0f / 9.0f) { st_f32(0x7CD290, v); printf("[aspect] game aspect %.4f\n", v); }
+        if (v != 16.0f / 9.0f) { st_f32(0x7CD290, v); printf("[aspect] game aspect %.4f\n", v); }
     }
     const char *m = getenv("MNR_MOD_PATCHES");   /* enabled mods' patches.txt (the launcher sets this), in load order */
     while (m && *m) {

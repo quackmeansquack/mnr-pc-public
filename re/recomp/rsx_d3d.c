@@ -1464,6 +1464,13 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
             rsxc_ui_clip(uix, rt.w * rt.sx, &x0, &x1); r.left = x0; r.right = x1;
             if (memcmp(&r, &bound_sc, sizeof r)) { ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &r); bound_sc = r; }   /* (the next draw sets its own) */
         }
+        float uiy = rt.sx != rt.sy ? rsxc_ui_yscale(REG(0x1EA0) & 511, rt.sx, rt.sy) : 1.0f;
+        if (uiy != 1.0f) {
+            dc.vscale[1] *= uiy;
+            D3D11_RECT r = bound_sc; int y0 = (int)r.top, y1 = (int)r.bottom;
+            rsxc_ui_clip(uiy, rt.h * rt.sy, &y0, &y1); r.top = y0; r.bottom = y1;
+            if (memcmp(&r, &bound_sc, sizeof r)) { ID3D11DeviceContext_RSSetScissorRects(ctx, 1, &r); bound_sc = r; }
+        }
     }
     dc.surf[0] = (float)rt.w; dc.surf[1] = (float)rt.h;
     {   if (tgtlog_match(&rt))
