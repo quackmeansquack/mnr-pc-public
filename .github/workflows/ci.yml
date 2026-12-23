@@ -57,8 +57,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Compare simd_port.h with the real SSE intrinsics
         run: |
-          clang -O1 -msse4.2 -mavx2 -mfma -w re/recomp/tools_simd_test.c -o simd_test && ./simd_test
-          clang -O3 -msse4.2 -mavx2 -mfma -w re/recomp/tools_simd_test.c -o simd_test3 && ./simd_test3
+          clang -O1 -msse4.2 -mavx2 -mfma -w re/recomp/tools_simd_test.c -o simd_test -lm && ./simd_test
+          clang -O3 -msse4.2 -mavx2 -mfma -w re/recomp/tools_simd_test.c -o simd_test3 -lm && ./simd_test3
 
   launcher:
     name: Launcher tests (${{ matrix.os }})

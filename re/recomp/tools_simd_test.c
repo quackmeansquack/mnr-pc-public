@@ -1,7 +1,7 @@
 /* tools_simd_test.c: checks simd_port.h (the portable SSE used on ARM) against the real SSE intrinsics, on an x86 PC.
  * Every function the runtime uses runs on random inputs mixed with edge cases (NaN, infinities, -0, denormals,
  * shift counts past the element width, top-bit shuffle indices), and the results must match bit for bit.
- *   clang -O1 -msse4.2 -mavx2 -mfma tools_simd_test.c -o simd_test && ./simd_test
+ *   clang -O1 -msse4.2 -mavx2 -mfma tools_simd_test.c -o simd_test -lm && ./simd_test
  * (the portable code itself doesn't need those flags: they're for the real intrinsics it's compared with) */
 #include <immintrin.h>
 #include <stdio.h>
