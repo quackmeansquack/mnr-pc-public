@@ -4081,6 +4081,7 @@ void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEve
  * "This Creator" starts on the chosen track (the creator's), then the creator's other tracks. */
 enum { SO_IDLE, SO_FETCHING, SO_PICKED, SO_DOWNLOADING, SO_READY, SO_NONE };
 static volatile uint32_t so_id, so_pool, so_hint, so_last;
+static volatile uint32_t so_from;   /* the pool so_id was picked from (the row passes All Tracks on its way to the others) */
 static char so_name[96];
 static uint32_t so_cb, so_req, so_str;
 #define SO_TRACKS_MGR() ld_u32(ld_u32(0x0137F3E0u) + 20)   /* the creation manager FUN_0064f4e0 looks tracks up in */
@@ -4110,14 +4111,15 @@ static int so_server(char *buf, size_t n) {   /* PLGarage on the launcher's serv
 static int so_fetch(void *arg) {
     (void)arg;
     char srv[64], user[200] = "", path[512];
-    uint32_t list = so_pool == 2 ? fav_wait(5000) : 0;
+    uint32_t pool = so_pool, list = pool == 2 ? fav_wait(5000) : 0;
+    so_from = pool;
     const char *u = getenv("MNR_NP_ID");
     for (size_t i = 0, o = 0; u && u[i] && o + 4 < sizeof user; i++) {
         unsigned char ch = (unsigned char)u[i];
         if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.') user[o++] = (char)ch;
         else o += (size_t)snprintf(user + o, sizeof user - o, "%%%02X", ch);
     }
-    snprintf(path, sizeof path, "/mnrpc/shuffle/next?user=%s&pool=%u&track=%u&dlc=%d&list=%u", user, so_pool, so_hint, so_has_dlc(), list);
+    snprintf(path, sizeof path, "/mnrpc/shuffle/next?user=%s&pool=%u&track=%u&dlc=%d&list=%u", user, pool, so_hint, so_has_dlc(), list);
     uint8_t *b = NULL;
     int n = so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
     uint32_t id = 0; so_name[0] = 0;
@@ -4130,7 +4132,7 @@ static int so_fetch(void *arg) {
         free(t);
     }
     free(b);
-    if (id) { so_id = id; printf("[shuffle] offline: next track %u \"%s\" (pool %u)\n", id, so_name, so_pool); so_state = SO_PICKED; }
+    if (id) { so_id = id; printf("[shuffle] offline: next track %u \"%s\" (pool %u)\n", id, so_name, pool); so_state = SO_PICKED; }
     else { printf("[shuffle] offline: no track from the server (%s)\n", n < 0 ? "no answer" : "nothing in the pool"); so_state = SO_NONE; }
     return 0;
 }
@@ -4186,6 +4188,7 @@ static void shuffle_off_poll(ctx_t *c, uint32_t screen) {   /* the race setup's 
         so_pool = pool; so_hint = 0;
         if (so_state != SO_FETCHING && so_state != SO_DOWNLOADING) so_state = SO_IDLE;
     }
+    if (so_from != pool && (so_state == SO_PICKED || so_state == SO_READY || so_state == SO_NONE)) so_state = SO_IDLE;   /* it finished since: not this pool's */
     if (pool >= 1 && pool <= 3) so_fetch_start();   /* This Creator needs the chosen track: from the first race */
 }
 void prehook_enter_race_track(ctx_t *c) {   /* EnterRace_LoadTrack (helper): race settings at helper+112, track +720 */
@@ -4197,6 +4200,7 @@ void prehook_enter_race_track(ctx_t *c) {   /* EnterRace_LoadTrack (helper): rac
     uint32_t pool = ld_u32(shuffle_val), cur = ld_u32(rs + 720);
     if (!pool || pool > 4) return;
     if (pool == 4 && !so_hint && cur != so_last) so_hint = cur;
+    if (so_state == SO_READY && so_from != pool) { so_pool = pool; so_state = SO_IDLE; }
     if (so_state == SO_READY) {
         ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
         char path[300];

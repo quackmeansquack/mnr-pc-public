@@ -61,7 +61,7 @@ The result is `out_v111/mnr.exe` on Windows and `out_v111_linux/mnr` on Linux; t
 
 1. `ppu2c.py` translates EBOOT.elf to C (`recomp_*.c` in the output folder, about 150 MB);
 2. `spu2c.py` translates the SPU programs (first build only, or with `--spu`);
-3. clang compiles everything, then links with ThinLTO (the link needs several GB of memory).
+3. clang compiles everything, then links with ThinLTO (with less than 4 GB of memory free it leaves ThinLTO out).
 
 Later builds only recompile what changed. `--regen` rewrites only the generated files whose contents changed, so it is
 cheap to always pass.

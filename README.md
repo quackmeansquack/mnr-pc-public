@@ -59,7 +59,7 @@ what you find on the Discord (with the bug report the launcher makes).
 **ARM64 Linux** (Retroid Pocket, AYN Odin, ROCKNIX devices, Raspberry Pi 5...): download
 `MNRLauncher-linux-arm64.tar.gz` and use it as described for Linux above. Set up downloads the ARM64 versions of the
 compiler and libraries. You need a Vulkan driver (Mesa's Turnip on Snapdragon, PanVK on Mali, or V3DV on the Pi) and
-at least 8 GB of RAM to build; a handheld takes a long time to build the game (expect an hour or more).
+about 3 GB of free memory to build; a handheld takes a long time to build the game (expect an hour or more).
 
 **macOS** (Apple Silicon `osx-arm64`, or Intel `osx-x64`; macOS 12 Monterey or newer):
 1. Download `MNRLauncher-osx-arm64.tar.gz` (or `-osx-x64`), double-click it, and move `MNRLauncher.app` to
@@ -118,8 +118,8 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 - **Mods:** the launcher's Mods page imports mods (`.mnrmod`, `.zip` or PS3 `.pkg` mod packages) and sets their load
   order. To make your own, see [MODDING.md](MODDING.md).
 - **Field of view:** Settings > Graphics > Field of view widens the race camera and the game's other cameras.
-- **Ultrawide screens:** Settings > Graphics > Screen shape (21:9, 24:10 or 32:9). The race and the 3D scenes fill
-  the whole width; the menus and HUD keep the console's 16:9 shape in the middle. Off (16:9) by default.
+- **Screens that aren't 16:9:** Settings > Graphics > Screen shape (16:10, 3:2, 21:9, 24:10 or 32:9). The race and the 3D scenes fill
+  the whole screen; the menus and HUD keep the console's 16:9 shape in the middle. Off (16:9) by default.
 
 ## Extra race modes (experimental)
 
@@ -170,7 +170,7 @@ you, so you don't need any of them installed first, and a track doesn't come bac
 | Pool | Tracks |
 |---|---|
 | **All Tracks** | any community track on the server |
-| **Hearted Tracks** | the tracks you've hearted in the game |
+| **Hearted Tracks** | the tracks you've marked as a favorite in the game (L1 in a track list) |
 | **Hearted Creators** | every track by the players you've hearted |
 | **This Creator** | tracks by whoever made the track you picked |
 
