@@ -109,7 +109,8 @@ dotnet publish launcher/MNRLauncher.Avalonia -c Release -p:Edition=Public -r win
 ```
 
 (`linux-x64` and `linux-arm64` too.) The macOS apps have to be made on a Mac:
-`.github/workflows/mac-launcher.yml` does it.
+`.github/workflows/mac-launcher.yml` does it. `python launcher/mac_pack.py <version> <folder>` makes the same
+app on any system, signature included.
 
 Without `-p:Edition=Public` you get the private edition, which downloads a prebuilt game from a private repository. The
 two keep separate `obj`/`bin` folders and settings.
