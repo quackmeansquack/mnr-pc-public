@@ -1550,7 +1550,7 @@ static void gcm_get_tiled_pitch(ctx_t *c) {
 }
 /* [perf] lines (always on): every 30 s and for the whole session at exit - fps, slow frames, GPU time per frame,
  * time blocked in Present (GPU backlog), and the busiest guest threads by CPU time - so any machine's log shows its bottleneck */
-typedef struct { uint32_t hist[256]; long frames; double t0, gpu, pres; long gpuf; uint64_t thr[128], proc; long shc, shus, shskip, shwait; } perf_win_t;
+typedef struct { uint32_t hist[256]; long frames; double t0, gpu, pres; long gpuf; uint64_t thr[128], proc, sys; long shc, shus, shskip, shwait; } perf_win_t;
 static perf_win_t perf_w, perf_s;   /* window, session */
 static plat_rwlock_t perf_lock = PLAT_RWLOCK_INIT;
 static double perf_now(void) { return plat_seconds(); }
@@ -1558,7 +1558,8 @@ static uint64_t thr_cpu(plat_thread_t *h) { return plat_thread_cpu_100ns(h); }
 static uint64_t proc_cpu(void) { return plat_process_cpu_100ns(); }
 static void perf_start(perf_win_t *w, double now) {
     memset(w->hist, 0, sizeof w->hist); w->frames = 0; w->t0 = now;
-    w->proc = proc_cpu();
+    w->proc = proc_cpu(); w->sys = plat_system_cpu_100ns();
+    if (w == &perf_w) plat_cpu_speed_pct();   /* (its first call only starts the measurement) */
     w->gpu = rsx_gpu_gpu_ms; w->gpuf = rsx_gpu_gpu_frames; w->pres = rsx_gpu_present_ms;   /* GPU time, Present time and shader compile counters */
     w->shc = rsx_gpu_sh_compiles; w->shus = rsx_gpu_sh_compile_us; w->shskip = rsx_gpu_sh_skipped; w->shwait = rsx_gpu_sh_waited;
     for (long t = 0; t < treg_count && t < 128; t++) w->thr[t] = thr_cpu(tregs[t].h);
@@ -1604,6 +1605,12 @@ static void perf_report(perf_win_t *w, double now, const char *what) {
         static long w0; static int64_t q0;
         if (gcm_wraps != w0) printf("[perf]   command ring: %ld segment switches, CPU waited %.0f ms for the GPU\n", gcm_wraps - w0, (gcm_wrap_qpc - q0) * 1000.0 / plat_ticks_freq());
         if (!strcmp(what, "last")) { w0 = gcm_wraps; q0 = gcm_wrap_qpc; }
+        if (!strcmp(what, "last") && w->sys) {   /* a slow PC: is something else taking the processor, or is it running slowed down (heat, battery)? */
+            double all = (double)(plat_system_cpu_100ns() - w->sys) / (secs * 1e5 * ncpu), sp = plat_cpu_speed_pct();
+            printf("[perf]   this PC: every program together %.0f%% of the CPU", all);
+            if (sp > 0) printf(", processor at %.0f%% of its rated speed", sp);
+            printf("\n");
+        }
         if (n || sk || wt) printf("[perf]   shaders: %ld compiled (%.0f ms), %ld draws skipped while compiling, %ld draws waited\n", n, us / 1000.0, sk, wt);
     }
 }

@@ -134,6 +134,8 @@ enum { PLAT_PRIO_LOWEST = -2, PLAT_PRIO_BELOW_NORMAL = -1, PLAT_PRIO_NORMAL = 0,
 void plat_thread_set_priority(plat_thread_t *t, int prio);  /* SetThreadPriority; t NULL = calling thread. POSIX: best effort */
 uint64_t plat_thread_cpu_100ns(plat_thread_t *t);     /* GetThreadTimes kernel+user, 100 ns units; 0 if unknown or t NULL */
 uint64_t plat_process_cpu_100ns(void);                /* GetProcessTimes kernel+user, 100 ns units */
+uint64_t plat_system_cpu_100ns(void);                  /* CPU time of every program since the PC started, all processors together; 0 = unknown */
+double plat_cpu_speed_pct(void);                       /* the processors' average speed since the last call, % of the rated one (over 100: turbo); 0 = unknown */
 void *plat_thread_native(plat_thread_t *t);           /* Windows: the HANDLE (for #ifdef _WIN32 profilers); POSIX: pthread_t * */
 unsigned long plat_thread_id(void);                   /* GetCurrentThreadId (POSIX: gettid), for logs */
 unsigned long plat_process_id(void);                  /* GetCurrentProcessId */

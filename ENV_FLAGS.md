@@ -17,6 +17,7 @@ those `MNR_D3D_*` ones that make sense there.
 | `MNR_ROOT` | =<folder>: the MNR folder to use (otherwise the folder the launcher sits in, the chosen install folder, or `Games/MNR` in your user folder). The game reads it too (default: found from its own folder) |
 | `MNR_KIT_URL` | =<url>: download the Linux or macOS build kit from there instead of the release (its checksum must still match) |
 | `MNR_LAUNCHER_TOUCH` | =0: the launcher uses pointer events only on X11 (for X servers on Android where its buttons don't take clicks) |
+| `MNR_BUILD_MEMORY` | =<GB>: build.py plans for this much memory instead of what is free (fewer files at once; under 4 GB no optimisation across files) |
 | `MNR_RUNTIME_LIBS` | =<folder>: build.py takes the libraries the game ships with (SDL3, shaderc, MoltenVK) from there; the launcher sets it from the kit |
 
 The recompiler scripts read these while they translate (rebuild with `build.py --regen --spu` after changing one):

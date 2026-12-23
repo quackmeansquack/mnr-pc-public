@@ -11,6 +11,7 @@ Usage: python -I build.py [--target windows|linux|linux-arm64|macos-arm64|macos-
 Object files are reused when newer than their source and runtime.h.
 """
 import argparse
+import threading
 import concurrent.futures
 import hashlib
 import os
@@ -111,6 +112,7 @@ def cpu_has_v3():
         return all(f in flags for f in ('avx2', 'fma', 'bmi1', 'bmi2', 'movbe', 'f16c', 'abm'))
     except Exception:
         return False
+DEBUG = '-gline-tables-only'   # function names and line numbers (crash reports, profiles); full -g took 2.5 times the memory on the big files
 PGO = []   # -fprofile-generate / -fprofile-use=... (main)
 PGO_GEN_SKIP = {'recomp_041.c', 'recomp_063.c', 'recomp_065.c', 'recomp_068.c'}   # their huge functions took the instrumented -O2 compile over an hour each
 def compile_one(src, opt, lto):
@@ -123,14 +125,15 @@ def compile_one(src, opt, lto):
     flags = flags + (ARM_MARCH[TARGET] if TARGET in ARM_MARCH else x86_cpu_flags()) + ['-ffp-contract=off']
     pgo = PGO
     if PGO == ['-fprofile-generate'] and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
-    p = subprocess.run([CC, f'-{opt}', '-g', '-w', '-fwrapv', *CFLAGS, *flags, *pgo, '-c', src, '-o', obj],
+    p = subprocess.run([CC, f'-{opt}', DEBUG, '-w', '-fwrapv', *CFLAGS, *flags, *pgo, '-c', src, '-o', obj],
                        capture_output=True, text=True)
     return src, p.returncode, p.stderr
 
 
 def free_memory():
-    """Memory programs can still get, in bytes (0: unknown)."""
+    """Memory programs can still get, in bytes (0: unknown). MNR_BUILD_MEMORY=<GB> sets it by hand."""
     try:
+        if os.environ.get('MNR_BUILD_MEMORY'): return int(float(os.environ['MNR_BUILD_MEMORY']) * 2**30)
         if sys.platform == 'win32':
             import ctypes
             m = (ctypes.c_uint64 * 8)(); m[0] = 64   # MEMORYSTATUSEX: length + load, total, available, ...
@@ -146,7 +149,23 @@ def jobs_for(jobs, base, each, what):
     n = max(1, min(jobs, int((free - base) // each))) if free else jobs
     if n < jobs: print(f'{what}: {n} at a time instead of {jobs} ({free / 2**30:.1f} GB of memory free)', flush=True)
     return n
-COMPILE_MEM = 650 << 20   # what the biggest files take each
+class Memory:
+    """Lets a compile start once the memory it needs is free: about 120 MB per MB of C (measured: 1.8 GB for an 18 MB SPU
+    program, 0.7 GB for a 5 MB file). A file too big for the budget runs alone."""
+    def __init__(self):
+        self.budget = self.left = max((free_memory() or 1 << 50) - (512 << 20), 1)
+        self.cv = threading.Condition()
+    def run(self, fn, src, *args):
+        need = min((200 << 20) + 120 * os.path.getsize(src), self.budget)
+        with self.cv:
+            self.cv.wait_for(lambda: self.left >= need)
+            self.left -= need
+        try:
+            return fn(src, *args)
+        finally:
+            with self.cv: self.left += need; self.cv.notify_all()
+# The ThinLTO link takes under 2.5 GB with 4 threads, and more threads don't make it faster (one huge file sets the pace)
+LINK_BASE, LINK_MEM, LTO_MEM = 512 << 20, 512 << 20, 4 << 30
 
 
 def stamp_mode(out, mode):
@@ -186,7 +205,7 @@ def host_only(args, g):
     shutil.copy2(os.path.join(HERE, g['header']), os.path.join(OUT, 'game.h'))
     if args.pgo_gen: PGO = ['-fprofile-generate']
     elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
-    stamp_mode(OUT, f'{MARCH} {args.target} {args.opt}' + (' pgo-gen' if args.pgo_gen else ' pgo-use' if args.pgo_use else ''))
+    stamp_mode(OUT, f'{MARCH} {args.target} {args.opt} {DEBUG}' + (' pgo-gen' if args.pgo_gen else ' pgo-use' if args.pgo_use else ''))
     write_opts(OUT, args)
     for f in HOST_FILES:
         shutil.copy2(os.path.join(HERE, f), OUT)
@@ -241,6 +260,9 @@ def main():
                  f'download {tg["url"]}\nand extract it into {TOOLS}')
     if args.target != 'windows' and not shutil.which(CC):
         sys.exit(f'build.py: C compiler not found: {CC} (set $CC)')
+    if args.lto and not args.host_only and 0 < free_memory() < LTO_MEM:
+        print(f'[memory] {free_memory() / 2**30:.1f} GB free: building without the optimisation across files, which needs {LTO_MEM >> 30} GB', flush=True)
+        args.lto = False
     if args.lto and args.target.startswith('linux') and not args.host_only and not shutil.which('ld.lld'):
         print('warning: ld.lld not found on PATH; ThinLTO needs it, building the linux target without --lto', flush=True)
         args.lto = False
@@ -279,10 +301,12 @@ def main():
     for f in HOST_FILES:
         shutil.copy2(os.path.join(HERE, f), OUT)
     sources = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith('.c'))
+    sources.sort(key=os.path.getsize, reverse=True)   # the big ones first: they'd hold up the end
     failed = []
     print(f'[stage] compiling {len(sources)} files', flush=True)
-    with concurrent.futures.ThreadPoolExecutor(jobs_for(args.jobs, 512 << 20, COMPILE_MEM, 'compiling')) as pool:
-        futs = [pool.submit(compile_one, s, args.opt, args.lto) for s in sources]
+    with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
+        mem = Memory()
+        futs = [pool.submit(mem.run, compile_one, s, args.opt, args.lto) for s in sources]
         for i, fu in enumerate(concurrent.futures.as_completed(futs), 1):
             src, rc, err = fu.result()
             print(f'[compile] {i}/{len(sources)} {os.path.basename(src)}', flush=True)
@@ -294,10 +318,10 @@ def main():
     suffix = '.lto.o' if args.lto else '.o'
     objs = sorted(os.path.join(OUT, f) for f in os.listdir(OUT) if f.endswith(suffix) and (args.lto or not f.endswith('.lto.o')))
     print('[stage] linking (optimising across files)' if args.lto else '[stage] linking', flush=True)
-    lto_link = ['-flto=thin', f'-{args.opt}', f'-Wl,--thinlto-jobs={args.jobs}'] if args.lto else []
+    lto_link = ['-flto=thin', f'-{args.opt}', f'-Wl,--thinlto-jobs={jobs_for(min(args.jobs, 4), LINK_BASE, LINK_MEM, "linking")}'] if args.lto else []
     if args.lto and args.target.startswith('linux'): lto_link.insert(0, '-fuse-ld=lld')   # (the system default, GNU ld, has no ThinLTO options)
     exe = args.exe or tg['exe']
-    subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), '-g', *tg['ldflags'], *objs, *tg['libs'], '-o', os.path.join(OUT, exe)], check=True)
+    subprocess.run([CC, *lto_link, *(['-fprofile-generate'] if args.pgo_gen else []), DEBUG, *tg['ldflags'], *objs, *tg['libs'], '-o', os.path.join(OUT, exe)], check=True)
     # the Linux build kit's SDL3 and shaderc go next to the game, which finds them there ($ORIGIN): nothing to install
     kit_libs = os.environ.get('MNR_RUNTIME_LIBS') if args.target != 'windows' else None
     if kit_libs:

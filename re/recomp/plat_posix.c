@@ -592,6 +592,12 @@ void plat_dir_close(plat_dir_t *d) {
 
 /* ------------------------------------------------------------------ machine and text */
 void plat_cpu_setup(char *msg, int cap) { if (cap > 0) *msg = 0; }   /* (Windows only: the Linux and macOS schedulers know these cores) */
+uint64_t plat_system_cpu_100ns(void) {
+    unsigned long long v[8] = {0}; FILE *f = fopen("/proc/stat", "r"); if (!f) return 0;
+    int n = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7); fclose(f);
+    return n < 4 ? 0 : (v[0] + v[1] + v[2] + v[5] + v[6] + v[7]) * 10000000ULL / (uint64_t)sysconf(_SC_CLK_TCK);
+}
+double plat_cpu_speed_pct(void) { return 0; }
 int plat_cpu_count(void) { long n = sysconf(_SC_NPROCESSORS_ONLN); return n > 0 ? (int)n : 1; }
 uint64_t plat_mem_total(void) {
     long pages = sysconf(_SC_PHYS_PAGES), ps = sysconf(_SC_PAGESIZE);

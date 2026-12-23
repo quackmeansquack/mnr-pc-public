@@ -278,6 +278,29 @@ void plat_cpu_setup(char *msg, int cap) {
     for (int i = 0; i < 4; i++) if (eff[i] && o < cap) o += snprintf(msg + o, (size_t)(cap - o), " %d:%d", i, eff[i]);
     if (o < cap) snprintf(msg + o, (size_t)(cap - o), ", low power cores avoided: %d, power throttling %s", na, quick ? "off" : "left to Windows");
 }
+uint64_t plat_system_cpu_100ns(void) {
+    FILETIME i, k, u; if (!GetSystemTimes(&i, &k, &u)) return 0;
+#define FT(f) ((uint64_t)(f).dwHighDateTime << 32 | (f).dwLowDateTime)
+    return FT(k) + FT(u) - FT(i);   /* (the kernel time includes the idle time) */
+#undef FT
+}
+double plat_cpu_speed_pct(void) {   /* the performance counter Task Manager's "Speed" comes from; pdh.dll is loaded on the first call */
+    typedef LONG (WINAPI *open_t)(LPCWSTR, DWORD_PTR, HANDLE *); typedef LONG (WINAPI *add_t)(HANDLE, LPCWSTR, DWORD_PTR, HANDLE *);
+    typedef LONG (WINAPI *collect_t)(HANDLE); typedef struct { DWORD status; double v; } val_t;
+    typedef LONG (WINAPI *get_t)(HANDLE, DWORD, DWORD *, val_t *);
+    static int st; static HANDLE q, c; static collect_t collect; static get_t get;
+    if (!st) {
+        st = -1;
+        HMODULE m = LoadLibraryExA("pdh.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!m) return 0;
+        open_t op = (open_t)(void *)GetProcAddress(m, "PdhOpenQueryW"); add_t add = (add_t)(void *)GetProcAddress(m, "PdhAddEnglishCounterW");
+        collect = (collect_t)(void *)GetProcAddress(m, "PdhCollectQueryData"); get = (get_t)(void *)GetProcAddress(m, "PdhGetFormattedCounterValue");
+        if (!op || !add || !collect || !get || op(NULL, 0, &q) || add(q, L"\\Processor Information(_Total)\\% Processor Performance", 0, &c)) return 0;
+        st = 1; collect(q); return 0;
+    }
+    val_t v = {0};
+    if (st < 0 || collect(q) || get(c, 0x200 | 0x8000 /* double, over 100 allowed */, NULL, &v) || v.status > 1) return 0;
+    return v.v;
+}
 int plat_cpu_count(void) { SYSTEM_INFO si; GetSystemInfo(&si); return (int)si.dwNumberOfProcessors; }
 uint64_t plat_mem_total(void) { MEMORYSTATUSEX ms = {sizeof ms}; return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0; }
 int plat_cpu_name(char *buf, size_t cap) {
