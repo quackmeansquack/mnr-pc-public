@@ -53,7 +53,7 @@ static void prog_call(const spu_prog_t *p, spu_t *s) {
 }
 int spu_run_task(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg, uint64_t max_steps) {
     int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1;
-    int r = spu_run_task_inner(elf, arg, taskset_arg, max_steps);
+    int r; { SPU_FP_SCOPE; r = spu_run_task_inner(elf, arg, taskset_arg, max_steps); }
     t1 = plat_ticks();
     spu_seconds += (double)(t1 - t0) / f;
     spu_time_note(elf, 0, t0, t0, t1);
@@ -237,6 +237,7 @@ static void spu_time_note(uint32_t elf, uint32_t entry, int64_t t0, int64_t t_ru
  * reads with lqa 0x1C0) is distinct per thread, and regs[0] (the qTask ctx argument, also the SPU
  * number) is replaced by it, so per-SPU buffers in main memory are not shared between threads. */
 int spu_run_func(uint32_t elf, uint32_t init, uint32_t entry, const uint32_t regs[6], uint32_t scratch, uint64_t max_steps) {
+    SPU_FP_SCOPE;
     static __thread spu_t *s;
     static __thread int spu_num = -1;
     static volatile long next_num;
@@ -384,6 +385,7 @@ void spu_dma_trace(spu_t *s, uint32_t ea, uint32_t lsa, uint32_t size) {   /* PU
         printf("[jobdma] bin 0x%08x PUT 0x%08x <- LS 0x%05x, %u bytes, max |float| %g%s\n", cur_job_bin, ea, lsa, size, mx, nan ? " (NaN)" : "");
 }
 int spu_run_job(uint32_t job, uint32_t desc_size) {
+    SPU_FP_SCOPE;
     int64_t f = plat_ticks_freq(), t0 = plat_ticks(), t1;
     static __thread spu_t *s;
     if (!s) s = malloc(sizeof *s);

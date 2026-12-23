@@ -6,7 +6,7 @@
  * than the element width give 0 (or the sign, for arithmetic shifts), _mm_shuffle_epi8 zeroes a byte whose index has
  * its top bit set, the "not greater" float compares are true for NaN. tools_simd_test.c checks every function against
  * the real intrinsics on an x86 PC (MNR_SIMD_PORT_PREFIX builds this file with renamed functions next to them).
- * Only the 71 intrinsics the runtime uses are here; add new ones (and a test) when the runtime uses more. */
+ * Only the intrinsics the runtime uses are here; add new ones (and a test) when the runtime uses more. */
 #ifndef MNR_SIMD_PORT_H
 #define MNR_SIMD_PORT_H
 #include <stdint.h>
@@ -57,6 +57,19 @@ SPI __m128i SP(_mm_setr_epi8)(char b0, char b1, char b2, char b3, char b4, char 
     return SP_I(((sp_i8){b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15}));
 }
 SPI __m128i SP(_mm_cvtsi32_si128)(int a) { return SP_I(((sp_i32){a, 0, 0, 0})); }
+SPI __m128 SP(_mm_min_ps)(__m128 a, __m128 b) { sp_i32 m = (sp_f32)a < (sp_f32)b; return SP_F((m & (sp_i32)a) | (~m & (sp_i32)b)); }   /* (b when either is NaN) */
+SPI __m128 SP(_mm_max_ps)(__m128 a, __m128 b) { sp_i32 m = (sp_f32)a > (sp_f32)b; return SP_F((m & (sp_i32)a) | (~m & (sp_i32)b)); }
+SPI __m128 SP(_mm_sqrt_ps)(__m128 a) { sp_f32 x = (sp_f32)a; return SP_F(((sp_f32){sqrtf(x[0]), sqrtf(x[1]), sqrtf(x[2]), sqrtf(x[3])})); }
+SPI __m128 SP(_mm_cvtepi32_ps)(__m128i a) { return SP_F(__builtin_convertvector((sp_i32)a, sp_f32)); }
+SPI __m128i SP(_mm_cvttps_epi32)(__m128 a) {   /* out of range and NaN: 0x80000000 */
+    sp_f32 x = (sp_f32)a; const sp_f32 lim = {2147483648.0f, 2147483648.0f, 2147483648.0f, 2147483648.0f}, z = {0, 0, 0, 0};
+    const sp_i32 top = {(int)0x80000000u, (int)0x80000000u, (int)0x80000000u, (int)0x80000000u};
+    sp_i32 ok = (x < lim) & (x >= -lim); x = (sp_f32)(((sp_i32)x & ok) | ((sp_i32)z & ~ok));
+    return SP_I((__builtin_convertvector(x, sp_i32) & ok) | (top & ~ok));
+}
+SPI __m128i SP(_mm_adds_epu8)(__m128i a, __m128i b) { sp_u8 s = (sp_u8)a + (sp_u8)b; return SP_I(s | (sp_u8)(s < (sp_u8)a)); }
+SPI __m128i SP(_mm_srli_epi16)(__m128i a, int n) { return (unsigned)n > 15 ? SP_I(((sp_i32){0, 0, 0, 0})) : SP_I((sp_u16)a >> (uint16_t)n); }
+SPI __m128i SP(_mm_srai_epi16)(__m128i a, int n) { return SP_I((sp_i16)a >> (int16_t)((unsigned)n > 15 ? 15 : n)); }
 SPI __m128i SP(_mm_loadu_si128)(const void *p) { __m128i r; memcpy(&r, p, 16); return r; }
 SPI __m128i SP(_mm_loadl_epi64)(const void *p) { int64_t lo; memcpy(&lo, p, 8); return SP_I(((sp_i64){lo, 0})); }
 SPI void SP(_mm_storeu_si128)(void *p, __m128i a) { memcpy(p, &a, 16); }

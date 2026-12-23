@@ -152,6 +152,7 @@ static int fw_load(fw_t *f) {
 static int run_(spu_t *s, const fw_t *f, const uint8_t cmd[0x80], uint8_t res[0x80], int persistent);
 /* the task may only write its own scratch memory: anything else is dropped and reported (spu_core.h) */
 static int run(spu_t *s, const fw_t *f, const uint8_t cmd[0x80], uint8_t res[0x80], int persistent, uint32_t mem) {
+    SPU_FP_SCOPE;
     spu_guard_lo = mem; spu_guard_hi = mem + 0x5200;
     int r = run_(s, f, cmd, res, persistent);
     spu_guard_lo = spu_guard_hi = 0;

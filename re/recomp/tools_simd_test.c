@@ -40,7 +40,7 @@ static void cmp(const char *name, const void *a, const void *b, size_t n) {
 
 int main(void) {
     T_II(_mm_and_si128) T_II(_mm_or_si128) T_II(_mm_xor_si128) T_II(_mm_andnot_si128)
-    T_II(_mm_add_epi8) T_II(_mm_add_epi16) T_II(_mm_add_epi32) T_II(_mm_sub_epi8) T_II(_mm_sub_epi16) T_II(_mm_sub_epi32)
+    T_II(_mm_add_epi8) T_II(_mm_adds_epu8) T_II(_mm_add_epi16) T_II(_mm_add_epi32) T_II(_mm_sub_epi8) T_II(_mm_sub_epi16) T_II(_mm_sub_epi32)
     T_II(_mm_mullo_epi32) T_II(_mm_min_epi32) T_II(_mm_max_epi32) T_II(_mm_min_epu32)
     T_II(_mm_cmpeq_epi8) T_II(_mm_cmpeq_epi16) T_II(_mm_cmpeq_epi32) T_II(_mm_cmpgt_epi8) T_II(_mm_cmpgt_epi16)
     T_II(_mm_cmpgt_epi32) T_II(_mm_cmplt_epi8)
@@ -50,6 +50,7 @@ int main(void) {
     T_FF(_mm_and_ps) T_FF(_mm_or_ps) T_FF(_mm_xor_ps) T_FF(_mm_andnot_ps)
     T_FF(_mm_add_ps) T_FF(_mm_sub_ps) T_FF(_mm_mul_ps) T_FF(_mm_div_ps) T_FF(_mm_movehl_ps) T_FF(_mm_movelh_ps)
     T_FF(_mm_cmpeq_ps) T_FF(_mm_cmpgt_ps) T_FF(_mm_cmpge_ps) T_FF(_mm_cmpngt_ps) T_FF(_mm_cmpnge_ps)
+    T_FF(_mm_min_ps) T_FF(_mm_max_ps)
     T_F3(_mm_fmadd_ps)
     T_DD(_mm_add_pd) T_DD(_mm_mul_pd)
     for (int k = 0; k < N; k++) {
@@ -66,6 +67,11 @@ int main(void) {
         __m128i c3 = _mm_castps_si128(f), c4 = port_mm_castps_si128(f); cmp("_mm_castps_si128", &c3, &c4, 16);
         int n = (int)(rnd() % 40);
         __m128i r = _mm_slli_epi16(a, n), p = port_mm_slli_epi16(a, n); cmp("_mm_slli_epi16", &r, &p, 16);
+        r = _mm_srli_epi16(a, n); p = port_mm_srli_epi16(a, n); cmp("_mm_srli_epi16", &r, &p, 16);
+        r = _mm_srai_epi16(a, n); p = port_mm_srai_epi16(a, n); cmp("_mm_srai_epi16", &r, &p, 16);
+        r = _mm_cvttps_epi32(f); p = port_mm_cvttps_epi32(f); cmp("_mm_cvttps_epi32", &r, &p, 16);
+        rf = _mm_cvtepi32_ps(a); pf = port_mm_cvtepi32_ps(a); cmp("_mm_cvtepi32_ps", &rf, &pf, 16);
+        rf = _mm_sqrt_ps(_mm_and_ps(f, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)))); pf = port_mm_sqrt_ps(_mm_and_ps(f, _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF)))); cmp("_mm_sqrt_ps", &rf, &pf, 16);
         r = _mm_srli_epi32(a, n); p = port_mm_srli_epi32(a, n); cmp("_mm_srli_epi32", &r, &p, 16);
         uint32_t w = word(); short h = (short)rnd(); char ch = (char)rnd();
         r = _mm_set1_epi8(ch); p = port_mm_set1_epi8(ch); cmp("_mm_set1_epi8", &r, &p, 16);

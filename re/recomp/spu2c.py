@@ -68,6 +68,10 @@ MAX_BLOCK = 48
 DIRECT = os.environ.get('MNR_SPU_DIRECT', '1') != '0'
 CLEAN = os.environ.get('MNR_SPU_CLEAN', '1') != '0'   # skip qf4 on operands an earlier f2w4 in the block produced
 FNREGS = os.environ.get('MNR_SPU_FNREGS', '0') == '1'   # experiment: one register file per program instead of per block
+LOOPS = os.environ.get('MNR_SPU_LOOPS', '013c1e80')  # programs whose loops keep their registers in one local array: skinning, one
+                                                     # loop of 156 instructions, ran 24% faster. The bigger programs gained nothing and
+                                                     # took minutes longer to compile. 'all' or '' to compare.
+LOOP_MAX = 240                                       # ... up to this many instructions
 TASK_BLOCKS = os.environ.get('MNR_SPU_TASK_BLOCKS', '1') != '0'   # task ELFs as blocks too (0: one dispatch per instruction)
 
 
@@ -89,9 +93,10 @@ def branch_target(pc, w):
 
 
 def float_out(w):
-    """The register an instruction fills through f2w4 (fa, fs, fm, fma, fms, fnms, frest), else None."""
+    """The register an instruction fills through f2w4 (fa, fs, fm, fma, fms, fnms, frest, frsqest, csflt, cuflt), else None."""
     if w >> 28 in (0xD, 0xE, 0xF): return (w >> 21) & 0x7F
-    if w >> 21 in (0x2C4, 0x2C5, 0x2C6, 0x1B8): return w & 0x7F
+    if w >> 21 in (0x2C4, 0x2C5, 0x2C6, 0x1B8, 0x1B9): return w & 0x7F
+    if w >> 22 in (0x1DA, 0x1DB): return w & 0x7F
     return None
 
 
@@ -117,6 +122,26 @@ def emit_per_insn(name, insns):
         lines.append(f'L_{pc:x}: if (!spu_exec(s, 0x{w:08x}u, 0x{pc:x})) return; {fall}')
     lines += ['  }', '}', '']
     return '\n'.join(lines)
+
+
+def find_loops(blocks):
+    """Loops to emit as one piece: {index of the first block: index of the last}. A loop is a run of blocks in address order
+    whose last one branches back to the first. Inner loops first; an outer loop replaces them when it is small and calls nothing."""
+    at = {b[0][0]: i for i, b in enumerate(blocks)}
+    found = {}
+    for i, b in enumerate(blocks):
+        t = branch_target(*b[-1])
+        if t in at and at[t] <= i and b[-1][1] >> 23 not in (0x66, 0x62): found[at[t]] = max(found.get(at[t], 0), i)
+    out = {}
+    for h, t in sorted(found.items(), key=lambda x: x[1] - x[0]):
+        size = sum(len(b) for b in blocks[h:t + 1])
+        calls = any(b[-1][1] >> 23 in (0x66, 0x62) or b[-1][1] >> 21 in ENDS_BLOCK_OP11 for b in blocks[h:t + 1])
+        inside = [x for x in out if h <= x <= t]
+        if size > LOOP_MAX or (calls and (inside or t > h)): continue
+        if any(x < h <= out[x] or h <= x <= t < out[x] for x in out): continue   # overlaps another one
+        for x in inside: del out[x]
+        out[h] = t
+    return out
 
 
 def emit(name, insns):
@@ -147,13 +172,37 @@ def emit(name, insns):
         sync_out, sync_in = 'memcpy(s->r, rf, sizeof rf);', 'memcpy(rf, s->r, sizeof rf);'
     else:
         sync_out = sync_in = ''
-    lines += ['  for (;;) {', '    switch (s->pc) {']
+    lines += ['  uint32_t pcx = 0; (void)pcx;', '  for (;;) {', '    switch (s->pc) {']
     lines += [f'    case 0x{b[0][0]:x}: goto L_{b[0][0]:x};' for b in blocks]
     lines += ['    default:',
               f'      if (s->pc < 0x{lo:x}u || s->pc >= 0x{hi:x}u) {{ {sync_out} return; }}',
               f'      {sync_out} if (!spu_exec(s, rd32(s, s->pc), s->pc)) return; {sync_in}',
               '      continue;', '    }']
+    heads = {bb[0][0] for bb in blocks}
+    loops = find_loops(blocks) if (LOOPS == 'all' or name[-8:] in LOOPS.split(',')) and DIRECT and not FNREGS else {}
+    for h, t in loops.items():
+        # A loop: its registers are loaded once on the way in (always at its first block) and written back on the way out. Its
+        # other blocks are also emitted on their own below, for jumps into the middle.
+        body = blocks[h:t + 1]; inner = {bb[0][0] for bb in body}
+        used = sorted(set().union(*(regs(w) for bb in body for _, w in bb)))
+        load = ' '.join(f'rf[{r}] = s->r[{r}];' for r in used); wb = ' '.join(f's->r[{r}] = rf[{r}];' for r in used)
+        lines += [f'L_{body[0][0][0]:x}: {{', f'    q_t rf[128]; uint32_t npc; {load}']
+        for k0, b in enumerate(body):
+            lines.append(f'I_{b[0][0]:x}:;')
+            clean = set()
+            for k, (pc, w) in enumerate(b):
+                lines.append(f'    if (!spu_exec_r(s, rf, &npc, 0x{w:08x}u, 0x{pc:x}, {clean_bits(w, clean)})) {{ pcx = 0x{pc:x}; goto X_{h}; }}')
+                fo = float_out(w); clean -= regs(w)
+                if fo is not None: clean.add(fo)
+                if k + 1 < len(b): lines.append(f'    if (npc != 0x{pc + 4:x}) goto O_{h};')
+            tgt = branch_target(*b[-1])
+            for x in dict.fromkeys((tgt, b[-1][0] + 4)):
+                if x in inner: lines.append(f'    if (npc == 0x{x:x}) goto I_{x:x};')
+                elif x in heads: lines.append(f'    if (npc == 0x{x:x}) {{ {wb} goto L_{x:x}; }}')
+            lines.append(f'    goto O_{h};')
+        lines += [f'O_{h}: {wb} s->pc = npc; continue;', f'X_{h}: {wb} s->pc = pcx; return;', '  }']
     for bi, b in enumerate(blocks):
+        if bi in loops: continue
         used = sorted(set().union(*(regs(w) for _, w in b)))
         load = '' if FNREGS else ' '.join(f'rf[{r}] = s->r[{r}];' for r in used)
         wb = '' if FNREGS else ' '.join(f's->r[{r}] = rf[{r}];' for r in used)
@@ -171,7 +220,6 @@ def emit(name, insns):
                 lines.append(f'    if (npc != 0x{pc + 4:x}) {{ {wb} s->pc = npc; continue; }}')
         # leave the block: straight to the next block or the branch's (static) target without the switch
         # (MNR_SPU_DIRECT=0 in the environment at build time gives the old exits through the switch)
-        heads = {bb[0][0] for bb in blocks}
         tgt = branch_target(b[-1][0], b[-1][1]) if DIRECT else None
         go = ''
         if tgt is not None and tgt in heads and tgt != nxt:

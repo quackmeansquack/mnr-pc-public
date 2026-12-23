@@ -76,24 +76,33 @@ static inline uint32_t f2w(float f) {
     else if (e == 0) u &= 0x80000000u;
     return u;
 }
-/* the same, four lanes at once (the per-lane branches were most of the SPU float work in race profiles). On the
- * magnitude bits, as integers: min with FLT_MAX turns exponent 255 into +-FLT_MAX, a compare clears denormals;
- * the sign goes back on after. Plain single-uop SSE (the blendv versions were a quarter of the audio mixer's time). */
+/* the same, four lanes at once, with the CPU's own flush-to-zero mode on (SPU_FP_SCOPE: every SPU program runs inside one),
+ * which makes denormal operands and results +-0 as the SPU does. What is left is the top of the range. qf4, as integers:
+ * the signed min brings positive numbers down to FLT_MAX, the unsigned min negative ones to -FLT_MAX. f2w4: Inf -> +-FLT_MAX
+ * (a NaN can't come out: no operand is Inf or NaN after qf4). Compared with the scalar rules (qf, f2w) over 200 million
+ * random and edge-case operations: the same, except that results below 1e-36 may come out as 0. */
+static inline uint32_t spu_fp_begin(void) {
+#if defined(__aarch64__)
+    uint64_t v; __asm__ volatile("mrs %0, fpcr" : "=r"(v)); __asm__ volatile("msr fpcr, %0" :: "r"(v | 1u << 24)); return (uint32_t)v;
+#else
+    uint32_t v = _mm_getcsr(); _mm_setcsr(v | 0x8040); return v;   /* FTZ, DAZ */
+#endif
+}
+static inline void spu_fp_end(const uint32_t *v) {
+#if defined(__aarch64__)
+    __asm__ volatile("msr fpcr, %0" :: "r"((uint64_t)*v));
+#else
+    _mm_setcsr(*v);
+#endif
+}
+#define SPU_FP_SCOPE __attribute__((cleanup(spu_fp_end), unused)) const uint32_t spu_fp_old = spu_fp_begin()
 static inline __m128 qf4(const q_t *q) {
     __m128i u; memcpy(&u, q, 16);
-    const __m128i sm = _mm_set1_epi32((int)0x80000000u);
-    __m128i m = _mm_min_epu32(_mm_andnot_si128(sm, u), _mm_set1_epi32(0x7F7FFFFF));
-    m = _mm_and_si128(m, _mm_cmpgt_epi32(m, _mm_set1_epi32(0x007FFFFF)));
-    return _mm_castsi128_ps(_mm_or_si128(m, _mm_and_si128(u, sm)));
+    return _mm_castsi128_ps(_mm_min_epu32(_mm_min_epi32(u, _mm_set1_epi32(0x7F7FFFFF)), _mm_set1_epi32((int)0xFF7FFFFFu)));
 }
-static inline void f2w4(q_t *out, __m128 f) {   /* Inf -> +-FLT_MAX, NaN -> 0, denormals -> +-0 */
-    __m128i u = _mm_castps_si128(f);
-    const __m128i sm = _mm_set1_epi32((int)0x80000000u);
-    __m128i m = _mm_andnot_si128(sm, u), nan = _mm_cmpgt_epi32(m, _mm_set1_epi32(0x7F800000));
-    m = _mm_min_epu32(m, _mm_set1_epi32(0x7F7FFFFF));
-    m = _mm_and_si128(m, _mm_cmpgt_epi32(m, _mm_set1_epi32(0x007FFFFF)));
-    u = _mm_andnot_si128(nan, _mm_or_si128(m, _mm_and_si128(u, sm)));
-    memcpy(out, &u, 16);
+static inline void f2w4(q_t *out, __m128 f) {
+    const __m128 mx = _mm_castsi128_ps(_mm_set1_epi32(0x7F7FFFFF)), mn = _mm_castsi128_ps(_mm_set1_epi32((int)0xFF7FFFFFu));
+    f = _mm_min_ps(_mm_max_ps(f, mn), mx); memcpy(out, &f, 16);
 }
 static inline void m2w4(q_t *out, __m128 m) { memcpy(out, &m, 16); }
 /* uniform byte/halfword lane ops in SSE (each lane's position in the word doesn't matter for them) */
@@ -102,9 +111,9 @@ static inline void QS(q_t *q, __m128i x) { memcpy(q, &x, 16); }
 static inline __m128i cmpgtu8(__m128i a, __m128i b) { const __m128i k = _mm_set1_epi8((char)0x80); return _mm_cmpgt_epi8(_mm_xor_si128(a, k), _mm_xor_si128(b, k)); }
 static inline __m128i cmpgtu16(__m128i a, __m128i b) { const __m128i k = _mm_set1_epi16((short)0x8000); return _mm_cmpgt_epi16(_mm_xor_si128(a, k), _mm_xor_si128(b, k)); }
 static inline Q_ABI q_t fsm_bytes(uint32_t m) {   /* byte i = 0xFF where bit 15 - i of m is set */
-    q_t r;
-    for (int k = 0; k < 4; k++) { uint32_t n = (m >> (12 - 4 * k)) & 15;
-        r.w[k] = (n & 8 ? 0xFF000000u : 0) | (n & 4 ? 0xFF0000u : 0) | (n & 2 ? 0xFF00u : 0) | (n & 1 ? 0xFFu : 0); }
+    q_t r; const int hi = (int)((m >> 8 & 0xFF) * 0x01010101u), lo = (int)((m & 0xFF) * 0x01010101u);
+    const __m128i k = _mm_setr_epi32((int)0x80402010u, 0x08040201, (int)0x80402010u, 0x08040201);
+    QS(&r, _mm_cmpeq_epi8(_mm_and_si128(_mm_setr_epi32(hi, hi, lo, lo), k), k));
     return r;
 }
 static inline int32_t sext(uint32_t v, int bits) { return (int32_t)(v << (32 - bits)) >> (32 - bits); }
@@ -247,35 +256,34 @@ static void wrch(spu_t *s, uint32_t ch, uint32_t v) {
 #ifdef __SSSE3__
 #include <tmmintrin.h>
 #endif
-/* q_t words are host-endian numbers holding big-endian bytes: SPU byte i sits at host byte i ^ 3.
- * Byte permutations go through a "big-endian byte vector" (byte i at position i) and pshufb. */
-static inline __attribute__((always_inline)) Q_ABI __m128i q_be(q_t q) { return _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)q.w), _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)); }
-static inline __attribute__((always_inline)) Q_ABI q_t be_q(__m128i v) { q_t q; _mm_storeu_si128((__m128i *)q.w, _mm_shuffle_epi8(v, _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12))); return q; }
+/* q_t words are host-endian numbers holding big-endian bytes: SPU byte i sits at host byte i ^ 3. Byte permutations work on
+ * the host order directly: every index is xored with 3 (reordering the operands and the result took more than the
+ * permutation, in every program). */
+#define Q_IOTA _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12)   /* each host byte's SPU byte number */
 static inline __attribute__((always_inline)) Q_ABI q_t shufb(q_t a, q_t b, q_t c) {
-    __m128i A = q_be(a), B = q_be(b), C = q_be(c);
-    __m128i sel = _mm_and_si128(C, _mm_set1_epi8(0x1F)), b4 = _mm_set1_epi8(0x10), hi = _mm_set1_epi8((char)0x80);
-    __m128i fromB = _mm_cmpeq_epi8(_mm_and_si128(sel, b4), b4);                       /* index 16..31 */
-    __m128i ra = _mm_shuffle_epi8(A, _mm_or_si128(sel, _mm_and_si128(fromB, hi)));     /* zero where from B */
-    __m128i rb = _mm_shuffle_epi8(B, _mm_or_si128(sel, _mm_andnot_si128(fromB, hi)));  /* zero where from A */
-    __m128i r = _mm_or_si128(ra, rb);
-    __m128i m80 = _mm_cmplt_epi8(C, _mm_setzero_si128());                                /* 1xxxxxxx: constants */
-    __m128i c0 = _mm_set1_epi8((char)0xC0), e0 = _mm_set1_epi8((char)0xE0);
-    __m128i mC0 = _mm_cmpeq_epi8(_mm_and_si128(C, c0), c0), mE0 = _mm_cmpeq_epi8(_mm_and_si128(C, e0), e0);
-    __m128i k = _mm_or_si128(_mm_andnot_si128(mE0, mC0), _mm_and_si128(mE0, hi));       /* 10: 00, 110: FF, 111: 80 */
-    return be_q(_mm_or_si128(_mm_andnot_si128(m80, r), k));
+    __m128i C = QV(&c), t70 = _mm_set1_epi8(0x70);
+    /* 0..15 from a, 16..31 from b, 128 and up neither: pshufb gives 0 where bit 7 is set, and adding 0x70 (saturating) sets
+     * it from 16 up while keeping the low four bits */
+    __m128i s = _mm_xor_si128(_mm_and_si128(C, _mm_set1_epi8((char)0x9F)), _mm_set1_epi8(3));
+    __m128i ra = _mm_shuffle_epi8(QV(&a), _mm_adds_epu8(s, t70));
+    __m128i rb = _mm_shuffle_epi8(QV(&b), _mm_adds_epu8(_mm_xor_si128(s, _mm_set1_epi8(0x10)), t70));
+    /* constants by the top bits: 10x 00, 110 FF, 111 80 */
+    __m128i k = _mm_shuffle_epi8(_mm_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -128, -128), _mm_and_si128(_mm_srli_epi32(C, 4), _mm_set1_epi8(15)));
+    q_t r; QS(&r, _mm_or_si128(_mm_or_si128(ra, rb), k)); return r;
 }
-static inline Q_ABI q_t qperm_bytes(q_t a, __m128i idx) { return be_q(_mm_shuffle_epi8(q_be(a), idx)); }   /* idx bit 7 = zero */
+static inline Q_ABI q_t qperm_bytes(q_t a, __m128i idx) {   /* idx: SPU byte numbers in host order, bit 7 = zero */
+    q_t r; QS(&r, _mm_shuffle_epi8(QV(&a), _mm_xor_si128(idx, _mm_set1_epi8(3)))); return r;
+}
 static inline Q_ABI q_t qshl_bytes(q_t a, int n) {
-    __m128i i = _mm_add_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm_set1_epi8((char)(n > 16 ? 16 : n)));
+    __m128i i = _mm_add_epi8(Q_IOTA, _mm_set1_epi8((char)(n > 16 ? 16 : n)));
     return qperm_bytes(a, _mm_or_si128(i, _mm_cmpgt_epi8(i, _mm_set1_epi8(15))));
 }
 static inline Q_ABI q_t qshr_bytes(q_t a, int n) {
-    __m128i i = _mm_sub_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm_set1_epi8((char)(n > 16 ? 16 : n)));
-    return qperm_bytes(a, _mm_or_si128(i, _mm_cmplt_epi8(i, _mm_setzero_si128())));
+    __m128i i = _mm_sub_epi8(Q_IOTA, _mm_set1_epi8((char)(n > 16 ? 16 : n)));
+    return qperm_bytes(a, i);   /* (negative: bit 7) */
 }
 static inline Q_ABI q_t qrot_bytes(q_t a, int n) {
-    __m128i i = _mm_and_si128(_mm_add_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15), _mm_set1_epi8((char)(n & 15))), _mm_set1_epi8(15));
-    return qperm_bytes(a, i);
+    return qperm_bytes(a, _mm_and_si128(_mm_add_epi8(Q_IOTA, _mm_set1_epi8((char)(n & 15))), _mm_set1_epi8(15)));
 }
 #else
 static q_t shufb(q_t a, q_t b, q_t c) {
@@ -334,6 +342,40 @@ static uint32_t cfltu(float f, int scale) {
     if (d >= 4294967295.0) return 0xFFFFFFFF;
     return (uint32_t)d;
 }
+
+/* the conversions, four lanes at once (sc: 2^sc is a normal float for all but absurd scales; those go lane by lane) */
+static inline __m128 p2f4(int e) { return _mm_castsi128_ps(_mm_set1_epi32((e + 127) << 23)); }
+static inline __attribute__((always_inline)) q_t cflts4(const q_t *a, int sc) {
+    q_t r;
+    if (sc < -120 || sc > 120) { for (int i = 0; i < 4; i++) r.w[i] = (uint32_t)cflts(qf(a, i), sc); return r; }
+    __m128 x = _mm_mul_ps(qf4(a), p2f4(sc));   /* (out of range gives 0x80000000: the top end is turned into 0x7FFFFFFF) */
+    __m128i v = _mm_xor_si128(_mm_cvttps_epi32(x), _mm_castps_si128(_mm_cmpge_ps(x, _mm_set1_ps(2147483648.0f))));
+    memcpy(&r, &v, 16); return r;
+}
+static inline __attribute__((always_inline)) q_t cfltu4(const q_t *a, int sc) {
+    q_t r;
+    if (sc < -120 || sc > 120) { for (int i = 0; i < 4; i++) r.w[i] = cfltu(qf(a, i), sc); return r; }
+    const __m128 half = _mm_set1_ps(2147483648.0f);
+    __m128 x = _mm_max_ps(_mm_mul_ps(qf4(a), p2f4(sc)), _mm_setzero_ps());
+    __m128i big = _mm_castps_si128(_mm_cmpge_ps(x, half));   /* 2^31 and up: converted less 2^31, which goes back on */
+    __m128i v = _mm_cvttps_epi32(_mm_sub_ps(x, _mm_and_ps(_mm_castsi128_ps(big), half)));
+    v = _mm_xor_si128(v, _mm_and_si128(big, _mm_set1_epi32((int)0x80000000u)));
+    v = _mm_or_si128(v, _mm_castps_si128(_mm_cmpge_ps(x, _mm_set1_ps(4294967296.0f))));
+    memcpy(&r, &v, 16); return r;
+}
+static inline __attribute__((always_inline)) q_t csflt4(const q_t *a, int sc) {
+    q_t r;
+    if (sc < -90 || sc > 120) { for (int i = 0; i < 4; i++) r.w[i] = f2w((float)((double)(int32_t)a->w[i] * p2i(-sc))); return r; }
+    __m128i v; memcpy(&v, a, 16); f2w4(&r, _mm_mul_ps(_mm_cvtepi32_ps(v), p2f4(-sc))); return r;
+}
+static inline __attribute__((always_inline)) q_t cuflt4(const q_t *a, int sc) {   /* (both halves convert exactly, so their sum is rounded once) */
+    q_t r;
+    if (sc < -90 || sc > 120) { for (int i = 0; i < 4; i++) r.w[i] = f2w((float)((double)a->w[i] * p2i(-sc))); return r; }
+    __m128i v; memcpy(&v, a, 16);
+    __m128 hi = _mm_mul_ps(_mm_cvtepi32_ps(_mm_srli_epi32(v, 16)), _mm_set1_ps(65536.0f)), lo = _mm_cvtepi32_ps(_mm_and_si128(v, _mm_set1_epi32(0xFFFF)));
+    f2w4(&r, _mm_mul_ps(_mm_add_ps(hi, lo), p2f4(-sc))); return r;
+}
+static inline __m128 qabs4(const q_t *a) { return _mm_and_ps(qf4(a), _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF))); }
 
 /* ------------------------------------------------------------------ interpreter */
 static int unknown_reported;
@@ -424,10 +466,10 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     }
     /* RI8 */
     switch (op10) {
-    case 0x1D8: { int sc = 173 - (int)((w >> 14) & 0xFF); for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)cflts(qf(&A, i), sc); *T = R; goto done; }
-    case 0x1D9: { int sc = 173 - (int)((w >> 14) & 0xFF); for (int i = 0; i < 4; i++) R.w[i] = cfltu(qf(&A, i), sc); *T = R; goto done; }
-    case 0x1DA: { int sc = 155 - (int)((w >> 14) & 0xFF); for (int i = 0; i < 4; i++) R.w[i] = f2w((float)((double)(int32_t)A.w[i] * p2i(-sc))); *T = R; goto done; }
-    case 0x1DB: { int sc = 155 - (int)((w >> 14) & 0xFF); for (int i = 0; i < 4; i++) R.w[i] = f2w((float)((double)A.w[i] * p2i(-sc))); *T = R; goto done; }
+    case 0x1D8: { int sc = 173 - (int)((w >> 14) & 0xFF); *T = cflts4(&A, sc); goto done; }
+    case 0x1D9: { int sc = 173 - (int)((w >> 14) & 0xFF); *T = cfltu4(&A, sc); goto done; }
+    case 0x1DA: { int sc = 155 - (int)((w >> 14) & 0xFF); *T = csflt4(&A, sc); goto done; }
+    case 0x1DB: { int sc = 155 - (int)((w >> 14) & 0xFF); *T = cuflt4(&A, sc); goto done; }
     }
     /* RR / RI7 */
     switch (op11) {
@@ -457,10 +499,10 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x079: { uint32_t n = (0u - (uint32_t)i7) & 63; for (int i = 0; i < 4; i++) R.w[i] = n < 32 ? A.w[i] >> n : 0; *T = R; goto done; }   /* rotmi */
     case 0x07A: { uint32_t n = (0u - (uint32_t)i7) & 63; for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)((int32_t)A.w[i] >> (n < 32 ? n : 31)); *T = R; goto done; }
     case 0x07B: { uint32_t n = (uint32_t)i7 & 63; for (int i = 0; i < 4; i++) R.w[i] = n < 32 ? A.w[i] << n : 0; *T = R; goto done; }   /* shli */
-    case 0x07C: { uint32_t n = (uint32_t)i7 & 15; for (int i = 0; i < 8; i++) { uint16_t v = qh(&A, i); qsh(&R, i, (uint16_t)(n ? v << n | v >> (16 - n) : v)); } *T = R; goto done; }
-    case 0x07D: { uint32_t n = (0u - (uint32_t)i7) & 31; for (int i = 0; i < 8; i++) qsh(&R, i, (uint16_t)(n < 16 ? qh(&A, i) >> n : 0)); *T = R; goto done; }
-    case 0x07E: { uint32_t n = (0u - (uint32_t)i7) & 31; for (int i = 0; i < 8; i++) qsh(&R, i, (uint16_t)((int16_t)qh(&A, i) >> (n < 16 ? n : 15))); *T = R; goto done; }
-    case 0x07F: { uint32_t n = (uint32_t)i7 & 31; for (int i = 0; i < 8; i++) qsh(&R, i, (uint16_t)(n < 16 ? qh(&A, i) << n : 0)); *T = R; goto done; }
+    case 0x07C: { uint32_t n = (uint32_t)i7 & 15; if (n) { QS(&R, _mm_or_si128(_mm_slli_epi16(QV(&A), (int)n), _mm_srli_epi16(QV(&A), (int)(16 - n)))); *T = R; } else *T = A; goto done; }
+    case 0x07D: { uint32_t n = (0u - (uint32_t)i7) & 31; if (n < 16) { QS(&R, _mm_srli_epi16(QV(&A), (int)n)); *T = R; } else *T = splat(0); goto done; }
+    case 0x07E: { uint32_t n = (0u - (uint32_t)i7) & 31; QS(&R, _mm_srai_epi16(QV(&A), (int)(n < 16 ? n : 15))); *T = R; goto done; }
+    case 0x07F: { uint32_t n = (uint32_t)i7 & 31; if (n < 16) { QS(&R, _mm_slli_epi16(QV(&A), (int)n)); *T = R; } else *T = splat(0); goto done; }
     case 0x0C0: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] + B.w[i]; *T = R; goto done;   /* a */
     case 0x0C1: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] & B.w[i]; *T = R; goto done;
     case 0x0C2: for (int i = 0; i < 4; i++) R.w[i] = (uint64_t)A.w[i] + B.w[i] > 0xFFFFFFFFull ? 1 : 0; *T = R; goto done;   /* cg */
@@ -478,11 +520,11 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x1B0: { uint32_t v = 0; for (int i = 0; i < 4; i++) v = v << 1 | (A.w[i] & 1); *T = splat(0); T->w[0] = v; goto done; }   /* gb */
     case 0x1B1: { uint32_t v = 0; for (int i = 0; i < 8; i++) v = v << 1 | (qh(&A, i) & 1); *T = splat(0); T->w[0] = v; goto done; }
     case 0x1B2: { uint32_t v = 0; for (int i = 0; i < 16; i++) v = v << 1 | (qb(&A, i) & 1); *T = splat(0); T->w[0] = v; goto done; }
-    case 0x1B4: { uint32_t m = A.w[0]; for (int i = 0; i < 4; i++) R.w[i] = (m >> (3 - i)) & 1 ? ~0u : 0; *T = R; goto done; }   /* fsm */
-    case 0x1B5: { uint32_t m = A.w[0]; for (int i = 0; i < 8; i++) qsh(&R, i, (m >> (7 - i)) & 1 ? 0xFFFF : 0); *T = R; goto done; }
+    case 0x1B4: { const __m128i k = _mm_setr_epi32(8, 4, 2, 1); QS(&R, _mm_cmpeq_epi32(_mm_and_si128(_mm_set1_epi32((int)A.w[0]), k), k)); *T = R; goto done; }   /* fsm */
+    case 0x1B5: { const __m128i k = _mm_setr_epi32(0x00800040, 0x00200010, 0x00080004, 0x00020001); QS(&R, _mm_cmpeq_epi16(_mm_and_si128(_mm_set1_epi16((short)A.w[0]), k), k)); *T = R; goto done; }   /* fsmh */
     case 0x1B6: { R = fsm_bytes(A.w[0] & 0xFFFF); *T = R; goto done; }
     case 0x1B8: f2w4(&R, _mm_div_ps(_mm_set1_ps(1.0f), QF4A)); *T = R; goto done;           /* frest (exact) */
-    case 0x1B9: for (int i = 0; i < 4; i++) R.w[i] = f2w(1.0f / sqrtf(fabsf(qf(&A, i)))); *T = R; goto done;   /* frsqest (exact) */
+    case 0x1B9: f2w4(&R, _mm_div_ps(_mm_set1_ps(1.0f), _mm_sqrt_ps(qabs4(&A)))); *T = R; goto done;   /* frsqest (exact) */
     case 0x1C4: *T = ldq(s, A.w[0] + B.w[0]); goto done;                                /* lqx */
     case 0x1CC: *T = qrot_bytes(A, (int)((B.w[0] >> 3) & 15)); goto done;               /* rotqbybi */
     case 0x1CD: { uint32_t n = (0u - (B.w[0] >> 3)) & 31; *T = n < 16 ? qshr_bytes(A, (int)n) : splat(0); goto done; }   /* rotqmbybi */
@@ -523,7 +565,7 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x2A6: for (int i = 0; i < 2; i++) { int64_t v = (int32_t)A.w[2 * i + 1]; R.w[2 * i] = (uint32_t)(v >> 32); R.w[2 * i + 1] = (uint32_t)v; } *T = R; goto done;   /* xswd */
     case 0x2AE: for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)(int32_t)(int16_t)A.w[i]; *T = R; goto done;   /* xshw */
     case 0x2B4: for (int i = 0; i < 16; i++) qsb(&R, i, (uint8_t)__builtin_popcount(qb(&A, i))); *T = R; goto done;   /* cntb */
-    case 0x2B6: for (int i = 0; i < 8; i++) qsh(&R, i, (uint16_t)(int16_t)(int8_t)(qh(&A, i) & 0xFF)); *T = R; goto done;   /* xsbh */
+    case 0x2B6: QS(&R, _mm_srai_epi16(_mm_slli_epi16(QV(&A), 8), 8)); *T = R; goto done;   /* xsbh */
     case 0x2C0: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] > B.w[i] ? ~0u : 0; *T = R; goto done;   /* clgt */
     case 0x2C1: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] & ~B.w[i]; *T = R; goto done;          /* andc */
     case 0x2C2: m2w4(&R, _mm_cmpgt_ps(QF4A, QF4B)); *T = R; goto done;   /* fcgt */
@@ -550,7 +592,7 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     #undef SD
     case 0x2C8: QS(&R, cmpgtu16(QV(&A), QV(&B))); *T = R; goto done;   /* clgth */
     case 0x2C9: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] | ~B.w[i]; *T = R; goto done;          /* orc */
-    case 0x2CA: for (int i = 0; i < 4; i++) R.w[i] = fabsf(qf(&A, i)) > fabsf(qf(&B, i)) ? ~0u : 0; *T = R; goto done;   /* fcmgt */
+    case 0x2CA: m2w4(&R, _mm_cmpgt_ps(qabs4(&A), qabs4(&B))); *T = R; goto done;   /* fcmgt */
     case 0x2D0: QS(&R, cmpgtu8(QV(&A), QV(&B))); *T = R; goto done;   /* clgtb */
     case 0x2D8: if (A.w[0] > B.w[0]) { s->stopped = 2; return 0; } goto done;   /* hlgt */
     case 0x340: for (int i = 0; i < 4; i++) R.w[i] = A.w[i] + B.w[i] + (T->w[i] & 1); *T = R; goto done;   /* addx */
@@ -568,7 +610,7 @@ static inline __attribute__((always_inline)) int spu_exec_r(spu_t *s, q_t *rf, u
     case 0x3C6: for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)((int32_t)(int16_t)(A.w[i] >> 16) * (int32_t)(int16_t)(B.w[i] >> 16)); *T = R; goto done;   /* mpyhh */
     case 0x3C7: for (int i = 0; i < 4; i++) R.w[i] = (uint32_t)(((int32_t)(int16_t)A.w[i] * (int32_t)(int16_t)B.w[i]) >> 16); *T = R; goto done;   /* mpys */
     case 0x3C8: QS(&R, _mm_cmpeq_epi16(QV(&A), QV(&B))); *T = R; goto done;   /* ceqh */
-    case 0x3CA: for (int i = 0; i < 4; i++) R.w[i] = fabsf(qf(&A, i)) == fabsf(qf(&B, i)) ? ~0u : 0; *T = R; goto done;   /* fcmeq */
+    case 0x3CA: m2w4(&R, _mm_cmpeq_ps(qabs4(&A), qabs4(&B))); *T = R; goto done;   /* fcmeq */
     case 0x3CC: for (int i = 0; i < 4; i++) R.w[i] = (A.w[i] & 0xFFFF) * (B.w[i] & 0xFFFF); *T = R; goto done;   /* mpyu */
     case 0x3CE: for (int i = 0; i < 4; i++) R.w[i] = (A.w[i] >> 16) * (B.w[i] >> 16); *T = R; goto done;   /* mpyhhu */
     case 0x3D0: QS(&R, _mm_cmpeq_epi8(QV(&A), QV(&B))); *T = R; goto done;   /* ceqb */
