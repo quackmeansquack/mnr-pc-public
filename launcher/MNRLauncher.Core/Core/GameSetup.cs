@@ -258,7 +258,38 @@ public static class GameSetup
             }
             throw new InvalidOperationException("The build failed:\n" + tail);
         }
+        await PrepareShaders(report, log, ct);
         report("The game is built.", 1);
+    }
+
+    /// <summary>Compiles the game's shaders into re/shadercache (mnr --shaders, rsx_gpu_common.c), so that the first race doesn't
+    /// have to: the programs come from the player's disc copy. Optional: whatever goes wrong here (or a Cancel) leaves them to
+    /// the game, which compiles them as it meets them.</summary>
+    static async Task PrepareShaders(Report report, Action<string> log, CancellationToken ct)
+    {
+        try
+        {
+            report("Preparing the game's shaders (a minute or two)", 0);
+            try { Plat.Current.MakeExecutable(Paths.GameExe); } catch (Exception) { }
+            var psi = new ProcessStartInfo { FileName = Paths.GameExe, WorkingDirectory = Paths.ReDir, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            psi.ArgumentList.Add(Paths.Eboot); psi.ArgumentList.Add("--shaders");
+            using var p = Process.Start(psi)!;
+            void Line(string? l)
+            {
+                if (l == null || !l.StartsWith("[shaders]")) return;
+                var m = Regex.Match(l, @"^\[shaders\] (\d+) of (\d+)$");
+                if (m.Success) report($"Preparing the game's shaders ({m.Groups[1].Value} of {m.Groups[2].Value})", (double)int.Parse(m.Groups[1].Value) / Math.Max(1, int.Parse(m.Groups[2].Value)));
+                else log(l);
+            }
+            p.OutputDataReceived += (_, e) => Line(e.Data); p.ErrorDataReceived += (_, _) => { };
+            p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(TimeSpan.FromMinutes(20));
+            using (limit.Token.Register(() => { try { p.Kill(true); } catch (Exception) { } }))
+                await p.WaitForExitAsync(CancellationToken.None);
+            if (p.ExitCode != 0) log($"[launcher] the shaders weren't all prepared (exit code {p.ExitCode}): the game makes the rest while playing");
+        }
+        catch (Exception ex) { log("[launcher] the shaders weren't prepared: " + ex.Message); }
     }
 
     static async Task<(int code, string tail)> RunBuild(bool pgo, string profile, Report report, Action<string> log, CancellationToken ct)

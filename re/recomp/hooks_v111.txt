@@ -170,3 +170,5 @@ a59e0c prehook_game_printf pre
 3467e0 prehook_prop_place pre
 346f78 prehook_prop_place pre
 37e668 prehook_stroke_load pre
+# libgcm's cellGcmFlush: publishes the commands and wakes the RSX command processor (host.c)
+827264 hook_gcm_flush native

@@ -22,7 +22,8 @@ those `MNR_D3D_*` ones that make sense there.
 
 The recompiler scripts read these while they translate (rebuild with `build.py --regen --spu` after changing one):
 `MNR_PPU_NOALIAS=0`, `MNR_SPU_DIRECT=0`, `MNR_SPU_CLEAN=0` and `MNR_SPU_TASK_BLOCKS=0` go back to the older, slower
-generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.py) names the hook list.
+generated code; `MNR_SPU_LOOPS=<programs>|all` picks the SPU programs whose loops keep their registers in one place (default:
+skinning); `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.py) names the hook list.
 
 ## Set by the launcher for the game
 
@@ -62,7 +63,8 @@ generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.p
 | `MNR_NP_HELPER` | online (the launcher's ticket service) | =<ip:port>: where the launcher serves sign-in tickets and RPCN events |
 | `MNR_ASPECT` | Settings > Graphics: Screen shape (when not 16:9) | =<w>:<h> (16:10, 3:2, 21:9, 24:10, 32:9): the race and 3D scenes fill that shape, menus and HUD stay 16:9 |
 | `MNR_FOV` | Settings > Graphics: Field of view | =<degrees>, -30..60: added to the game cameras' field of view |
-| `MNR_LOW_DETAIL` | Settings > Graphics: detail | =1: the two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances); =2: the three-player detail (lower still) |
+| `MNR_LOW_DETAIL` | Settings > Graphics: detail | =1: the two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances); =2: the three-player detail (lower still); =3: less than the four-player detail (props and ground at their simplest, things that look small on the screen not drawn) |
+| `MNR_LOD` | (tests) | =<name>=<number>,...: changes numbers of the chosen detail set (LODPARAMETERS: PixelThreshold, Model_distanceD, ...) |
 | `MNR_GAME_AA` | Settings > Graphics: the game's own anti-aliasing off | =0: the game's 2x anti-aliasing off |
 | `MNR_STATUS_FILE` | always | =<file>: the game writes what the player is doing there (Discord status) |
 | `MNR_JOIN_FILE` | always | =<file>: the launcher writes the player to join there (Discord "Join") |
@@ -76,8 +78,8 @@ generated code; `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.p
 | `MNR_RES_SCALE` | =<factor>: render-resolution scale instead of a height |
 | `MNR_NO_VSYNC` | =1: no flip pacing and no vsync (uncapped) |
 | `MNR_SPU_ASYNC` | =<n>: SPU job worker threads (0 = inline; default half the logical cores, 2..8) |
-| `MNR_QTASK_WORKERS` | =<n>: number of qTask worker threads (default 4) |
-| `MNR_NO_VCACHE` | =1: vertex cache off (copy all vertex data every draw; A/B) |
+| `MNR_QTASK_WORKERS` | =<n>: number of qTask worker threads (default 4, or 3 on processors with up to 4 threads) |
+| `MNR_NO_VCACHE` | =1: vertex cache off (copy all vertex data every draw; A/B); =2: only for data in main memory |
 | `MNR_GCM_WHOLE_RING` | =1: old command-ring behaviour (wait for a full drain at every wrap; A/B) |
 | `MNR_RUN_LOG` | =0: don't keep a copy of each run's log in logs (the newest 100 are kept) |
 | `MNR_PATCHES` | =<file>: a different game patch file |
@@ -163,6 +165,8 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_D3D_SYNC_MAX` | =<pixels>: largest surface written back to guest memory (default 512x512) |
 | `MNR_D3D_SYNC_OFF_AT` | =<flip>: no surface write-backs from that flip on (experiment) |
 | `MNR_D3D_SYNC_SHADERS` | =1: compile shaders in the draw instead of in the background |
+| `MNR_SHADER_SEED` | =0: don't add the known shaders of the player's disc copy to the shader list |
+| `MNR_SHADER_SEED_OUT` | =<file>, with `mnr EBOOT.elf --shaders`: write shader_seed.h from this PC's shader list (`--shaders` alone compiles every known shader and exits; the launcher does that after a build) |
 | `MNR_D3D_TARGETS_AT` | =<flip>,...: the sequence of colour targets drawn into during those frames |
 | `MNR_D3D_TEXDUMP` | =<hex addr>: raw bytes of that texture |
 | `MNR_D3D_TEXLOG` | =1: log texture uploads |
@@ -223,9 +227,10 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_VK_SYNC_PIPELINES` | =1: create pipelines in the draw instead of in the background |
 | `MNR_VK_VALIDATE` | =1: the Khronos validation layer (when installed) |
 | `MNR_VPCDUMP` | =<flip>: every vertex constant at the end of that frame |
-| `MNR_VSTAT` | =1: per 300 flips, vertex bytes copied: all, from RSX memory, unchanged for 2 or more scans |
+| `MNR_VSTAT` | =1: per 300 flips, vertex bytes used: all, from RSX memory, unchanged for 2 or more scans; and copied, by reason |
 | `MNR_WIDE_UI_STRETCH` | =1: with `MNR_ASPECT`, the menus and HUD stretched across |
-| `MNR_WW_FULL` | =1: the write-watch scans all memory, not only what the GPU can read |
+| `MNR_WW_FULL` | =1: the write-watch scans all memory, not only the blocks used in the last 600 frames |
+| `MNR_WW_LOG` | =1: what the write-watch scans, and how long it takes |
 | `MNR_WW_MPROTECT` | =1: the write-watch uses mprotect even where the kernel has something faster (Linux) |
 | `MNR_WW_SYNC` | =1: do the write-watch memory scan on the GPU thread instead of in the background |
 
@@ -257,6 +262,7 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_JOB_DMALOG` | =1: log SPU job DMA transfers |
 | `MNR_JOB_DMAWATCH` | =<hex addr>: every DMA write covering that word, with the value |
 | `MNR_NATIVE_NOFMA` | =1: native maths without FMA instructions |
+| `MNR_NATIVE_NOAVX2` | =1: native geometry one point or triangle at a time (as on CPUs without AVX2) |
 | `MNR_NATIVE_OFF` | =1: use the recompiled originals of the native-replaced functions |
 | `MNR_NATIVE_VERIFY` | =1: run native and original functions side by side and report differences |
 | `MNR_OCC_RING` | =1: keep the last 6 occlusion maps and their inputs, saved when a frame goes dark |

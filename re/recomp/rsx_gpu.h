@@ -265,6 +265,14 @@ uint64_t rsxc_fp_key(uint32_t fp_addr, const fp_insn_t *prog, int n, uint32_t ct
 extern int rsxc_sh_skip;           /* set when a draw's shader is still compiling and the draw is skipped (reset per draw) */
 extern int rsxc_sh_wait_pending;   /* per draw: 1 = wait for a compiling shader instead of skipping (not the main scene) */
 int rsxc_sh_ready(rsxc_shader_t *s);   /* 1 usable now (waits when rsxc_sh_wait_pending), 0 still compiling */
+/* A surface's first and last page also hold other data; the write-watch only knows pages, so a write to the neighbour made
+ * the surface look rewritten by the game (reloaded from memory, or written back first). The surface's own bytes on those
+ * pages are kept as they were when it was last in step with memory (take), and a page whose own bytes are still the same
+ * doesn't count (gen: as rsx_range_gen / _now over [lo, lo + size) of the surface). open(page): makes a page readable. */
+typedef struct { uint8_t *b; uint32_t cap, n, page[2], off[2], len[2], at[2]; uint64_t gen[2]; } rsxc_edges_t;
+void rsxc_edges_take(rsxc_edges_t *e, uint32_t addr, uint32_t size);
+uint64_t rsxc_edges_gen(rsxc_edges_t *e, uint32_t lo, uint32_t size, int now, void (*open)(uint32_t page));
+int rsxc_edges_foreign(const rsxc_edges_t *e, uint32_t page);   /* page is an edge and its own bytes are unchanged (readable memory only) */
 typedef struct {
     const char *name;   /* log prefix: "d3d", "vk" */
     /* the emitter (rsx_hlsl.c, rsx_glsl.c): source text into out, 0 ok (as hlsl_vp / hlsl_fp) */
@@ -276,6 +284,8 @@ typedef struct {
                                                                 * Runs on worker threads: the device must allow that */
 } rsxc_sh_backend_t;
 void rsxc_sh_register(const rsxc_sh_backend_t *b);   /* in init, before the first draw */
+void rsx_gpu_sh_offline(void);   /* registers the shader back end without a device (rsxc_sh_prepare) */
+int rsxc_sh_prepare(void);       /* mnr --shaders: compile all known shaders, then exit */
 /* 1: s (source src, ps: pixel/fragment else vertex) is now compiling in the background (s->pending); 0: compile it here
  * (async off, or in the disk cache). The first call starts the workers and the shader-list precompile pass. */
 int rsxc_sh_submit(rsxc_shader_t *s, int ps, const char *src);

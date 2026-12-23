@@ -1056,10 +1056,11 @@ static void sys_ppu_thread_create(ctx_t *c) {   /* (u64 *id, opd entry, u64 arg,
     uint32_t id = ppu_thread_spawn(opd, ARG(2), stack, name);
     st_u64(ARG32(0), id);
     /* qTasks that would run on up to five SPUs share one PPU worker here; tasks that wait on each other
-     * (or long data-parallel batches) need more. MNR_QTASK_WORKERS (default 4) workers run the same loop. */
+     * (or long data-parallel batches) need more. MNR_QTASK_WORKERS workers run the same loop: 4, or 3 on a
+     * processor with up to 4 threads (held to 2 cores, a race ran 60.0 fps with 4, 61.6 with 3, with fewer dips). */
     if (!strcmp(name, "qTaskManager_WorkerThread")) {
         const char *e = getenv("MNR_QTASK_WORKERS");   /* (8 measured the same as 4 in races at the 60 fps cap) */
-        int n = e ? atoi(e) : 4;
+        int n = e ? atoi(e) : plat_cpu_count() <= 4 ? 3 : 4;
         for (int i = 1; i < n && i < 16; i++) {
             char nm[32]; snprintf(nm, sizeof nm, "qTaskManager_Worker+%d", i);
             ppu_thread_spawn(opd, ARG(2), stack, nm);
@@ -1244,7 +1245,7 @@ static void gcm_callback(ctx_t *c) {   /* context full: (context*, count) -> jum
         uint32_t next_io = gcm_ea_to_io(next);
         st_u32(cur, next_io | 1);                        /* JUMP next segment */
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        st_u32(GCM_CONTROL, cur_io);                     /* flush up to the jump (taken once the game flushes past it) */
+        st_u32(GCM_CONTROL, cur_io); rsx_cp_wake();      /* flush up to the jump (taken once the game flushes past it) */
         for (int i = 0; i < 20000; i++) {                /* the processor must be out of the segment to be overwritten */
             uint32_t g = ld_u32(GCM_CONTROL + 4);
             if (g - next_io >= GCM_SEG) break;
@@ -1263,10 +1264,10 @@ static void gcm_callback(ctx_t *c) {   /* context full: (context*, count) -> jum
          * first wrap, saw get == put and skipped everything written since (frames over 2 MB of commands went
          * black, with most of their draws and state missing). */
         if (cur_io != 0xFFFFFFFF && ld_u32(GCM_CONTROL + 4) != cur_io) {
-            st_u32(GCM_CONTROL, cur_io);
+            st_u32(GCM_CONTROL, cur_io); rsx_cp_wake();
             for (int i = 0; i < 20000 && ld_u32(GCM_CONTROL + 4) != cur_io; i++) { if (i < 200) plat_yield(); else plat_sleep_ms(1); }
         }
-        st_u32(GCM_CONTROL, begin_io);                   /* put = begin: the processor follows the jump */
+        st_u32(GCM_CONTROL, begin_io); rsx_cp_wake();    /* put = begin: the processor follows the jump */
         for (int i = 0; i < 5000 && ld_u32(GCM_CONTROL + 4) != begin_io; i++) { if (i < 200) plat_yield(); else plat_sleep_ms(1); }   /* drained */
     }
     { int64_t w1 = plat_ticks(); gcm_wrap_qpc += w1 - w0; gcm_wraps++; }   /* ([perf] lines) */
@@ -1292,7 +1293,7 @@ static void label_stats(void) {
 static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
     label_stats();
     switch (m) {
-    case 0x0050: st_u32(GCM_CONTROL + 8, arg); break;                     /* NV406E_SET_REFERENCE */
+    case 0x0050: st_u32(GCM_CONTROL + 8, arg); plat_wake32_all(gp(GCM_CONTROL + 8)); break;   /* NV406E_SET_REFERENCE (cellGcmFinish may sleep on it) */
     case 0x0064: case 0x1d6c: *sem_off = arg; break;                      /* SEMAPHORE_OFFSET */
     case 0x0068: {                                                        /* SEMAPHORE_ACQUIRE: wait until the label holds arg */
         if (*sem_off == 0x440) { lbl_acq++; if (ld_u32(GCM_LABELS + *sem_off) != arg) lbl_wait++; }
@@ -1360,6 +1361,18 @@ static int gcm_cl_sp;
 static void gcm_calllog_draw(void) { if (!cl_on()) return; cl_newflip(); if (gcm_cl_sp) cl_draws[gcm_cl_sp - 1]++; else cl_top_draws++; }
 static void gcm_calllog_overflow(void) { static int n; if (n++ < 5) printf("[gcm] CALL nested deeper than 8\n"); }
 volatile const char *rsx_cp_state = "idle";
+/* The command processor sleeps on put when it has nothing to do; whoever gives it work wakes it: the game's flush
+ * (libgcm's cellGcmFlush, 0x827264, done here), the ring's wrap and other threads that need a surface back. Polling put
+ * with 100 us sleeps cost 0.5-1 ms each on Windows, several times a frame, on the race's critical path. */
+void rsx_cp_wake(void) { plat_wake32_all(gp(GCM_CONTROL)); }
+void f_00827264_orig(ctx_t *restrict c);
+void hook_gcm_flush(ctx_t *c) {   /* (CellGcmContextData *) put = the offset of context->current */
+    uint32_t io;
+    if (!gcm_ea_to_io_checked(ld_u32(ARG32(0) + 8), &io)) { f_00827264_orig(c); rsx_cp_wake(); return; }
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    st_u32(GCM_CONTROL, io); __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    rsx_cp_wake();
+}
 static void gcm_cp_report(void) {
     fprintf(stderr, "-- RSX command processor: %s, get 0x%x put 0x%x ref 0x%x\n", rsx_cp_state, ld_u32(GCM_CONTROL + 4), ld_u32(GCM_CONTROL), ld_u32(GCM_CONTROL + 8));
 }
@@ -1370,7 +1383,6 @@ static int gcm_thread(void *p) {
      * semaphore wait, and every 64 packets: storing it after every packet shared a cache line with the game's put
      * writes (the two threads kept taking the line from each other) */
     uint32_t get = ld_u32(GCM_CONTROL + 4), pub = get, packets = 0;
-    int64_t idle_since = 0;
     for (;;) {
         RSX_LAZY_SERVICE();   /* another thread touched a surface the GPU owns */
         /* (Reading the control block only every 64 packets was tried on 2026-12-21: no measurable gain, and it is suspected of
@@ -1391,14 +1403,12 @@ static int gcm_thread(void *p) {
             }
             spins = 0;
         }
-        /* idle: poll put every 100 us (the game publishes commands with plain stores, nothing to wait on); 1 ms steps once
-         * idle for 20 ms. 1 ms steps throughout made every frame start up to 1 ms late, several times a frame (the render
-         * thread flushes in pieces), with the command processor on the race's critical path. */
+        /* idle: until put changes (rsx_cp_wake), at most 1 ms at a time */
         if (get == put) { rsx_cp_state = "idle (get == put)"; int64_t a = plat_ticks(), b;
-            if (!idle_since) idle_since = a;
-            if ((a - idle_since) * 50 < plat_ticks_freq()) plat_sleep_us(100); else plat_sleep_ms(1);
+            {   uint32_t raw; memcpy(&raw, gp(GCM_CONTROL), 4);   /* (as stored: big-endian) */
+                if (ld_u32(GCM_CONTROL) == put && !rsx_gpu_lazy_req) plat_wait32(gp(GCM_CONTROL), raw, 1);
+            }
             b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
-        idle_since = 0;
         rsx_cp_state = "processing";
         uint32_t ea = gcm_io_to_ea(get);
         if (!ea) { fprintf(stderr, "[gcm] bad get offset 0x%x\n", get); plat_sleep_ms(100); continue; }
@@ -7293,6 +7303,11 @@ static void hle_syscall_inner(ctx_t *c) {
             /* the render thread's fence wait (FUN_007cad24: while (label == 0) usleep(300), r31 = the label): sleep on the
              * label itself, woken the moment the command processor writes it (gcm_method wakes every released label) */
             plat_wait32(gp((uint32_t)c->r[31]), 0, 1);
+        } else if (us == 30 && (uint32_t)c->r[30] == GCM_CONTROL) {
+            /* libgcm's cellGcmFinish (0x8272BC: while (control->ref != r31) usleep(30)): sleep on ref itself. The game does up to
+             * eight of these in a row now and then, at 0.5 ms a sleep */
+            uint32_t raw; memcpy(&raw, gp(GCM_CONTROL + 8), 4);
+            if (__builtin_bswap32(raw) != (uint32_t)c->r[31]) plat_wait32(gp(GCM_CONTROL + 8), raw, 1);
         } else {   /* a real short sleep: the game polls labels with usleep(300), and yielding made that loop spin a whole core */
             plat_sleep_us((uint32_t)(us ? us : 1));
         }
@@ -7580,9 +7595,13 @@ static DWORD log_out_type, log_err_type; static int log_async_on; static HANDLE 
 static volatile long long log_pumped, log_written;
 static void log_drain(void) {   /* at exit and on a crash: the last lines must reach the reader */
     fflush(stdout); fflush(stderr);
-    DWORD left = 1;
-    for (int i = 0; i < 150 && log_rd && PeekNamedPipe(log_rd, NULL, 0, NULL, &left, NULL) && left; i++) Sleep(10);
-    for (int i = 0; i < 150 && log_rd && (lq_head || lq_busy); i++) Sleep(10);
+    /* until nothing has moved for 40 ms (at most 3 s). Not by asking the pipe how much is left: the pump thread sits in a
+     * ReadFile on it, and PeekNamedPipe waits for that read, so a quiet process (or a crash with no more output) hung here */
+    long long seen = -1; int still = 0;
+    for (int i = 0; i < 300 && log_rd && still < 4; i++) {
+        if (log_pumped != seen || lq_head || lq_busy) { seen = log_pumped; still = 0; } else still++;
+        Sleep(10);
+    }
     Sleep(log_rd ? 20 : 0);
 }
 static DWORD WINAPI log_pump(void *p) {   /* pipe -> memory */
@@ -7600,9 +7619,8 @@ static DWORD WINAPI log_pump(void *p) {   /* pipe -> memory */
     return 0;
 }
 void log_state(FILE *f) {   /* for the F9 dump */
-    DWORD pend = 0; if (log_rd) PeekNamedPipe(log_rd, NULL, 0, NULL, &pend, NULL);
-    fprintf(f, "\n===== log =====\nasync %d, stdout type %lu, stderr type %lu, pumped %lld, written %lld, queued %zu, in pipe %lu, dropped %ld, writer busy %ld\n",
-            log_async_on, log_out_type, log_err_type, log_pumped, log_written, lq_bytes, pend, lq_dropped, lq_busy);
+    fprintf(f, "\n===== log =====\nasync %d, stdout type %lu, stderr type %lu, pumped %lld, written %lld, queued %zu, dropped %ld, writer busy %ld\n",
+            log_async_on, log_out_type, log_err_type, log_pumped, log_written, lq_bytes, lq_dropped, lq_busy);
     HANDLE th[2] = {log_pump_h, log_writer_h}; const char *nm[2] = {"pump", "writer"};
     for (int i = 0; i < 2; i++) {
         if (!th[i] || SuspendThread(th[i]) == (DWORD)-1) continue;
@@ -7791,6 +7809,7 @@ static int guest_main(int argc, char **argv) {
         for (int up = 0; up < 4; up++) { char *s = fs_last_sep(mnr_root); if (s) *s = 0; }
         if (getenv("MNR_ROOT")) snprintf(mnr_root, sizeof mnr_root, "%s", getenv("MNR_ROOT"));
     }
+    if (argc >= 3 && !strcmp(argv[2], "--shaders")) { int rsxc_sh_prepare(void); int rc = rsxc_sh_prepare(); exit(rc); }   /* rsx_gpu_common.c */
     composites_reset_once();
     sfo_load();
 
@@ -8076,17 +8095,42 @@ static void fov_adjust(ctx_t *c, uint32_t L, uint32_t table) {
     *c = sv;
     plat_rwlock_unlock(&lk);
 }
+/* MNR_LOW_DETAIL=3: below the game's own sets. The four-player set, with some of its numbers changed before the game reads
+ * them: models and terrain always at their lowest detail, and what looks small on the screen isn't drawn (PixelThreshold,
+ * 0.02 in the game's sets). From the start line of Mod Circuit 448 draws a frame instead of 663; at 1, parts of the
+ * player's own kart go missing. A shorter Model_distanceD changed nothing. (Compare detail from a standing kart: in a race
+ * the karts in view change the count by hundreds.)
+ * MNR_LOD=<name>=<number>,... changes any of the chosen set's numbers (tests). */
+static void lod_adjust(ctx_t *c, uint32_t L, const char *table, int level) {
+    const char *user = getenv("MNR_LOD");
+    if (!L || (level < 3 && !user)) return;
+    char text[1024]; int n = snprintf(text, sizeof text, "local t = %s and %s.LODDefs if type(t) ~= 'table' then return 'no' end ", table, table);
+    if (level >= 3) n += snprintf(text + n, sizeof text - n, "t.Model_distanceC = 0 t.Terrain_distanceC = 0 t.PixelThreshold = 0.5 ");
+    for (const char *q = user ? user : ""; *q; ) {   /* letters, digits and '_' = a number only: nothing else reaches Lua */
+        char k[40]; double v; int used = 0;
+        if (sscanf(q, "%39[A-Za-z0-9_]=%lf%n", k, &v, &used) == 2 && n < (int)sizeof text - 120) n += snprintf(text + n, sizeof text - n, "t.%s = %g ", k, v);
+        q += used; while (*q && *q != ';' && *q != ',') q++; while (*q == ';' || *q == ',') q++;
+    }
+    n += snprintf(text + n, sizeof text - n, "return 'ok'");
+    static uint32_t src, cn; if (!src) { src = gmalloc(sizeof text); cn = gstrdup("=mnr_lod", 8); }
+    memcpy(gp(src), text, (size_t)n + 1);
+    ctx_t sv = *c;
+    c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    char r[64] = ""; int rc = lua_run_chunk(c, L, src, (uint32_t)n, cn, r, sizeof r);
+    *c = sv;
+    printf("[params] detail numbers of %s changed: %s\n", table, rc ? "failed" : r);
+}
 void prehook_lod_detail(ctx_t *c) {   /* LuaReader::Open(reader, L, const char *table) */
     fov_adjust(c, ARG32(1), ARG32(2));
     static volatile int level = -1;
     static volatile uint32_t name;   /* the replacement table's name, in guest memory */
     if (level < 0) {
-        const char *e = getenv("MNR_LOW_DETAIL");   /* MNR_LOW_DETAIL: =1 one player draws with the game's two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances), =2 with the three-player detail (lower still): for slow PCs */
+        const char *e = getenv("MNR_LOW_DETAIL");   /* MNR_LOW_DETAIL: =1 one player draws with the game's two-player split-screen detail (no shadows, grass or motion blur, shorter draw distances), =2 with the three-player detail (lower still), =3 with less than the four-player detail (props and terrain at their lowest, things that look small not drawn): for slow PCs */
         int v = e ? atoi(e) : 0;
         if (v < 0) v = 0;
-        if (v > 2) v = 2;
+        if (v > 3) v = 3;
         if (v) {
-            const char *table = v == 1 ? "LODDefinitionsP2" : "LODDefinitionsP3";
+            const char *table = v == 1 ? "LODDefinitionsP2" : v == 2 ? "LODDefinitionsP3" : "LODDefinitionsP4";
             uint32_t n = (uint32_t)strlen(table) + 1;
             name = gmalloc(n);
             memcpy(gp(name), table, n);
@@ -8095,7 +8139,9 @@ void prehook_lod_detail(ctx_t *c) {   /* LuaReader::Open(reader, L, const char *
         level = v;
     }
     uint32_t table = ARG32(2);
-    if (!level || !table || plat_stricmp((const char *)gp(table), "LODDefinitionsP1") != 0) return;
+    if (!table || plat_stricmp((const char *)gp(table), "LODDefinitionsP1") != 0) return;
+    lod_adjust(c, ARG32(1), level ? (const char *)gp(name) : "LODDefinitionsP1", level);
+    if (!level) return;
     c->r[5] = name;
     printf("[params] low detail: one player uses %s\n", (const char *)gp(name));
 }

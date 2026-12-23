@@ -57,6 +57,10 @@ static int vks_build(shader_t *s, const char *src, int ps) {   /* (worker thread
     return 1;
 }
 static const rsxc_sh_backend_t vk_sh = {"vk", vks_vp_source, rsx_glsl_fp, vks_cached, vks_compile, vks_build};
+void rsx_gpu_sh_offline(void) {   /* (the shaders depend on what the driver can do: a device, without a window) */
+    if (vk_create(NULL, 1)) return;
+    rsx_glsl_set_demote(vk.demote); rsxc_sh_register(&vk_sh);
+}
 static VkShaderModule build_here(shader_t *s, int ps) {   /* compile in the draw (async off or in the disk cache) */
     if (!vks_build(s, src_buf, ps)) { s->bad = 1; return VK_NULL_HANDLE; }
     return (VkShaderModule)(ps ? s->ps : s->vs);
@@ -138,10 +142,24 @@ typedef struct {
     uint32_t ver;         /* contents version: + 1 on every change (the sync's batched read-back checks it) */
     int rb_ok; uint32_t rb_ver; VkDeviceSize rb_off;   /* read back in the current sync batch */
     int prot;             /* its guest pages are no-access until something touches them (lazy write-back) */
+    rsxc_edges_t edges;   /* its own bytes on the pages it shares with other data */
+    int read_back;        /* something read its own bytes in memory (lazy_service_page) */
     int lazy_hits;        /* consecutive syncs after which the CPU touched it: written back eagerly then */
 } surf_t;
 #define NSURF 128
 static surf_t surfs[NSURF]; static uint32_t surf_epoch = 1;   /* surf_epoch: counts the surfaces made (surf_find) */
+/* Which surfaces may be gpu_dirty (a bit is set with the flag, and dropped when a look finds the flag gone): every draw and
+ * texture asks, and walking all of surfs for the few there are was 5% of the RSX thread. */
+static uint64_t sd_mask[(NSURF + 63) / 64];
+#define SURF_SET_DIRTY(s) do { (s)->gpu_dirty = 1; sd_mask[((s) - surfs) >> 6] |= 1ull << (((s) - surfs) & 63); } while (0)
+static int surf_dirty_list(surf_t **out) {   /* in slot order */
+    int n = 0;
+    for (int w = 0; w < (NSURF + 63) / 64; w++) for (uint64_t m = sd_mask[w]; m; m &= m - 1) {
+        surf_t *s = &surfs[w * 64 + __builtin_ctzll(m)];
+        if (s->im.img && s->gpu_dirty) out[n++] = s; else sd_mask[w] &= ~(m & -m);
+    }
+    return n;
+}
 static uint64_t use_clock, draw_clock, uid_clock;
 static int wb_sort(surf_t **v, int n) {
     for (int i = 1; i < n; i++) { surf_t *x = v[i]; int j = i - 1; while (j >= 0 && v[j]->drawn_at > x->drawn_at) { v[j + 1] = v[j]; j--; } v[j + 1] = x; }
@@ -242,7 +260,7 @@ static void surf_update(surf_t *s, uint32_t y0, uint32_t y1, const void *buf, ui
     surf_copy_rows(s, s->pw, py0, py1, o, bpp);
     free(o); free(xs);
 }
-static void surf_unprotect(surf_t *s);
+static void surf_unprotect(surf_t *s); static uint64_t surf_gen(surf_t *s, uint32_t lo, uint32_t size, int now);
 static int lazy_touch(uint32_t addr, uint32_t size);
 static void surf_load_rows(surf_t *s, uint32_t y0, uint32_t y1) {
     surf_unprotect(s);
@@ -255,6 +273,7 @@ static void surf_load_rows(surf_t *s, uint32_t y0, uint32_t y1) {
     void *buf = rsxc_surf_read(&d, y0, y1, s->rgba8, &bpp);
     surf_update(s, y0, y1, buf, bpp);
     free(buf);
+    rsxc_edges_take(&s->edges, s->addr, surf_bytes(s));
 }
 static void surf_load(surf_t *s) { surf_load_rows(s, 0, s->h); }
 
@@ -442,16 +461,24 @@ static void surf_unprotect(surf_t *s) {
     PLAT_FENCE();
     for (uint32_t p = p0; p < p1; p++) prot_page[p] = 0;
 }
-static void lazy_service_page(uint32_t page) {
-    surf_t *v[NSURF]; int n = 0;
+/* at: the address touched. When it belongs to none of the surfaces on the page, only the page is opened and the surfaces
+ * stay on the GPU (rsx_d3d.c lazy_service_page has the why; with 16 KB pages neighbours are the rule). */
+static void lazy_open(uint32_t page) { if (prot_page[page]) { unprotect_pages(page, page + 1); prot_page[page] = 0; } }
+static void lazy_open_4k(uint32_t page) { if (prot_page) lazy_open(page >> (lz_sh - 12)); }   /* (a 4 KB guest page) */
+static uint64_t surf_gen(surf_t *s, uint32_t lo, uint32_t size, int now) { return rsxc_edges_gen(&s->edges, lo, size, now, lazy_open_4k); }   /* writes to the surface's own bytes */
+static void lazy_service_page(uint32_t page, uint32_t at) {
+    surf_t *v[NSURF]; int n = 0, inside = 0;
     for (int i = 0; i < NSURF; i++) {
         surf_t *o = &surfs[i]; uint32_t q0, q1;
         if (!o->im.img || !o->prot) continue;
         surf_pages(o, &q0, &q1);
-        if (q0 <= page && page < q1) v[n++] = o;
+        if (q0 > page || page >= q1) continue;
+        v[n++] = o;
+        if (at >= o->addr && at < o->addr + surf_bytes(o)) o->read_back = 1;
+        if (o->read_back || o->addr < 0xC0000000u) inside = 1;
     }
-    for (int i = 0, k = wb_sort(v, n); i < k; i++) { v[i]->lazy_hits++; wb_why = 2; surf_writeback(v[i]); }
-    if (prot_page[page]) { unprotect_pages(page, page + 1); prot_page[page] = 0; }
+    if (inside) for (int i = 0, k = wb_sort(v, n); i < k; i++) { v[i]->lazy_hits++; wb_why = 2; surf_writeback(v[i]); }
+    lazy_open(page);
 }
 /* Before the RSX thread itself reads or writes guest memory (texture and surface loads, vertex data, the display buffer,
  * the CPU side of blits and transfers): protected surfaces on those pages are written back first, so its access never
@@ -469,9 +496,12 @@ static int lazy_touch(uint32_t addr, uint32_t size) {
         surf_t *o = &surfs[i]; uint32_t q0, q1;
         if (!o->im.img || !o->prot) continue;
         surf_pages(o, &q0, &q1);
-        if (q0 < p1 && p0 < q1) v[n++] = o;
+        if (q0 >= p1 || p0 >= q1) continue;
+        if (addr < (uint64_t)o->addr + surf_bytes(o) && o->addr < (uint64_t)addr + size) o->read_back = 1;
+        if (o->read_back || o->addr < 0xC0000000u) v[n++] = o;
     }
     for (int i = 0, k = wb_sort(v, n); i < k; i++) { v[i]->lazy_hits++; wb_why = 2; surf_writeback(v[i]); }
+    for (p = p0; p < p1; p++) if (prot_page[p]) { lazy_open(p); n++; }   /* (pages whose surfaces only border on the range) */
     return n;
 }
 /* pages the RSX thread unprotected in the fault handler: their surfaces are written back now (before anything compares
@@ -518,7 +548,8 @@ static int lazy_fault(plat_fault_t *f) {   /* signal handler: futex waits, atomi
     while (PLAT_ATOMIC_CMPXCHG(&lz_lock, 1, 0) != 0) plat_wait32(&lz_lock, 1, 20);
     if (prot_page[page] == 1) {
         uint32_t seq = PLAT_ATOMIC_LOAD(&lz_seq);
-        rsx_gpu_lazy_req = (long)page + 1;
+        lazy_addr = (uint32_t)(a - guest_mem); PLAT_FENCE();
+        rsx_gpu_lazy_req = (long)page + 1; rsx_cp_wake();
         int64_t t0 = plat_ticks(), lim = plat_ticks_freq() * 3;
         while (PLAT_ATOMIC_LOAD(&lz_seq) == seq && plat_ticks() - t0 < lim) plat_wait32(&lz_seq, seq, 50);
         if (PLAT_ATOMIC_LOAD(&lz_seq) == seq) {   /* not served (the RSX thread is waiting for us?): read memory as it is */
@@ -535,7 +566,7 @@ static void surf_writeback_body(surf_t *s) {
     uint32_t rows = surf_dirty_rows(s);
     /* rows below those drawn since the last sync that the game has written meanwhile: not written back (rsx_d3d.c) */
     if (!s->swizzled && s->dirty_h && s->dirty_h < s->h && rows > s->dirty_h &&
-        rsx_range_gen_now(s->addr + s->pitch * s->dirty_h, s->pitch * (s->h - s->dirty_h)) > s->guest_gen) rows = s->dirty_h;
+        surf_gen(s, s->addr + s->pitch * s->dirty_h, s->pitch * (s->h - s->dirty_h), 1) > s->guest_gen) rows = s->dirty_h;
     s->gpu_dirty = 0; s->dirty_h = 0;
     /* surfaces sharing a 4 KB page with this one (but not its bytes) would see our write as a CPU modification */
     uint32_t a0 = s->addr, a1 = s->addr + (s->swizzled ? surf_bytes(s) : s->pitch * rows), pg0 = a0 & ~4095u, pg1 = (a1 + 4095) & ~4095u;
@@ -544,7 +575,7 @@ static void surf_writeback_body(surf_t *s) {
         surf_t *o = &surfs[i];
         if (o == s || !o->im.img) continue;
         uint32_t b0 = o->addr, b1 = o->addr + surf_bytes(o);
-        if (b0 < pg1 && pg0 < b1 && !(b0 < a1 && a0 < b1) && rsx_range_gen_now(b0, b1 - b0) <= o->guest_gen) keep[nkeep++] = o;
+        if (b0 < pg1 && pg0 < b1 && !(b0 < a1 && a0 < b1) && surf_gen(o, b0, b1 - b0, 1) <= o->guest_gen) keep[nkeep++] = o;
     }
     const uint8_t *p = NULL;
     if (s->rb_ok && s->rb_ver == s->ver) { VkBuffer b; p = vk_readback_buf(1, 0, &b) + s->rb_off; }
@@ -563,6 +594,7 @@ static void surf_writeback_body(surf_t *s) {
     }
     free(tofree);
     s->guest_gen = rsx_range_gen_now(s->addr, surf_bytes(s));   /* our own writes are not CPU modifications */
+    rsxc_edges_take(&s->edges, s->addr, surf_bytes(s));
     for (int i = 0; i < nkeep; i++) keep[i]->guest_gen = rsx_range_gen_now(keep[i]->addr, surf_bytes(keep[i]));
 }
 static void surf_writeback(surf_t *s) {
@@ -579,7 +611,9 @@ static void surf_writeback(surf_t *s) {
     uint64_t after = s->dirty_gen, thr = after > s->guest_gen ? after : s->guest_gen;
     uint32_t bytes = surf_bytes(s), p0 = s->addr >> 12, np = (uint32_t)((((uint64_t)s->addr + bytes + 4095) >> 12) - p0);
     uint8_t *pmask = after != UINT64_MAX ? malloc(np) : NULL, *keep = NULL;
-    if (pmask && rsx_range_pages_after(s->addr, bytes, thr, pmask) && (keep = malloc(bytes))) memcpy(keep, gp(s->addr), bytes);
+    int newer = pmask ? rsx_range_pages_after(s->addr, bytes, thr, pmask) : 0;
+    for (uint32_t i = 0; newer && i < np; i += np > 1 ? np - 1 : 1) if (pmask[i] && rsxc_edges_foreign(&s->edges, p0 + i)) { pmask[i] = 0; newer--; }   /* (only the neighbour wrote there) */
+    if (newer && (keep = malloc(bytes))) memcpy(keep, gp(s->addr), bytes);
     surf_writeback_body(s);
     if (keep) {
         uint32_t kept = 0;
@@ -606,7 +640,7 @@ static void surf_writeback(surf_t *s) {
             surf_t *o = v[i];
             if (!o->gpu_dirty) {
                 uint32_t rows = o->swizzled || !o->pitch ? o->h : (a1 - o->addr + o->pitch - 1) / o->pitch;
-                o->gpu_dirty = 1; o->dirty_h = rows < o->h ? rows : o->h;
+                SURF_SET_DIRTY(o); o->dirty_h = rows < o->h ? rows : o->h;
             }
             surf_unprotect(o);
             lazy_touch(o->addr, surf_bytes(o));
@@ -619,6 +653,7 @@ static void surf_writeback(surf_t *s) {
 static uint64_t rk_cur[6]; static int rk_valid;
 static void surf_free(surf_t *s) {
     vki_destroy(&s->im); vki_destroy(&s->fb);
+    free(s->edges.b);
     memset(s, 0, sizeof *s);
 }
 static surf_t *surf_find(uint32_t addr, int depth) {
@@ -657,7 +692,7 @@ static surf_t *surf_get(uint32_t addr, int depth, uint32_t rsx_fmt, uint32_t w, 
         surf_load_why = 0; surf_load(s);
         s->guest_gen = rsx_range_gen_now(addr, surf_bytes(s));
     } else {
-        uint64_t g = rsx_range_gen(addr, surf_bytes(s));
+        uint64_t g = surf_gen(s, addr, surf_bytes(s), 0);
         if (g > s->guest_gen) {   /* the CPU (or a copy) wrote this memory: take its contents */
             if (s->gpu_dirty && ENVFLAG("MNR_D3D_LOG")) printf("[vk] surface 0x%08x overwritten by the CPU while GPU-dirty\n", addr);
             uint32_t lo, hi, bytes = surf_bytes(s);
@@ -728,7 +763,7 @@ void rsx_gpu_flush_range(uint32_t addr, uint32_t size) {
         uint32_t seq = PLAT_ATOMIC_LOAD(&lz_seq);
         lazy_addr = addr; lazy_size = size;
         PLAT_FENCE();
-        rsx_gpu_lazy_req = -1;
+        rsx_gpu_lazy_req = -1; rsx_cp_wake();
         int64_t t0 = plat_ticks(), lim = plat_ticks_freq() * 3;
         while (PLAT_ATOMIC_LOAD(&lz_seq) == seq && plat_ticks() - t0 < lim) plat_wait32(&lz_seq, seq, 50);
         if (PLAT_ATOMIC_LOAD(&lz_seq) == seq) { static int warned; if (!warned++) fprintf(stderr, "[vk] range flush request timed out\n"); rsx_gpu_lazy_req = 0; }
@@ -742,7 +777,7 @@ void rsx_gpu_flush_range(uint32_t addr, uint32_t size) {
 void rsx_gpu_lazy_service(void) {   /* (RSX thread, between commands and while it waits) */
     long r = rsx_gpu_lazy_req;
     if (!r) return;
-    if (gpu_ok()) { lazy_fixup(); if (r > 0) lazy_service_page((uint32_t)(r - 1)); else flush_range_count(lazy_addr, lazy_size); }
+    if (gpu_ok()) { lazy_fixup(); if (r > 0) lazy_service_page((uint32_t)(r - 1), lazy_addr); else flush_range_count(lazy_addr, lazy_size); }
     rsx_gpu_lazy_req = 0;
     PLAT_ATOMIC_INC(&lz_seq); plat_wake32_all(&lz_seq);
 }
@@ -938,13 +973,13 @@ static const vkimg_t *cube_img(int u, const rsx_texinfo_t *ti) {
  * memory's generation is read exactly, so a later CPU write can be told from one made before the drawing. */
 static void surf_drawn(surf_t *s) {
     if (!s->gpu_dirty || s->drawn_flip != rsx_flips) { s->dirty_gen = rsx_range_gen_now(s->addr, surf_bytes(s)); s->drawn_flip = rsx_flips; }
-    s->gpu_dirty = 1; s->drawn_at = ++draw_clock; s->drawn_scan = rsx_ww_scans(); s->ver++;
+    SURF_SET_DIRTY(s); s->drawn_at = ++draw_clock; s->drawn_scan = rsx_ww_scans(); s->ver++;
 }
-static int surf_cpu_newer(const surf_t *s, uint32_t addr, uint32_t bytes) {
+static int surf_cpu_newer(surf_t *s, uint32_t addr, uint32_t bytes) {
     if (!s->gpu_dirty) return 0;
     uint32_t lo = addr > s->addr ? addr : s->addr, e = s->addr + surf_dirty_bytes(s), hi = addr + bytes < e ? addr + bytes : e;
     if (hi <= lo) return 0;
-    uint64_t g = rsx_range_gen(lo, hi - lo);
+    uint64_t g = surf_gen(s, lo, hi - lo, 0);
     return g > s->guest_gen && g > s->dirty_gen;
 }
 typedef struct { surf_t *color[4]; int ncolor; surf_t *slot[4]; int nslot; surf_t *depth; int depth_ro; uint32_t w, h, aax, aay; int clip_x0, clip_y0, clip_x1, clip_y1; float sx, sy; } rt_t;
@@ -958,7 +993,7 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
     if (!s && !dxt) { s = surf_find(ti->addr, 1); if (s) *is_depth = 1; }
     int cpu_newer = s && surf_cpu_newer(s, ti->addr, ti->bytes);
     if (cpu_newer) { wb_why = 7; surf_writeback(s); }
-    if (s && !cpu_newer && (s->gpu_dirty || rsx_range_gen(s->addr, surf_bytes(s)) <= s->guest_gen)) {
+    if (s && !cpu_newer && (s->gpu_dirty || surf_gen(s, s->addr, surf_bytes(s), 0) <= s->guest_gen)) {
         *is_surface = 1; s->last_use = ++use_clock;
         /* A draw that samples the target it renders to: the RSX reads the memory as it was before the draw; sample a
          * copy taken now. A depth buffer bound for writing is read as zeros (what D3D gives such a draw). */
@@ -979,8 +1014,9 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
     /* "write color buffers": a render target read back as a texture in another layout must be in guest memory first */
     int wrote = cpu_newer;
     surf_t *wv[NSURF]; int wn = 0;
-    for (int i = 0; i < NSURF && !dxt; i++) {
-        surf_t *o = &surfs[i];
+    surf_t *dl[NSURF]; int nd = dxt ? 0 : surf_dirty_list(dl);
+    for (int i = 0; i < nd; i++) {
+        surf_t *o = dl[i];
         if (o->im.img && o->gpu_dirty && o->addr < ti->addr + ti->bytes && ti->addr < o->addr + surf_dirty_bytes(o)) wv[wn++] = o;
     }
     for (int i = 0, k = wb_sort(wv, wn); i < k; i++) { wb_why = 7; surf_writeback(wv[i]); wrote = 1; }
@@ -1374,7 +1410,7 @@ static const rsxc_zq_ops_t vk_zq = {zq_begin, zq_end, zq_get};
 /* ------------------------------------------------------------------ draw */
 typedef rsx_gpu_draw_cb_t draw_cb_t;
 typedef rsx_gpu_fpd_cb_t fpd_cb_t;
-typedef struct { uint32_t addr, size; VkDeviceSize off; uint64_t pos, gen; } vc_t;
+typedef struct { uint32_t addr, size; VkDeviceSize off; uint64_t pos, gen, sample; } vc_t;
 static vc_t vcache[16384];
 static unsigned vc_slot(uint32_t addr, uint32_t size) { return ((addr >> 4) ^ (addr >> 17) ^ size * 2654435761u) & 16383; }
 static const fp_insn_t *fp_prog;
@@ -1450,7 +1486,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     rsxc_span_t *span = vl.span, *grp = vl.grp; int ngrp = vl.ngrp, *gidx = vl.gidx;
     int wrote_back = 0;
     {   surf_t *dl[NSURF]; int nd = 0;
-        for (int i = 0; i < NSURF; i++) if (surfs[i].im.img && surfs[i].gpu_dirty) dl[nd++] = &surfs[i];
+        nd = surf_dirty_list(dl);
         for (int a = 0; nd && a < 16; a++) if (span[a].size)
             for (int i = 0; i < nd; i++) {
                 surf_t *o = dl[i];
@@ -1460,13 +1496,13 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     }
     { rsx_gpu_vbytes += vl.total; for (int k = 0; k < ngrp; k++) if (grp[k].size >= 16384) rsx_gpu_vbig += grp[k].size; }
     /* vertex cache (rsx_d3d.c): a run already in the ring, unchanged since and not yet overwritten, is used from there */
-    VkDeviceSize gabs[16]; uint32_t gnew[16], newtotal = 0; uint64_t gg[16], gpos[16]; int need[16];
+    VkDeviceSize gabs[16]; uint32_t gnew[16], newtotal = 0; uint64_t gg[16], gs[16], gpos[16]; int need[16];
     {   uint64_t old = ENVFLAG("MNR_NO_VCACHE") || wrote_back ? UINT64_MAX : rsx_ww_gen_after(rsx_ww_scans() - 3);
         for (int k = 0; k < ngrp; k++) {
             need[k] = 1; gg[k] = UINT64_MAX;
-            if (old != UINT64_MAX && grp[k].addr >= 0xC0000000u) {   /* (RSX local memory: its write-watch answer is a table lookup) */
-                uint64_t g = rsx_range_gen(grp[k].addr, grp[k].size); vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)];
-                if (e->addr == grp[k].addr && e->size == grp[k].size && e->gen == g && g < old && vkr_intact(&vring, e->pos)) { gabs[k] = e->off; gpos[k] = e->pos; need[k] = 0; }
+            if (old != UINT64_MAX && (grp[k].addr >= 0xC0000000u || grp[k].size >= 1024)) {   /* (small runs in main memory: copied) */
+                uint64_t g = rsx_range_gen_vtx(grp[k].addr, grp[k].size, &gs[k]); vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)];
+                if (e->addr == grp[k].addr && e->size == grp[k].size && e->gen == g && e->sample == gs[k] && g < old && vkr_intact(&vring, e->pos)) { gabs[k] = e->off; gpos[k] = e->pos; need[k] = 0; }
                 gg[k] = g;
             }
             if (need[k]) { gnew[k] = newtotal; newtotal += (grp[k].size + 3) & ~3u; }
@@ -1484,7 +1520,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
             uint64_t base = vring.last;
             for (int k = 0; k < ngrp; k++) if (need[k]) {
                 memcpy(dst + gnew[k], gp(grp[k].addr), grp[k].size); gabs[k] = voff + gnew[k]; gpos[k] = base + gnew[k];
-                if (gg[k] != UINT64_MAX) { vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)]; e->addr = grp[k].addr; e->size = grp[k].size; e->pos = gpos[k]; e->gen = gg[k]; e->off = gabs[k]; }
+                if (gg[k] != UINT64_MAX) { vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)]; e->addr = grp[k].addr; e->size = grp[k].size; e->pos = gpos[k]; e->gen = gg[k]; e->sample = gs[k]; e->off = gabs[k]; }
             }
         }
     }
@@ -1652,7 +1688,7 @@ static int blit_gpu(uint32_t src, uint32_t spitch, uint32_t sfmt, uint32_t sw, u
     if (!s || s->depth || sfmt == 7 || dfmt == 4) return 0;   /* only 32-bit colour surfaces on the GPU path */
     if (ENVFLAG("MNR_D3D_CPUBLIT")) return 0;
     {   /* the CPU or an SPU may have written the source since the GPU last had it */
-        uint64_t g = rsx_range_gen_now(s->addr, surf_bytes(s));
+        uint64_t g = surf_gen(s, s->addr, surf_bytes(s), 1);
         if (g > s->guest_gen) { surf_load_why = 1; surf_load(s); if (g > s->guest_gen) s->guest_gen = g; s->gpu_dirty = 0; s->dirty_h = 0; }
     }
     (void)spitch; (void)sw; (void)sh;
@@ -1784,7 +1820,7 @@ int rsx_gpu_read_display(uint32_t buffer, uint32_t *bgrx, uint32_t w, uint32_t h
     rsx_display_t d = rsx_display[buffer & 7];
     surf_t *s = surf_find(RSX_LOCAL_BASE + d.offset, 0);
     if (!s) return 0;
-    s->gpu_dirty = 1; s->dirty_h = s->h; wb_why = 9; surf_writeback(s);
+    SURF_SET_DIRTY(s); s->dirty_h = s->h; wb_why = 9; surf_writeback(s);
     return 1;
 }
 

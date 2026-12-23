@@ -360,6 +360,10 @@ void rsx_method(unsigned sc, uint32_t m, uint32_t arg) {
     case 0x1800: method_report(arg); break;   /* GET_REPORT */
     case 0x08E4:                        /* SHADER_PROGRAM: fragment program offset | location */
         if (arg != fs.last_fp) { fs.fp_changes++; fs.last_fp = arg; }
+        {   /* the program was just written by another thread: on its way into the cache before the draw reads it */
+            uint32_t ea = rsx_fp_addr();
+            if (ea) for (uint32_t k = 0; k < 512; k += 64) __builtin_prefetch(gp(ea + k));
+        }
         break;
     case 0x1E9C: vp_load = arg; vp_word = 0; break;    /* TRANSFORM_PROGRAM_LOAD */
     case 0x1EFC: vpc_load = arg; vpc_word = 0; break;  /* TRANSFORM_CONSTANT_LOAD */

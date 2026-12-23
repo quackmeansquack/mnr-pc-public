@@ -591,6 +591,37 @@ void rsxc_vertex_layout(uint32_t lo, uint32_t hi, rsx_gpu_draw_cb_t *dc, rsxc_vt
     v->ngrp = ngrp; v->total = total;
 }
 
+/* ------------------------------------------------------------------ surfaces' edge pages (rsx_gpu.h) */
+void rsxc_edges_take(rsxc_edges_t *e, uint32_t addr, uint32_t size) {
+    uint32_t end = addr + size, n = 0, at = 0;
+    if (!size) { e->n = 0; return; }
+    if (addr & 4095) { uint32_t l = 4096 - (addr & 4095); if (l > size) l = size; e->page[n] = addr >> 12; e->off[n] = addr & 4095; e->len[n] = l; e->at[n] = at; at += l; n++; }
+    if ((end & 4095) && ((end >> 12) != (addr >> 12) || !(addr & 4095))) { e->page[n] = end >> 12; e->off[n] = 0; e->len[n] = end & 4095; e->at[n] = at; at += end & 4095; n++; }
+    if (at > e->cap) { uint8_t *b = realloc(e->b, at); if (!b) { e->n = 0; return; } e->b = b; e->cap = at; }
+    for (uint32_t k = 0; k < n; k++) { e->gen[k] = rsx_range_gen_now(e->page[k] << 12, 4096); memcpy(e->b + e->at[k], gp((e->page[k] << 12) + e->off[k]), e->len[k]); }
+    e->n = n;
+}
+static int edge_same(const rsxc_edges_t *e, uint32_t k) { return !memcmp(e->b + e->at[k], gp((e->page[k] << 12) + e->off[k]), e->len[k]); }
+int rsxc_edges_foreign(const rsxc_edges_t *e, uint32_t page) {
+    for (uint32_t k = 0; k < e->n; k++) if (e->page[k] == page) return edge_same(e, k);
+    return 0;
+}
+uint64_t rsxc_edges_gen(rsxc_edges_t *e, uint32_t lo, uint32_t size, int now, void (*open)(uint32_t page)) {
+    uint64_t m = 0; uint32_t a = lo, z = lo + size;
+    for (uint32_t k = 0; k < e->n; k++) {
+        uint32_t p0 = e->page[k] << 12, p1 = p0 + 4096;
+        if (p1 <= lo || p0 >= lo + size) continue;
+        if (a < p1 && a >= p0) a = p1;              /* the edges are left out of the range asked about below */
+        else if (z > p0 && z <= p1) z = p0;
+        uint64_t g = now ? rsx_range_gen_now(p0, 4096) : rsx_range_gen(p0, 4096);
+        if (g <= e->gen[k]) continue;
+        open(e->page[k]);
+        if (edge_same(e, k)) e->gen[k] = g; else if (g > m) m = g;
+    }
+    if (a < z) { uint64_t g = now ? rsx_range_gen_now(a, z - a) : rsx_range_gen(a, z - a); if (g > m) m = g; }
+    return m;
+}
+
 /* ------------------------------------------------------------------ textures and display */
 /* Safety net of the texture cache: a texture can be uploaded before the game finished writing it, and that later write
  * was sometimes not seen. A sample of its bytes, compared at uses, catches that. */
@@ -747,20 +778,103 @@ void rsxc_sh_list_fp(uint32_t fp_addr, const fp_insn_t *prog, int n, uint32_t ct
     uint8_t *rec = malloc(20 + nb);
     if (rec) { memcpy(rec, hd, 20); memcpy(rec + 20, g, nb); fp_blank_consts(rec + 20, prog, n); sh_list_add(2, rsxc_fnv(rec, 20 + nb, 0x5053) | 2, rec, 20 + nb, NULL, 0); free(rec); }
 }
-static int sh_precompile(void *arg) {   /* the startup pass over the list */
-    (void)arg;
-    FILE *f = fopen(SH_LIST, "rb"); if (!f) return 0;
+/* The seed (shader_seed.h): which of the disc's shader programs the game draws with, and the state each is drawn with - a
+ * hash of the program's code, the control word and the texture kinds, no game data. The programs themselves come from the
+ * player's own copy (DATA/SHADERS: Cg binaries, alone or inside the .TEMPLATE files). The records go into the list, so a
+ * new player's shaders are compiled before the first race too (at the title screen, or by --shaders). */
+typedef struct { uint64_t code; uint32_t ctl; const char *kinds; } sh_seed_t;   /* kinds: 16 letters ('0' + kind, 'a' + kind with bit 7), "" = a vertex program */
+#include "shader_seed.h"
+#define SH_NSEED ((int)(sizeof sh_seeds / sizeof *sh_seeds))
+typedef struct { uint64_t code; uint8_t *p; uint32_t n; int kind; } sh_disc_t;
+static sh_disc_t *sh_disc; static int sh_ndisc, sh_cdisc;
+static int sh_disc_cmp(const void *a, const void *b) { uint64_t x = ((const sh_disc_t *)a)->code, y = ((const sh_disc_t *)b)->code; return x < y ? -1 : x > y; }
+static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+static void sh_disc_file(const char *path, fp_insn_t *prog) {   /* every Cg binary in the file: {profile, revision 6, size, parameters, their offset, program, code size, code offset} */
+    FILE *f = fopen(path, "rb"); if (!f) return;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
-    uint8_t *d = n > 0 ? malloc((size_t)n) : NULL;
-    if (!d || fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); fclose(f); return 0; }
-    fclose(f);
+    uint8_t *d = n >= 48 && n < (64 << 20) ? malloc((size_t)n) : NULL;
+    if (d && fread(d, 1, (size_t)n, f) == (size_t)n) for (long o = 0; o + 32 <= n; o++) {
+        if (d[o] || d[o + 1] || d[o + 2] != 0x1B || (d[o + 3] != 0x5B && d[o + 3] != 0x5C) || be32(d + o + 4) != 6) continue;
+        uint32_t tot = be32(d + o + 8), us = be32(d + o + 24), uo = be32(d + o + 28); int kind = d[o + 3] == 0x5B ? 1 : 2;
+        if (tot > (uint32_t)(n - o) || us > tot || uo > tot - us || us < 16 || us & 15) continue;
+        const uint8_t *u = d + o + uo; uint8_t *p = malloc(us); if (!p) break;
+        if (kind == 1) for (uint32_t i = 0; i < us; i += 4) { uint32_t w = be32(u + i); memcpy(p + i, &w, 4); }   /* as in rsx_vp */
+        else {
+            int ni = fp_decode_buf(u, us, prog, FP_MAX_INSNS); uint32_t nb = ni > 0 ? fp_bytes(prog, ni) : 0;
+            if (!nb || nb > us) { free(p); continue; }
+            us = nb; memcpy(p, u, us); fp_blank_consts(p, prog, ni);
+        }
+        if (sh_ndisc == sh_cdisc) { int nc = sh_cdisc ? sh_cdisc * 2 : 1024; sh_disc_t *t = realloc(sh_disc, sizeof *t * (size_t)nc); if (!t) { free(p); break; } sh_disc = t; sh_cdisc = nc; }
+        sh_disc[sh_ndisc++] = (sh_disc_t){rsxc_hash64(p, us, RSXC_FNV_BASIS), p, us, kind};
+    }
+    free(d); fclose(f);
+}
+static void sh_disc_load(void) {
+    static const char *const dirs[] = {"extracted" PLAT_SEP_STR "PS3_GAME" PLAT_SEP_STR "USRDIR", "hdd0" PLAT_SEP_STR "game" PLAT_SEP_STR "BCUS98167" PLAT_SEP_STR "USRDIR"};
+    fp_insn_t *prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS); if (!prog) return;
+    for (int k = 0; k < 2; k++) {
+        char dir[PLAT_PATH_MAX], path[PLAT_PATH_MAX + 300]; static plat_dirent_t e;
+        snprintf(dir, sizeof dir, "%s" PLAT_SEP_STR "%s" PLAT_SEP_STR "DATA" PLAT_SEP_STR "SHADERS", mnr_root_dir(), dirs[k]);
+        plat_dir_t *h = plat_dir_open(dir, NULL); if (!h) continue;
+        while (plat_dir_next(h, &e)) if (!e.is_dir) { snprintf(path, sizeof path, "%s" PLAT_SEP_STR "%s", dir, e.name); sh_disc_file(path, prog); }
+        plat_dir_close(h);
+    }
+    free(prog);
+    if (sh_ndisc) qsort(sh_disc, (size_t)sh_ndisc, sizeof *sh_disc, sh_disc_cmp);
+}
+static const sh_disc_t *sh_disc_find(uint64_t code) {
+    int lo = 0, hi = sh_ndisc - 1;
+    while (lo <= hi) { int m = (lo + hi) / 2; if (sh_disc[m].code == code) return &sh_disc[m]; if (sh_disc[m].code < code) lo = m + 1; else hi = m - 1; }
+    return NULL;
+}
+static void sh_disc_free(void) { for (int i = 0; i < sh_ndisc; i++) free(sh_disc[i].p); free(sh_disc); sh_disc = NULL; sh_ndisc = sh_cdisc = 0; }
+#define SH_SEEDED "shadercache" PLAT_SEP_STR "seeded.txt"   /* the seed that went into the list last */
+static void sh_seed(void) {
+    char want[40], have[40] = ""; uint64_t v = RSXC_FNV_BASIS;
+    if (getenv("MNR_SHADER_SEED") && *getenv("MNR_SHADER_SEED") == '0') return;
+    for (int i = 0; i < SH_NSEED; i++) v = rsxc_fnv(sh_seeds[i].kinds, strlen(sh_seeds[i].kinds), rsxc_fnv(&sh_seeds[i].ctl, 4, rsxc_fnv(&sh_seeds[i].code, 8, v)));
+    snprintf(want, sizeof want, "%d %016llx", SH_NSEED, (unsigned long long)v);
+    plat_stat_t st; FILE *f = plat_stat(SH_LIST, &st) ? fopen(SH_SEEDED, "r") : NULL;
+    if (f) { if (!fgets(have, sizeof have, f)) have[0] = 0; fclose(f); have[strcspn(have, "\r\n")] = 0; }
+    if (!strcmp(want, have)) return;
+    double t0 = plat_seconds(); int found = 0, added = 0;
+    sh_disc_load();
+    if (!sh_ndisc) return;
+    for (int i = 0; i < SH_NSEED; i++) {
+        const sh_seed_t *s = &sh_seeds[i]; const sh_disc_t *g = sh_disc_find(s->code); if (!g) continue;
+        found++; int before = sh_seen_n;
+        if (g->kind == 1 && !*s->kinds) {
+            uint32_t hd[2] = {0, g->n / 16};
+            sh_list_add(1, rsxc_hash64(g->p, g->n, rsxc_fnv(hd, 4, RSXC_FNV_BASIS)) | 1, hd, 8, g->p, g->n);
+        } else if (g->kind == 2 && strlen(s->kinds) == 16) {
+            uint8_t *rec = malloc(20 + g->n); if (!rec) break;
+            memcpy(rec, &s->ctl, 4); for (int k = 0; k < 16; k++) rec[4 + k] = (uint8_t)(s->kinds[k] >= 'a' ? 0x80 | (s->kinds[k] - 'a') : s->kinds[k] - '0');
+            memcpy(rec + 20, g->p, g->n);
+            sh_list_add(2, rsxc_fnv(rec, 20 + g->n, 0x5053) | 2, rec, 20 + g->n, NULL, 0); free(rec);
+        }
+        added += sh_seen_n - before;
+    }
+    printf("[%s] shader seed: %d of %d programs found on the disc (%d Cg binaries), %d new in the list (%.1f s)\n", sh_be->name, found, SH_NSEED, sh_ndisc, added, plat_seconds() - t0);
+    sh_disc_free();
+    f = fopen(SH_SEEDED, "w"); if (f) { fprintf(f, "%s\n", want); fclose(f); }
+}
+/* the list's programs, translated and compiled into the disk cache by any number of threads */
+static struct { uint8_t *d; struct { long o; uint32_t sz; } *it; volatile long n, next, done, built, ended; uint64_t *src; long nsrc; } sh_pc;
+/* Many programs translate to the same source (the list holds states that don't change it), next to each other in the list: one
+ * thread compiles it. 1: this one is ours. */
+static int sh_pc_claim(const char *src, int ps) {
+    static plat_rwlock_t lk = PLAT_RWLOCK_INIT; uint64_t h = rsxc_hash64(src, strlen(src), RSXC_FNV_BASIS + (uint64_t)ps); int mine = 1;
+    plat_rwlock_lock(&lk);
+    for (long i = 0; i < sh_pc.nsrc; i++) if (sh_pc.src[i] == h) { mine = 0; break; }
+    if (mine && sh_pc.src) sh_pc.src[sh_pc.nsrc++] = h;   /* (one entry per program at most) */
+    plat_rwlock_unlock(&lk);
+    return mine;
+}
+static int sh_pc_worker(void *arg) {
+    (void)arg;
     char *src = malloc(1 << 20); fp_insn_t *prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS); uint32_t (*vp)[4] = calloc(512, 16);
-    long done = 0, built = 0; double t0 = plat_seconds();
-    for (long o = 0; src && prog && vp && o + 8 <= n; ) {
-        int kind = d[o]; uint32_t sz; memcpy(&sz, d + o + 4, 4); const uint8_t *p = d + o + 8;
-        if ((kind != 1 && kind != 2) || sz > (uint32_t)(n - o - 8)) break;   /* a damaged record (two games appending at once): stop */
-        o += 8 + sz;
-        int ps = 0, ok = 0;
+    for (long k; src && prog && vp && (k = PLAT_ATOMIC_INC(&sh_pc.next) - 1) < sh_pc.n; PLAT_ATOMIC_INC(&sh_pc.ended)) {
+        const uint8_t *p = sh_pc.d + sh_pc.it[k].o; uint32_t sz = sh_pc.it[k].sz; int kind = p[-8], ps = 0, ok = 0;
         if (kind == 1 && sz >= 8) {
             uint32_t start, nw; memcpy(&start, p, 4); memcpy(&nw, p + 4, 4);
             if (start < 512 && nw && start + nw <= 512 && sz == 8 + nw * 16) {
@@ -773,15 +887,81 @@ static int sh_precompile(void *arg) {   /* the startup pass over the list */
             ok = ni > 0 && !sh_be->fp_source(prog, ni, ctl, dims, src, 1 << 20, &nc); ps = 1;
         }
         if (!ok) continue;
-        done++;
-        if (sh_be->cached(src, ps)) continue;
-        if (sh_be->compile(src, ps)) built++;
+        PLAT_ATOMIC_INC(&sh_pc.done);
+        if (sh_pc_claim(src, ps) && !sh_be->cached(src, ps) && sh_be->compile(src, ps)) PLAT_ATOMIC_INC(&sh_pc.built);
     }
-    printf("[%s] shader list: %ld programs, %ld compiled ahead (%.1f s)\n", sh_be->name, done, built, plat_seconds() - t0);
-    free(src); free(prog); free(vp); free(d);
+    free(src); free(prog); free(vp);
     return 0;
 }
-static void sh_list_load(void) {   /* known keys, so the list isn't appended twice; then the precompile thread */
+static int sh_pc_open(void) {   /* 1: sh_pc holds the list's records */
+    FILE *f = fopen(SH_LIST, "rb"); if (!f) return 0;
+    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+    sh_pc.d = n > 0 ? malloc((size_t)n) : NULL;
+    if (!sh_pc.d || fread(sh_pc.d, 1, (size_t)n, f) != (size_t)n) { free(sh_pc.d); sh_pc.d = NULL; fclose(f); return 0; }
+    fclose(f);
+    long cap = 0; sh_pc.n = sh_pc.next = sh_pc.done = sh_pc.built = sh_pc.ended = 0;
+    for (long o = 0; o + 8 <= n; ) {
+        int kind = sh_pc.d[o]; uint32_t sz; memcpy(&sz, sh_pc.d + o + 4, 4);
+        if ((kind != 1 && kind != 2) || sz > (uint32_t)(n - o - 8)) break;   /* a damaged record (two games appending at once): stop */
+        if (sh_pc.n == cap) { cap = cap ? cap * 2 : 2048; void *t = realloc(sh_pc.it, sizeof *sh_pc.it * (size_t)cap); if (!t) break; sh_pc.it = t; }
+        sh_pc.it[sh_pc.n].o = o + 8; sh_pc.it[sh_pc.n++].sz = sz; o += 8 + sz;
+    }
+    sh_pc.src = malloc(sizeof *sh_pc.src * (size_t)(sh_pc.n + 1)); sh_pc.nsrc = 0;
+    return 1;
+}
+static int sh_precompile(void *arg) {   /* the startup pass over the list */
+    (void)arg;
+    double t0 = plat_seconds();
+    sh_seed();
+    if (!sh_pc_open()) return 0;
+    sh_pc_worker(NULL);
+    printf("[%s] shader list: %ld programs, %ld compiled ahead (%.1f s)\n", sh_be->name, sh_pc.done, sh_pc.built, plat_seconds() - t0);
+    free(sh_pc.d); free(sh_pc.it); free(sh_pc.src); sh_pc.d = NULL; sh_pc.it = NULL; sh_pc.src = NULL;
+    return 0;
+}
+static void sh_list_known(void); static void sh_seed_write(const char *out);
+/* mnr EBOOT.elf --shaders (the launcher, after a build): compile every shader of the list and the seed on all cores, then
+ * exit. Progress on stdout: "[shaders] <done> of <all>". */
+int rsxc_sh_prepare(void) {
+    rsx_gpu_sh_offline(); if (!sh_be) return 1;
+    double t0 = plat_seconds(); plat_mkdir("shadercache");
+    sh_list_known();
+    if (getenv("MNR_SHADER_SEED_OUT")) { sh_seed_write(getenv("MNR_SHADER_SEED_OUT")); return 0; }
+    sh_seed();
+    if (!sh_pc_open()) { printf("[shaders] nothing to prepare\n"); return 0; }
+    for (long i = 1; i < sh_pc.n; i++) {   /* the biggest first: they would hold up the end (few records are out of place after the first run: insertion) */
+        long o = sh_pc.it[i].o; uint32_t z = sh_pc.it[i].sz; long k = i; while (k > 0 && sh_pc.it[k - 1].sz < z) { sh_pc.it[k] = sh_pc.it[k - 1]; k--; }
+        sh_pc.it[k].o = o; sh_pc.it[k].sz = z;
+    }
+    int nt = plat_cpu_count(); if (nt < 1) nt = 1; if (nt > 32) nt = 32;
+    plat_thread_t *th[32]; int made = 0;
+    for (int i = 0; i < nt; i++) if (plat_thread_create(&th[made], sh_pc_worker, NULL, 0, 0)) { plat_thread_set_priority(th[made], PLAT_PRIO_BELOW_NORMAL); made++; }
+    if (!made) sh_pc_worker(NULL);
+    for (long last = -1; made; plat_sleep_ms(100)) {
+        long d = sh_pc.ended; if (d != last) { printf("[shaders] %ld of %ld\n", d, sh_pc.n); fflush(stdout); last = d; }
+        int alive = 0; for (int i = 0; i < made; i++) if (!plat_thread_wait(th[i], 0)) alive = 1;
+        if (!alive) break;
+    }
+    printf("[shaders] done: %ld programs, %ld compiled (%.0f s)\n", sh_pc.done, sh_pc.built, plat_seconds() - t0); fflush(stdout);
+    return 0;
+}
+/* MNR_SHADER_SEED_OUT=<file> with --shaders (development): the seed table for the programs in this PC's list */
+static void sh_seed_write(const char *out) {
+    FILE *o = fopen(out, "w"); if (!o || !sh_pc_open()) { if (o) fclose(o); return; }
+    sh_disc_load(); long nout = 0;
+    fprintf(o, "/* Generated (rsx_gpu_common.c, MNR_SHADER_SEED_OUT): hashes of the shader programs the game draws with and the state they\n * are drawn with. No game data: the programs are looked up in the player's own copy. */\nstatic const sh_seed_t sh_seeds[] = {\n");
+    for (long k = 0; k < sh_pc.n; k++) {
+        const uint8_t *p = sh_pc.d + sh_pc.it[k].o; uint32_t sz = sh_pc.it[k].sz, ctl = 0; int kind = p[-8]; char kinds[17] = "";
+        uint32_t hd = kind == 1 ? 8 : 20; if (sz <= hd) continue;
+        if (kind == 1) { uint32_t start; memcpy(&start, p, 4); if (start) continue; }
+        else { memcpy(&ctl, p, 4); int bad = 0; for (int i = 0; i < 16; i++) { uint8_t b = p[4 + i]; if ((b & 0x7F) > 9) bad = 1; kinds[i] = (char)(b & 0x80 ? 'a' + (b & 0x7F) : '0' + b); } kinds[16] = 0; if (bad) continue; }
+        uint64_t h = rsxc_hash64(p + hd, sz - hd, RSXC_FNV_BASIS); const sh_disc_t *g = sh_disc_find(h);
+        if (!g || g->kind != kind) continue;
+        fprintf(o, "{0x%016llxull,0x%08x,\"%s\"},\n", (unsigned long long)h, ctl, kinds); nout++;
+    }
+    fprintf(o, "};\n"); fclose(o); printf("[shaders] seed: %ld of %ld programs written to %s\n", nout, sh_pc.n, out);
+}
+static void sh_list_known(void) {   /* known keys, so the list isn't appended twice */
     FILE *f = fopen(SH_LIST, "rb");
     if (f) {
         uint8_t h[8]; long total = 0, kept = 0;
@@ -807,9 +987,12 @@ static void sh_list_load(void) {   /* known keys, so the list isn't appended twi
             remove(SH_LIST);
             if (!rename(SH_LIST ".new", SH_LIST)) printf("[%s] shader list: %ld repeated records dropped, %ld programs kept\n", sh_be->name, total - kept, kept);
         } else remove(SH_LIST ".new");
-        plat_thread_t *t;
-        if (plat_thread_create(&t, sh_precompile, NULL, 0, 0)) { plat_thread_set_priority(t, PLAT_PRIO_LOWEST); plat_thread_release(t); }
     }
+}
+static void sh_list_load(void) {
+    sh_list_known();
+    plat_thread_t *t;
+    if (plat_thread_create(&t, sh_precompile, NULL, 0, 0)) { plat_thread_set_priority(t, PLAT_PRIO_LOWEST); plat_thread_release(t); }
 }
 
 /* ------------------------------------------------------------------ occlusion (ZPASS pixel count) reports

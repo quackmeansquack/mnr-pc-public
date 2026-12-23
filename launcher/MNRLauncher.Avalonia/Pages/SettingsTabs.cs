@@ -168,8 +168,8 @@ public class GraphicsSettings : SettingsSection
         if (OperatingSystem.IsWindows())
             Card("Adjust resolution to keep up", "While your graphics chip can't hold the frame rate, the game is drawn smaller, in steps, and goes back up when there is room. Works best with Sharper upscaling on. It doesn't help when the processor is the slow part.",
                  Toggle(S.DynamicResolution, v => S.DynamicResolution = v));
-        Card("Detail", "Lower uses the game's own split-screen detail in single player: no shadows or grass, no motion blur, shorter draw distance.",
-             Choice(new[] { ("Full (as on the console)", 0), ("Low (two-player split-screen)", 1), ("Lowest (three-player split-screen)", 2) }, S.Detail, v => { S.Detail = v; Changed(); }, 260));
+        Card("Detail", "Lower uses the game's own split-screen detail in single player: no shadows or grass, no motion blur, shorter draw distance. Minimal goes below that: simple props and ground, and things that look small, such as distant trees, aren't drawn.",
+             Choice(new[] { ("Full (as on the console)", 0), ("Low (two-player split-screen)", 1), ("Lowest (three-player split-screen)", 2), ("Minimal (for very slow PCs)", 3) }, S.Detail, v => { S.Detail = v; Changed(); }, 260));
         Card("The game's anti-aliasing", "The console's own 2x anti-aliasing. Off draws half the pixels, for slow graphics chips; edges get more jagged.",
              Toggle(S.GameAa, v => { S.GameAa = v; Changed(); }));
         Card("Anti-aliasing (FXAA)", "Smooths jagged edges, at almost no cost.", Toggle(S.Fxaa, v => { S.Fxaa = v; Changed(); }));

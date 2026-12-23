@@ -15,8 +15,6 @@
 #include "rsx_shader.h"
 #include "rsx_gpu.h"
 
-static int ww_nregions;                 /* the memory the per-frame scan covers (ww_scan_all_locked) */
-static uint32_t ww_regions[65][2];
 uint32_t rsx_fp_addr(void);
 void rsx_hlsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *fp, int nfp, uint32_t ctl, const uint8_t dims[16]);
 void rsx_glsl_test(const uint32_t (*vp)[4], uint32_t vp_start, const fp_insn_t *fp, int nfp, uint32_t ctl, const uint8_t dims[16]);
@@ -423,12 +421,23 @@ static uint64_t range_gen_raw_locked(uint32_t addr, uint32_t size);
 static uint64_t range_gen_raw(uint32_t addr, uint32_t size) {
     plat_rwlock_lock(&ww_lock); uint64_t r = range_gen_raw_locked(addr, size); plat_rwlock_unlock(&ww_lock); return r;
 }
+/* The per-frame scan covers only the 1 MB blocks somebody asked about in the last 600 flips (ww_used: the flip + 1), not
+ * all the memory the GPU can read: it took 2 ms of a 14 ms frame, and the first range query of a frame waits for it. A
+ * block nobody asked about keeps its writes until it is asked about directly (range_gen_raw), which puts it back. */
+static volatile uint32_t ww_used[4096];
+#define WW_KEEP 600u
+static int ww_live(uint32_t b) { uint32_t u = ww_used[b]; return u && (uint32_t)rsx_flips + 1 - u < WW_KEEP; }
+static void ww_use(uint32_t addr, uint32_t size) {
+    uint32_t now = (uint32_t)rsx_flips + 1, e = (uint32_t)(((uint64_t)addr + (size ? size - 1 : 0)) >> 20); if (e > 4095) e = 4095;
+    for (uint32_t b = addr >> 20; b <= e; b++) if (ww_used[b] != now) ww_used[b] = now;
+}
 static uint64_t range_gen_raw_locked(uint32_t addr, uint32_t size) {
+    ww_use(addr, size);
     if (!page_gen) page_gen = calloc(1u << 20, 4);
     if (!block_gen) block_gen = calloc(1u << 14, 4);
     uint32_t p0 = addr >> 12, p1 = (uint32_t)(((uint64_t)addr + size + 4095) >> 12);
     static void *hits[65536];
-    size_t count = 65536;
+    size_t count = p1 - p0 < 65536 ? p1 - p0 : 65536;   /* (no more than can come: Windows first checks the whole array, 20 us for 64K entries, 3 for 256) */
     if (!plat_ww_collect(gp(p0 << 12), (size_t)(p1 - p0) << 12, hits, &count)) return ++gen_clock;
     if (count) {
         uint32_t g = (uint32_t)++gen_clock;
@@ -1284,27 +1293,32 @@ static void ww_scan_all_locked(void) {
     int64_t f = plat_ticks_freq(), t0 = plat_ticks();
     long scan = ++ww_scans;
     uint32_t g = (uint32_t)++gen_clock;
-    /* only memory the GPU can read: RSX local memory and the main-memory ranges mapped for it (MNR_WW_FULL=1: all
-     * committed memory). Asking about the whole 4 GB reservation every frame cost ~5 ms. */
-    struct { uint32_t lo, hi; } regions[65];
-    int nr = 0;
-    {   uint32_t e[64], sz[64]; int n = getenv("MNR_WW_FULL") ? 0 : gcm_io_regions(e, sz, 64);
-        regions[nr].lo = 0xC0000000u; regions[nr++].hi = RSX_LOCAL_BASE + RSX_LOCAL_BYTES;   /* RSX local memory */
-        if (n > 0) for (int i = 0; i < n; i++) { regions[nr].lo = e[i]; regions[nr++].hi = e[i] + sz[i]; }   /* main memory the RSX maps */
-        else { regions[nr].lo = 0x00000000u; regions[nr++].hi = 0x20000000u; regions[nr].lo = 0x30000000u; regions[nr++].hi = 0x40000000u; }
+    /* the blocks in use (ww_live), in runs; MNR_WW_FULL=1: everything the GPU can read, as before 2026-12-23 */
+    static int full = -1; if (full < 0) full = getenv("MNR_WW_FULL") != NULL;
+    if (full) {
+        uint32_t e[64], sz[64]; int n = gcm_io_regions(e, sz, 64);
+        ww_use(0xC0000000u, RSX_LOCAL_BASE + RSX_LOCAL_BYTES - 0xC0000000u);
+        for (int i = 0; i < n; i++) ww_use(e[i], sz[i]);
+        if (n <= 0) { ww_use(0, 0x20000000u); ww_use(0x30000000u, 0x10000000u); }
     }
-    for (int r = 0; r < nr; r++) { ww_regions[r][0] = regions[r].lo; ww_regions[r][1] = regions[r].hi; }
-    ww_nregions = nr;
-    for (int r = 0; r < nr; r++)
+    uint32_t blocks = 0, runs = 0;
+    for (uint32_t b = 0; b < 4096; ) {
+        if (!ww_live(b)) { b++; continue; }
+        uint32_t b0 = b; while (b < 4096 && (ww_live(b) || (b + 1 < 4096 && ww_live(b + 1)))) b++;   /* (over a gap of one block) */
+        blocks += b - b0; runs++;
+        uint64_t lo = (uint64_t)b0 << 20, len = (uint64_t)(b - b0) << 20;
         for (int pass = 0; pass < 64; pass++) {
-            size_t count = cap;
-            if (!plat_ww_collect(guest_mem + regions[r].lo, regions[r].hi - regions[r].lo, hits, &count)) break;
+            size_t room = (size_t)(len >> 12) < cap ? (size_t)(len >> 12) : cap, count = room;
+            if (!plat_ww_collect(guest_mem + lo, (size_t)len, hits, &count)) break;
             for (size_t i = 0; i < count; i++) { uint32_t pg = (uint32_t)(((uint8_t *)hits[i] - guest_mem) >> 12); page_gen[pg] = g; block_gen[pg >> 6] = g; }
-            if (count < cap) break;   /* more dirty pages than the buffer holds: the reset ones are gone, ask again */
+            if (count < room || room == (size_t)(len >> 12)) break;   /* more dirty pages than the buffer holds: the reset ones are gone, ask again */
         }
+    }
     ww_scan_gen[scan & 4095] = g; ww_scans_done = scan;
     int64_t t1 = plat_ticks();
     rsx_ww_scan_s += (double)(t1 - t0) / f;
+    static int log = -1; if (log < 0) log = getenv("MNR_WW_LOG") != NULL;
+    if (log) { static double sum; static long n; sum += (double)(t1 - t0) * 1000 / f; if (++n % 300 == 0) { printf("[ww] %u MB in %u runs, %.2f ms a scan\n", blocks, runs, sum / 300); sum = 0; } }
 }
 static uint64_t range_gen_scanned(uint32_t addr, uint32_t size) {
     if (ww_scan_frame != rsx_flips) {
@@ -1313,6 +1327,9 @@ static uint64_t range_gen_scanned(uint32_t addr, uint32_t size) {
         ww_scan_frame = rsx_flips;
     }
     uint32_t p0 = addr >> 12, p1 = (uint32_t)(((uint64_t)addr + size + 4095) >> 12);
+    for (uint32_t b = addr >> 20, e = (uint32_t)(((uint64_t)addr + (size ? size - 1 : 0)) >> 20); b <= e && b < 4096; b++)
+        if (!ww_live(b)) range_gen_raw(b << 20, 1u << 20);   /* not scanned lately: ask now */
+    ww_use(addr, size);
     uint64_t m = 0;
     uint32_t pg = p0;
     for (; pg < p1 && (pg & 63); pg++) if (page_gen[pg] > m) m = page_gen[pg];
@@ -1339,6 +1356,19 @@ uint64_t rsx_range_gen(uint32_t addr, uint32_t size) {
     uint64_t g = addr < 0xC0000000u ? range_gen(addr, size) : range_gen_scanned(addr, size);
     rg_cache[h].addr = addr; rg_cache[h].size = size; rg_cache[h].gen = g; rg_cache[h].frame = rsx_flips * 4096 + (ww_epoch & 4095);
     return g;
+}
+/* Vertex data in main memory: ~12 MB a frame of it never changes in a race and was copied again every frame, because a
+ * direct question per range cost more than the copy. The scan's answer is free but doesn't know of writes made since this
+ * frame's scan. Data that was still for several frames and is then rewritten just before its draw (a ring buffer coming
+ * round) would be drawn as it was, so some of its contents are compared as well. */
+uint64_t rsx_range_gen_vtx(uint32_t addr, uint32_t size, uint64_t *sample) {
+    *sample = 0;
+    if (addr >= 0xC0000000u) return rsx_range_gen(addr, size);
+    uint64_t h = size; const uint8_t *p = gp(addr); uint32_t step = size / 24 & ~3u;
+    for (uint32_t i = 0; i < 24; i++) { uint64_t w; memcpy(&w, p + i * step, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+    { uint64_t w; memcpy(&w, p + size - 8, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; }
+    *sample = h ^ h >> 31;
+    return range_gen_scanned(addr, size);
 }
 void *rsx_rg_callers[16]; long rsx_rg_caller_n[16];   /* debug: who makes the direct checks */
 __attribute__((noinline)) uint64_t rsx_range_gen_now(uint32_t addr, uint32_t size) {

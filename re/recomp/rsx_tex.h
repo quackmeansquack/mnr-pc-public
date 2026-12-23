@@ -7,6 +7,8 @@ typedef struct {
 int rsx_tex_info(int unit, rsx_texinfo_t *out);   /* 0 if the unit is disabled */
 void rsx_tex_decode(int unit, void *dst);          /* level 0 as raw A,R,G,B: 4 bytes or 4 floats per texel */
 uint64_t rsx_range_gen(uint32_t addr, uint32_t size);      /* newest write generation of the guest pages (cached per frame) */
+uint64_t rsx_range_gen_vtx(uint32_t addr, uint32_t size, uint64_t *sample);   /* for the vertex cache: the scan's answer for main memory too, with a
+                                                                * sample of the contents to compare (a write since the scan isn't in it) */
 uint64_t rsx_range_gen_now(uint32_t addr, uint32_t size);  /* same, uncached */
 int rsx_range_pages_after(uint32_t addr, uint32_t size, uint64_t since, uint8_t *out);   /* per page: written after <since> */
 long rsx_ww_scans(void);                                  /* full write-watch scans started so far */

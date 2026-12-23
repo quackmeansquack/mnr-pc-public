@@ -22,6 +22,7 @@ void gcm_flip_presented(void);
 void perf_frame(void);
 void log_state(FILE *f);
 void mnr_print_thread_states(FILE *o);   /* one line per guest thread: the call it waits in, or running */
+void rsx_cp_wake(void);   /* the RSX command processor has something to do (commands, a lazy request) */
 void tl_rec(const char *what, int64_t t0, int64_t t1, uint32_t lr, uint32_t arg);   /* MNR_TIMELINE (debug); t0/t1: plat_ticks() */
 void host_pace_step(int64_t left, int64_t freq);   /* a pacing wait's last ms (left: plat_ticks until the deadline) */
 

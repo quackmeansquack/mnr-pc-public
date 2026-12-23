@@ -12,6 +12,7 @@ public static class GraphicsPresets
     /// <summary>The presets, lowest first.</summary>
     public static readonly Preset[] All =
     {
+        new("Minimal", "For very slow laptops: as Very low, and props and ground are drawn at their simplest, and things that look small (distant trees) not at all.", 360, 3, false, 0, 30, false, true),
         new("Very low", "For laptops with built-in graphics: 360p, the game's three-player split-screen detail, no anti-aliasing, sharper upscaling, 30 fps.", 360, 2, false, 0, 30, false, true),
         new("Low", "540p, the game's two-player split-screen detail (no shadows or grass), sharper upscaling, 30 fps.", 540, 1, false, 0, 30, true, true),
         new("Medium", "720p as on the console, full detail, 4x texture filtering, 60 fps.", 720, 0, false, 4, 60),

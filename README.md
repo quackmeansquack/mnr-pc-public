@@ -11,7 +11,8 @@ with setup and report bugs.
 
 This repository holds no game files and no game code. The launcher builds the PC version on your PC, once, from
 the copy you own: it translates the game's own executable to C and compiles it. That takes about 10 to 30
-minutes and about 20 GB of free space.
+minutes and about 20 GB of free space. The last step prepares the game's shaders, so that the first races don't stutter
+while they are made.
 
 ## What you need
 
@@ -90,6 +91,8 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
   for graphics built into the processor, High for a graphics card. If it doesn't know the chip, it leaves the
   console's look (720p, 30 fps). Settings you already have are never changed. To pick one yourself, go to
   Settings > Graphics:
+  - **Minimal:** as Very low, and below the console's lowest detail: props and ground at their simplest, and things that look
+    small on the screen (distant trees, for example) not drawn. For laptops that can't keep up with Very low.
   - **Very low:** 360p, the game's three-player split-screen detail, the game's own anti-aliasing off, sharper upscaling, 30 fps. For
     laptops with built-in graphics (Intel HD and similar).
   - **Low:** 540p and the game's two-player split-screen detail (no shadows, grass or motion blur, shorter draw
