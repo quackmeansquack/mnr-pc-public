@@ -433,13 +433,48 @@ jmp_buf *host_jmpbuf(uint32_t guest) {
 #define USER_LO   0x30000000u   /* PS3 user memory region; committed lazily in 1 MB steps */
 #define USER_HI   0x3FF00000u   /* not 0x40000000: with a block ending there, the audio engine never waits (100 times too many mixer batches) and the game freezes in the loading screen */
 static uint32_t user_top = USER_LO;
+/* Blocks in use and blocks given back. The game swaps pools with sys_memory_free: going into the character, kart or track studio
+ * it returns the 48 MB for track sections and asks for 11 MB, and the other way round on the way out. (While free did nothing,
+ * a few visits used up the memory; with the bigger pools of 2026-12-22 the first one did.) */
+static struct { uint32_t at, size; } user_used[256], user_freed[256];
+static int user_nused, user_nfreed;
 static uint32_t user_alloc(uint32_t size, uint32_t align) {
     plat_rwlock_lock(&alloc_lock);
-    uint32_t a = (user_top + align - 1) & ~(align - 1);
-    if (a + size > USER_HI || !plat_mem_commit(guest_mem + a, size)) a = 0;
-    else user_top = a + size;
+    uint32_t a = 0; size = (size + 15) & ~15u;
+    int best = -1;
+    for (int i = 0; i < user_nfreed; i++) {   /* the smallest returned block it fits in */
+        uint32_t s = (user_freed[i].at + align - 1) & ~(align - 1);
+        if (s + size <= user_freed[i].at + user_freed[i].size && (best < 0 || user_freed[i].size < user_freed[best].size)) best = i;
+    }
+    if (best >= 0 && user_nfreed < 255) {
+        uint32_t at = user_freed[best].at, end = at + user_freed[best].size; a = (at + align - 1) & ~(align - 1);
+        user_freed[best] = user_freed[--user_nfreed];
+        if (a > at) { user_freed[user_nfreed].at = at; user_freed[user_nfreed++].size = a - at; }
+        if (end > a + size) { user_freed[user_nfreed].at = a + size; user_freed[user_nfreed++].size = end - a - size; }
+        memset(guest_mem + a, 0, size);   /* new memory is zero on the console too */
+    } else {
+        a = (user_top + align - 1) & ~(align - 1);
+        if (size > USER_HI - USER_LO || a + size > USER_HI || !plat_mem_commit(guest_mem + a, size)) a = 0;
+        else user_top = a + size;
+    }
+    if (a && user_nused < 256) { user_used[user_nused].at = a; user_used[user_nused++].size = size; }
     plat_rwlock_unlock(&alloc_lock);
     return a;
+}
+static int user_free(uint32_t a) {   /* 0: not a block of ours */
+    plat_rwlock_lock(&alloc_lock);
+    int i = 0; while (i < user_nused && user_used[i].at != a) i++;
+    int ok = i < user_nused && user_nfreed < 255;
+    if (ok) {
+        uint32_t size = user_used[i].size; user_used[i] = user_used[--user_nused];
+        for (int k = 0; k < user_nfreed; ) {   /* joined with free neighbours */
+            uint32_t at = user_freed[k].at, n = user_freed[k].size;
+            if (at + n == a || a + size == at) { if (at < a) a = at; size += n; user_freed[k] = user_freed[--user_nfreed]; k = 0; } else k++;
+        }
+        user_freed[user_nfreed].at = a; user_freed[user_nfreed++].size = size;
+    }
+    plat_rwlock_unlock(&alloc_lock);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ HLE */
@@ -1418,6 +1453,11 @@ static void gcm_get_configuration(ctx_t *c) {   /* CellGcmConfig* */
 static void gcm_map_main_memory(ctx_t *c) {   /* (ea, size, u32 *offset) */
     static uint32_t next_io = 0;
     if (!next_io) next_io = (gcm_io_size + 0xFFFFF) & ~0xFFFFFu;
+    /* The studios map their pool again on every visit, at the same place (unmapping does nothing here): the same io address
+     * again, or a few dozen visits would use them all up. */
+    static struct { uint32_t ea, size, io; } done[64]; static int ndone;
+    for (int i = 0; i < ndone; i++) if (done[i].ea == ARG32(0) && done[i].size == ARG32(1)) { gcm_map(ARG32(0), done[i].io, ARG32(1)); st_u32(ARG32(2), done[i].io); RET(0); return; }
+    if (ndone < 64) { done[ndone].ea = ARG32(0); done[ndone].size = ARG32(1); done[ndone++].io = next_io; }
     gcm_map(ARG32(0), next_io, ARG32(1));
     st_u32(ARG32(2), next_io);
     next_io += (ARG32(1) + 0xFFFFF) & ~0xFFFFFu;
@@ -7122,7 +7162,12 @@ static void hle_syscall_inner(ctx_t *c) {
         RET(0);
         return;
     }
-    case 349: RET(0); return;   /* sys_memory_free: bump allocator, ignore */
+    case 349: {  /* sys_memory_free(addr) */
+        int ok = user_free(ARG32(0));
+        printf("[mem] sys_memory_free(0x%08x)%s\n", ARG32(0), ok ? "" : ": not an allocated block");
+        RET(ok ? 0 : 0x80010002);   /* CELL_EINVAL */
+        return;
+    }
     case 352: {  /* sys_memory_get_user_memory_size(*mem_info {total, available}) */
         /* Report a retail console's 213 MB. The game sizes its Main Pool from 'available' and
          * takes a devkit branch (subtracting 196 MB) above ~195 MB, which starved the pool. */
