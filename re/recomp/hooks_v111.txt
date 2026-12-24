@@ -169,6 +169,8 @@ b64e28 prehook_height_field pre
 1f4aa8 prehook_area_translate pre
 1d74dc prehook_area_bounds pre
 3648b0 prehook_area_corner pre
+399f60 prehook_lay_line pre
+398e50 prehook_lay_one pre
 1e4684 prehook_pack_header pre
 3467e0 prehook_prop_place pre
 346f78 prehook_prop_place pre

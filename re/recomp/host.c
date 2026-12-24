@@ -6127,7 +6127,9 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
  * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
  * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). "lsu" "lsd" "lsl" "lsr" hold player 1's left stick,
- * "rsu" "rsd" the right one. */
+ * "rsu" "rsd" the right one.
+ * MNR_PAD_LIVE=<file>: also takes steps while the game runs. Each line added to the file is a script whose times count from
+ * the moment it is read ("0:x;1.5:shot"), so a test can look at a picture before it presses the next button. */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
@@ -6136,15 +6138,25 @@ static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
 static volatile int freecam_toggle_req;     /* the script's "cam" fired */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
     static int n = -1; static struct { unsigned at, ms, b1, b2, shot, port, cam; } ev[256]; static int fired[256];
-    if (n < 0) {
-        n = 0;
-        const char *e = getenv("MNR_PAD_SCRIPT");
+    static const char *live; static long live_at; static unsigned live_next; char more[2048]; const char *e = NULL; unsigned base = 0;
+    if (n < 0) { n = 0; e = getenv("MNR_PAD_SCRIPT"); live = getenv("MNR_PAD_LIVE"); }
+    else if (live && pad_script_t0 && port == 0 && (base = (unsigned)(plat_tick_ms64() - pad_script_t0)) >= live_next) {
+        live_next = base + 50;
+        FILE *f = fopen(live, "rb");
+        if (f) {
+            size_t l = fseek(f, live_at, SEEK_SET) ? 0 : fread(more, 1, sizeof more - 1, f); fclose(f); more[l] = 0;
+            char *end = strchr(more, '\n');   /* one line at a time, once it is complete */
+            if (end) { live_at += (long)(end + 1 - more); *end = 0; if (end > more && end[-1] == '\r') end[-1] = 0; e = more; }
+        }
+        if (e) { int k = 0; for (int i = 0; i < n; i++) if (!fired[i] || base < ev[i].at + ev[i].ms) { ev[k] = ev[i]; fired[k++] = fired[i]; } n = k; }   /* room: the steps that are over */
+    }
+    if (e) {
         for (const char *p = e; p && *p && n < 256; ) {
             char item[128]; const char *q = strchr(p, ';'); size_t l = q ? (size_t)(q - p) : strlen(p);
             if (l >= sizeof item) l = sizeof item - 1;
             memcpy(item, p, l); item[l] = 0; p = q ? q + 1 : p + l;
             char *colon = strchr(item, ':'); if (!colon) continue;
-            *colon = 0; ev[n].at = (unsigned)(atof(item) * 1000); ev[n].ms = 150; ev[n].b1 = ev[n].b2 = ev[n].shot = ev[n].port = ev[n].cam = 0;
+            *colon = 0; ev[n].at = base + (unsigned)(atof(item) * 1000); fired[n] = 0; ev[n].ms = 150; ev[n].b1 = ev[n].b2 = ev[n].shot = ev[n].port = ev[n].cam = 0;
             for (char *t = strtok(colon + 1, "+"); t; t = strtok(NULL, "+")) {
                 static const struct { const char *nm; unsigned bit; } cams[] = {
                     {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
@@ -6165,7 +6177,7 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
         }
         if (n) printf("[padscript] %d steps\n", n);
     }
-    if (!n) return 0;
+    if (!n && !live) return 0;
     if (!getenv("MNR_PAD_SCRIPT_AFTER") && !pad_script_t0) pad_script_t0 = plat_tick_ms64();
     if (!pad_script_t0) return 0;   /* waiting for MNR_PAD_SCRIPT_AFTER: the usual automatic presses (title screen) */
     unsigned now = (unsigned)(plat_tick_ms64() - pad_script_t0), cam = 0;
@@ -7970,6 +7982,9 @@ void prehook_terrain_size(ctx_t *c) {   /* 0x81F008(terrain system, ...) */
     if (area_bounds) area_vec(area_bounds, 4);
     /* how far from the middle the studio lets road, props and strokes go (450 m), the cursor (475 m, twice), and where a kart is held back (475 m) and put back on the road (500 m) */
     static const struct { uint32_t at; float m; } reach[] = {{0xF03628, 450}, {0x3995D0, 475}, {0x3B59F8, 475}, {0xD8C954, 475}, {0xF0362C, 500}};
+    /* and how far out props may be placed, moved and copied: the same 475 m, as 1/475 (props further out were pulled back to it) */
+    static const uint32_t reach_inv[] = {0x399678, 0x3A8B40, 0x3A9394, 0x3A9BC8, 0x3AA1B8, 0x3B1810, 0x3B4628, 0x3BA07C};
+    for (int i = 0; i < 8; i++) { uint32_t v = ld_u32(reach_inv[i]); if (v == 0x3B09F874 || v == 0x3A89F874) st_u32(reach_inv[i], area_k == 2 ? 0x3A89F874 : 0x3B09F874); else printf("[map] unexpected limit %08x at 0x%x\n", v, reach_inv[i]); }
     for (int i = 0; i < 5; i++) { float v = ld_f32(reach[i].at); if (v == reach[i].m || v == 2 * reach[i].m) st_f32(reach[i].at, reach[i].m * (float)area_k); else printf("[map] unexpected limit %g at 0x%x\n", v, reach[i].at); }
 }
 void prehook_terrain_new(ctx_t *c) {   /* 0x813850(terrain, manager, matrix, cells x, cells y, cells per patch, ...): bigger patches keep their number, and the draw calls, the same */
@@ -8028,6 +8043,17 @@ void prehook_stroke_load(ctx_t *c) {   /* 0x37E668(list, stroke): a stroke has b
     uint32_t s = ARG32(1); int n = 0;
     for (uint32_t p = ld_u32(s + 84); p && p != s + 80 && n < 5000; p = ld_u32(p + 4), n++)
         for (int k = 0; k < 2; k++) { uint32_t h = ld_u16(p + 8 + 2 * k); if ((h & 0x7C00) && (h & 0x7C00) < 0x7800) st_u16(p + 8 + 2 * k, (uint16_t)(h + 0x400)); }
+}
+/* Tools that lay props in a line (0x399F60: brush, cursor's matrix) add one after the other until the last one is near the cursor.
+ * If it never gets there (it did not beyond 475 m, when only some of the limits above were scaled), that filled the memory in one
+ * frame and the game stopped. A frame's worth is a few props, so a line that gets 200 in one frame ends there. */
+static int lay_count;
+void prehook_lay_line(ctx_t *c) { lay_count = 0; }
+void prehook_lay_one(ctx_t *c) {   /* 0x398E50(brush, spacing, matrix, place; f1 = how far the cursor is from the last one) */
+    if ((uint32_t)c->lr != 0x39a1dc || !ld_u8(ARG32(1) + 21) || ++lay_count < 200) return;
+    uint32_t b = ARG32(0), g = ld_u32(b);
+    printf("[studio] a line of props does not end: cursor at %g %g, last one at %g %g, size %g\n", ld_f32(g + 28), ld_f32(g + 32), ld_f32(b + 212), ld_f32(b + 216), ld_f32(g + 100));
+    F(1) = -1.0; st_u8(b + 208, 0);   /* near enough, and the line is over */
 }
 void prehook_pack_header(ctx_t *c) { if ((uint32_t)c->lr == 0x1e4ad8 && area_k != 1) st_u32(ARG32(0) + 44, BIG_MAP); }   /* 0x1E4684: a packed file's header, about to be written */
 static void apply_patch_file(const char *path);
