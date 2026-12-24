@@ -3835,7 +3835,12 @@ static void qtask_run_spu(ctx_t *c, uint32_t task) {
 }
 /* qTask runner (0x7B4318: manager, isMain, task): SPU versions (above); MNR_QTASK_STATS=1 prints how many
  * tasks ran, per PPU function, every 2 seconds (to tell long task chains from stalls). */
+static uint32_t area_k;   /* the size of the map (two map sizes, below) */
 void prehook_qtask_run(ctx_t *c) {
+    if (area_k == 2 && ARG32(2) && ld_u32(ARG32(2) + 16) == 0x137E800) {   /* the grass on the terrain (0x55F660) has 512 as the size of the map; it stood in the air */
+        uint32_t a = ld_u32(ARG32(2) + 32);
+        if (a && ld_u32(a + 24) == 512) st_u32(a + 24, 1024);
+    }
     if (ARG32(2)) qtask_run_spu(c, ARG32(2));
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_QTASK_STATS"); on = e && *e == '1'; }
@@ -6121,11 +6126,12 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * MNR_AUTOPRESS stays quiet.
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
  * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
- * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). "lsu" "lsd" "lsl" "lsr" hold player 1's left stick. */
+ * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). "lsu" "lsd" "lsl" "lsr" hold player 1's left stick,
+ * "rsu" "rsd" the right one. */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
-       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192, SC_LU = 1 << 16, SC_LD = 1 << 17, SC_LL = 1 << 18, SC_LR = 1 << 19 };
+       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192, SC_LU = 1 << 16, SC_LD = 1 << 17, SC_LL = 1 << 18, SC_LR = 1 << 19, SC_RU = 1 << 20, SC_RD = 1 << 21 };
 static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
 static volatile int freecam_toggle_req;     /* the script's "cam" fired */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
@@ -6143,7 +6149,7 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
                 static const struct { const char *nm; unsigned bit; } cams[] = {
                     {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
                     {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST},
-                    {"pshot", FC_PSHOT}, {"lsu", SC_LU}, {"lsd", SC_LD}, {"lsl", SC_LL}, {"lsr", SC_LR}};
+                    {"pshot", FC_PSHOT}, {"lsu", SC_LU}, {"lsd", SC_LD}, {"lsl", SC_LL}, {"lsr", SC_LR}, {"rsu", SC_RU}, {"rsd", SC_RD}};
                 int is_cam = 0;
                 for (unsigned k = 0; k < sizeof cams / sizeof cams[0]; k++) if (!strcmp(t, cams[k].nm)) { ev[n].cam |= cams[k].bit; is_cam = 1; }
                 if (is_cam) continue;
@@ -6344,6 +6350,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
     if (freecam_script >> 16) {   /* the script holds the left stick */
         unsigned v = freecam_script; if (!xi) { memset(&xp, 0, sizeof xp); xi = 1; }
         xp.ly = (int16_t)(v & SC_LU ? 32767 : v & SC_LD ? -32767 : 0); xp.lx = (int16_t)(v & SC_LR ? 32767 : v & SC_LL ? -32767 : 0);
+        if (v & (SC_RU | SC_RD)) xp.ry = (int16_t)(v & SC_RU ? 32767 : -32767);
     }
     input_state_t js; int jy = input_read(0, &js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
     pad_write(d, d1, d2, xi ? &xp : NULL, jy ? &js : NULL);
@@ -7969,6 +7976,24 @@ void prehook_terrain_new(ctx_t *c) {   /* 0x813850(terrain, manager, matrix, cel
     if (area_k == 1) return;
     uint32_t m = ARG32(2); st_f32(m, 2048.0f); st_f32(m + 20, 2048.0f); st_f32(m + 48, -1024.0f); st_f32(m + 52, -1024.0f);
     c->r[6] = 1024; c->r[7] = 1024; c->r[8] = 64;
+}
+/* The patches' index buffers hold row * 1024 + column in 16 bits, and a patch's last row, 64, does not fit: it comes out as row 0.
+ * The renderer puts it back (rsx_draw_index_array), for the buffers listed here: three sizes for each column of patches. */
+void prehook_terrain_indexed(ctx_t *c) {   /* 0x8150EC, in the terrain's constructor: they have been made */
+    uint32_t t = (uint32_t)c->r[19], n = ld_u32(t + 360);
+    if (area_k == 1 || ld_u32(t + 200) != 64 || ld_u32(t + 52) != 1024) return;
+    for (int k = 0; k < 3; k++) for (uint32_t i = 0, l = ld_u32(t + 364 + 4 * k); i < n && l; i++) {
+        uint32_t b = ld_u32(l + 4 * i), at = b ? ld_u32(b + 72) : 0;
+        if (at) rsx_wide_index(t, b + 72 + at, 2 * ld_u32(b + 80));
+    }
+}
+void prehook_terrain_free(ctx_t *c) { rsx_wide_index(ARG32(0), 0, 0); }   /* 0x816358(terrain) */
+/* What karts drive on is a height field over the terrain's own heights, made for 512 x 512 of them (0x523DA0). */
+void prehook_height_field(ctx_t *c) {   /* 0xB64E28(shape, info, heights): info has the scale (x, y, z, 0) and the heights per row and column */
+    if ((uint32_t)c->lr != 0x523fe4 || area_k == 1) return;
+    uint32_t p = ARG32(1);
+    if (ld_u32(p + 16) != 512 || ld_u32(p + 20) != 512) { printf("[map] unexpected height field %u x %u\n", ld_u32(p + 16), ld_u32(p + 20)); return; }
+    st_u32(p + 16, 1024); st_u32(p + 20, 1024); st_f32(p, ld_f32(p) / 2); st_f32(p + 8, ld_f32(p + 8) / 2);
 }
 void prehook_area_scale(ctx_t *c) { if ((uint32_t)c->lr == 0x561bd0 && area_k != 1) { st_f32(ARG32(1), 2048.0f); st_f32(ARG32(1) + 4, 2048.0f); } }          /* 0x1F4B14: the terrain maps' projection */
 void prehook_area_translate(ctx_t *c) { if ((uint32_t)c->lr == 0x561c2c && area_k != 1) { st_f32(ARG32(1), -1024.0f); st_f32(ARG32(1) + 4, -1024.0f); } }   /* 0x1F4AA8 */

@@ -43,5 +43,6 @@ uint32_t gcm_io_to_ea_pub(uint32_t io_offset);   /* host.c: IO offset -> guest a
 void rsx_draw_begin_end(uint32_t prim);
 void rsx_draw_arrays(uint32_t arg);
 void rsx_draw_index_array(uint32_t arg);
+void rsx_wide_index(uint32_t owner, uint32_t at, uint32_t bytes);
 void rsx_clear(uint32_t mask);
 void rsx_vp_dirty(void);

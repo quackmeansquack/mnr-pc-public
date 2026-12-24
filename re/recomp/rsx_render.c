@@ -1166,6 +1166,17 @@ void rsx_draw_arrays(uint32_t arg) {
     uint32_t first = arg & 0xFFFFFF, count = (arg >> 24) + 1;
     for (uint32_t i = 0; i < count; i++) push_elem(first + i);
 }
+/* 16-bit index buffers whose rows ran past 65535 (the big map's terrain, host.c): six indices for each square, the second, fourth
+ * and sixth in its lower row. An owner's buffers are dropped with address 0. */
+static struct { uint32_t owner, at, end; } wide[256];
+static volatile int nwide;
+void rsx_wide_index(uint32_t owner, uint32_t at, uint32_t bytes) {
+    if (!at) { for (int i = 0; i < nwide; i++) if (wide[i].owner == owner) wide[i].at = wide[i].end = 0; return; }
+    int k = 0; while (k < nwide && wide[k].end) k++;
+    if (k == 256) return;
+    wide[k].owner = owner; wide[k].at = at; wide[k].end = at + bytes; if (k == nwide) nwide = k + 1;
+}
+static int is_wide(uint32_t a) { for (int i = 0; i < nwide; i++) if (a >= wide[i].at && a < wide[i].end) return 1; return 0; }
 void rsx_draw_index_array(uint32_t arg) {
     uint32_t first = arg & 0xFFFFFF, count = (arg >> 24) + 1;
     uint32_t dma = REG(0x1820), off = REG(0x181C);
@@ -1177,7 +1188,9 @@ void rsx_draw_index_array(uint32_t arg) {
     if (!restart) {   /* the common case: straight from the guest pointer, in a loop the compiler vectorises */
         while (nelems + count > cap_elems) { cap_elems = cap_elems ? cap_elems * 2 : 4096; elems = realloc(elems, cap_elems * 4); }
         uint32_t *out = elems + nelems;
-        if (u16) { const uint16_t *src = (const uint16_t *)gp(base + 2 * first); for (uint32_t i = 0; i < count; i++) out[i] = (uint32_t)__builtin_bswap16(src[i]) + bi; }
+        if (u16) { const uint16_t *src = (const uint16_t *)gp(base + 2 * first); for (uint32_t i = 0; i < count; i++) out[i] = (uint32_t)__builtin_bswap16(src[i]) + bi;
+            if (nwide && is_wide(base)) for (uint32_t i = 0; i < count; i++) { uint32_t k = first + i, q = k % 6;
+                if ((q & 1) && out[i] < (uint32_t)__builtin_bswap16(src[(int)i - (int)q]) + bi) out[i] += 65536; } }
         else { const uint32_t *src = (const uint32_t *)gp(base + 4 * first); for (uint32_t i = 0; i < count; i++) out[i] = __builtin_bswap32(src[i]) + bi; }
         nelems += count;
         return;
