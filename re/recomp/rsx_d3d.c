@@ -491,6 +491,35 @@ static void lazy_init(void) {
 static int lazy_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("MNR_D3D_LAZY"); on = !(e && *e == '0'); } return on; }
 
 static void surf_writeback_body(surf_t *s);
+/* Memory the CPU (or a newer write-back) rewrote after this surface's last draw is newer than the surface, and is kept when
+ * the surface is written to memory: surf_keep saves those pages before it, surf_put_back returns them after.
+ * A stale 1280x720 target written back over a podium kart's paint, normal and shine maps, just read from the
+ * composite cache, made the kart grainy (2026-10-31). Not for surfaces drawn since the last full scan began. */
+typedef struct { uint8_t *mask, *data; uint32_t p0, np, bytes, addr; } surf_keep_t;
+static surf_keep_t surf_keep(surf_t *s) {
+    uint64_t after = s->dirty_gen, thr = after > s->guest_gen ? after : s->guest_gen;
+    surf_keep_t k = {.bytes = surf_bytes(s), .addr = s->addr, .p0 = s->addr >> 12};
+    k.np = (uint32_t)((((uint64_t)s->addr + k.bytes + 4095) >> 12) - k.p0);
+    k.mask = after != UINT64_MAX ? malloc(k.np) : NULL;
+    int newer = k.mask ? rsx_range_pages_after(s->addr, k.bytes, thr, k.mask) : 0;
+    for (uint32_t i = 0; newer && i < k.np; i += k.np > 1 ? k.np - 1 : 1) if (k.mask[i] && rsxc_edges_foreign(&s->edges, k.p0 + i)) { k.mask[i] = 0; newer--; }   /* (only the neighbour wrote there) */
+    if (newer && (k.data = malloc(k.bytes))) memcpy(k.data, gp(s->addr), k.bytes);
+    return k;
+}
+static void surf_put_back(const surf_t *s, surf_keep_t *k, int again) {
+    if (k->data) {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < k->np; i++) {
+            if (!k->mask[i]) continue;
+            uint32_t lo = (k->p0 + i) << 12, hi = lo + 4096;
+            if (lo < k->addr) lo = k->addr;
+            if (hi > k->addr + k->bytes) hi = k->addr + k->bytes;
+            memcpy(gp(lo), k->data + (lo - k->addr), hi - lo); kept++;
+        }
+        static int nl[2]; if (nl[again]++ < 20) printf("[d3d] surface 0x%08x %ux%u written back%s, keeping %u pages the CPU rewrote after its last draw\n", s->addr, s->w, s->h, again ? " again" : "", kept);
+    }
+    free(k->data); free(k->mask);
+}
 static void surf_writeback(surf_t *s) {
     int why = wb_why; wb_why = 0; wb_last_why = why;
     surf_unprotect(s);   /* we are about to write its pages (and the CPU will read them) */
@@ -499,41 +528,24 @@ static void surf_writeback(surf_t *s) {
     rsx_gpu_wb_why[why]++; rsx_gpu_wb_why_px[why] += (uint64_t)s->w * s->h;
     if (why == 6) { rsx_gpu_last_flush[0] = s->addr; rsx_gpu_last_flush[1] = s->w; rsx_gpu_last_flush[2] = s->h; rsx_gpu_last_flush[3] = s->rsx_fmt; rsx_gpu_last_flush[4] = rsx_gpu_flush_from; }
     double t0 = now_s();
-    /* Memory the CPU (or a newer write-back) rewrote after this surface's last draw is newer than the surface: keep it.
-     * A stale 1280x720 target written back over a podium kart's paint, normal and shine maps, just read from the
-     * composite cache, made the kart grainy (2026-10-31). Not for surfaces drawn since the last full scan began. */
-    uint64_t after = s->dirty_gen, thr = after > s->guest_gen ? after : s->guest_gen;
-    uint32_t bytes = surf_bytes(s), p0 = s->addr >> 12, np = (uint32_t)((((uint64_t)s->addr + bytes + 4095) >> 12) - p0);
-    uint8_t *pmask = after != UINT64_MAX ? malloc(np) : NULL, *keep = NULL;
-    int newer = pmask ? rsx_range_pages_after(s->addr, bytes, thr, pmask) : 0;
-    for (uint32_t i = 0; newer && i < np; i += np > 1 ? np - 1 : 1) if (pmask[i] && rsxc_edges_foreign(&s->edges, p0 + i)) { pmask[i] = 0; newer--; }   /* (only the neighbour wrote there) */
-    if (newer && (keep = malloc(bytes))) memcpy(keep, gp(s->addr), bytes);
-    surf_writeback_body(s);
-    if (keep) {
-        uint32_t kept = 0;
-        for (uint32_t i = 0; i < np; i++) {
-            if (!pmask[i]) continue;
-            uint32_t lo = (p0 + i) << 12, hi = lo + 4096;
-            if (lo < s->addr) lo = s->addr;
-            if (hi > s->addr + bytes) hi = s->addr + bytes;
-            memcpy(gp(lo), keep + (lo - s->addr), hi - lo); kept++;
-        }
-        static int nl; if (nl++ < 20) printf("[d3d] surface 0x%08x %ux%u written back, keeping %u pages the CPU rewrote after its last draw\n", s->addr, s->w, s->h, kept);
-        free(keep);
+    surf_keep_t keep = surf_keep(s);
+    /* Newer surfaces over the bytes about to be written: see below. What the CPU rewrote after them is saved now, too. */
+    surf_t *v[NSURF]; surf_keep_t vkeep[NSURF]; int n = 0;
+    uint32_t a0 = s->addr, a1 = s->addr + surf_bytes(s);
+    for (int i = 0; i < NSURF; i++) {
+        surf_t *o = &surfs[i];
+        if (o == s || !o->tex || o->depth != s->depth || o->drawn_at <= s->drawn_at) continue;
+        if (o->addr < a1 && a0 < o->addr + surf_bytes(o)) v[n++] = o;
     }
-    free(pmask);
+    wb_sort(v, n);
+    for (int i = 0; i < n; i++) { surf_unprotect(v[i]); vkeep[i] = surf_keep(v[i]); }
+    surf_writeback_body(s);
+    surf_put_back(s, &keep, 0);
     {   /* Newer surfaces over the bytes just written: their pictures were overwritten with older ones, so write them
          * again, oldest first, and memory holds the latest rendering, as on the console. The avatar's kart shot is
          * drawn at a 512x512 target 192 rows into an older one; the older one written back later put its rows over
          * it, the downscale then read memory, and the uploaded avatar came out cut (2026-10-26). */
-        uint32_t a0 = s->addr, a1 = s->addr + surf_bytes(s);
-        surf_t *v[NSURF]; int n = 0;
-        for (int i = 0; i < NSURF; i++) {
-            surf_t *o = &surfs[i];
-            if (o == s || !o->tex || o->depth != s->depth || o->drawn_at <= s->drawn_at) continue;
-            if (o->addr < a1 && a0 < o->addr + surf_bytes(o)) v[n++] = o;
-        }
-        for (int i = 0, k = wb_sort(v, n); i < k; i++) {
+        for (int i = 0; i < n; i++) {
             surf_t *o = v[i];
             if (!o->gpu_dirty) {   /* only down to the rows the older write-back reached */
                 uint32_t rows = o->swizzled || !o->pitch ? o->h : (a1 - o->addr + o->pitch - 1) / o->pitch;
@@ -541,6 +553,7 @@ static void surf_writeback(surf_t *s) {
             }
             surf_unprotect(o);
             surf_writeback_body(o);
+            surf_put_back(o, &vkeep[i], 1);
         }
     }
     rsx_gpu_wb_s += now_s() - t0;
