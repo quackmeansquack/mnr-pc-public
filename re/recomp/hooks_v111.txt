@@ -147,15 +147,19 @@ a59e0c prehook_game_printf pre
 48d9c0 prehook_enter_race_track pre
 # the track studio's limits, doubled: the pools' sizes are in track_limits (host.c), these are written into the code:
 # the texture pool (64 MB -> 128) with its block counts, the same 64 MB in the budget bar's sum, 750 animated props -> 1500
+# (studio_animated: 750 again for a track of the original size)
 39c014 0x0400:0x0800 imm
 39c01c 2400:4800 imm
 39c024 1200:2400 imm
 39c044 2400:4800 imm
 39c048 1200:2400 imm
 393b14 0x0400:0x0800 imm
-397d20 750:1500 imm
-398838 750:1500 imm
-3991ac 750:1500 imm
+397d20 750:1500:studio_animated imm
+398838 750:1500:studio_animated imm
+3991ac 750:1500:studio_animated imm
+393968 hook_studio_budget native
+# Theme Select: the Map Size row (its list is committed through 6b2e20, prehook_rs_list_commit)
+7aaf34 hook_theme_selected native
 # two map sizes (host.c, BIG_MAP)
 # the terrain's two work buffers, 8 and 4 bytes per cell of 512 x 512: room for 1024 x 1024
 82040c 0x20:0x80 imm

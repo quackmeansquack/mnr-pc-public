@@ -4008,7 +4008,28 @@ static int shuffle_on(void) {
 static uint32_t rs_call(ctx_t *t, uint32_t fn, uint32_t a, uint32_t b) {
     t->r[3] = a; t->r[4] = b; call_guest(t, fn); return (uint32_t)t->r[3];
 }
-void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateList's call */
+static uint32_t toggle_row(ctx_t *t, uint32_t tag, uint32_t caption, uint32_t val, uint32_t labels, uint32_t top) {   /* a WidgetSlotToggle over the guest word val, 0..top; the caller links it (+4) into its list */
+    static uint32_t s_empty, s_class;
+    if (!s_class) { s_empty = gstrdup("", 0); s_class = gstrdup("WidgetSlotToggle", 16); }
+    uint32_t w = rs_call(t, 0x001D7F80u, 212, tag);
+    if (!w) return 0;
+    for (uint32_t i = 0; i < 212; i += 4) st_u32(w + i, 0);
+    st_u32(w + 0, 0x0141F958u);
+    st_u32(w + 4, w + 4); st_u32(w + 8, w + 4);
+    rs_call(t, 0x001D959Cu, w + 28, s_empty);
+    rs_call(t, 0x001D959Cu, w + 56, s_empty);
+    rs_call(t, 0x001D770Cu, w + 84, 0);
+    rs_call(t, 0x001D959Cu, w + 112, s_class);
+    st_u8(w + 153, 1);
+    st_u32(w + 0, 0x0141FDF8u);
+    rs_call(t, 0x001D959Cu, w + 160, caption);
+    st_u32(w + 188, val); st_u32(w + 192, labels); st_u32(w + 196, 0); st_u32(w + 200, top); st_u32(w + 204, 1); st_u32(w + 208, 0);
+    st_u32(w + 12, 0x4385ACCDu); st_u32(w + 16, 0x428C0000u);
+    return w;
+}
+static void studio_size_row(ctx_t *c);
+void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateList's call, and Theme Select's */
+    if ((uint32_t)c->lr == 0x7AB1F0u) { studio_size_row(c); return; }
     if ((uint32_t)c->lr != 0x7155D0u || !shuffle_on()) return;
     uint32_t screen = ARG32(0) - 736, ring = screen + 752, guard = 0;
     int online = 0, offline = 0;
@@ -4020,31 +4041,19 @@ void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateLi
     }
     shuffle_armed = 0; shuffle_off_armed = 0;
     if (!online && !offline) return;
-    static uint32_t labels, tag, s_empty, s_class, s_caption;
+    static uint32_t labels, tag, s_caption;
     if (!labels) {
         static const char *v[] = {"Off", "All Tracks", "Hearted Tracks", "Hearted Creators", "This Creator"};
         labels = gmalloc(5 * 4);
         for (unsigned i = 0; i < 5; i++) st_u32(labels + 4 * i, gstrdup(v[i], strlen(v[i])));
         shuffle_val = gmalloc(4); st_u32(shuffle_val, 0);
         tag = gstrdup("UIScreenRaceSetup::populateList", 31);
-        s_empty = gstrdup("", 0); s_class = gstrdup("WidgetSlotToggle", 16); s_caption = gstrdup("Track Shuffle", 13);
+        s_caption = gstrdup("Track Shuffle", 13);
     }
     ctx_t t = *c; t.r[1] -= 1024;
-    uint32_t w = rs_call(&t, 0x001D7F80u, 212, tag);
-    if (!w) return;
-    for (uint32_t i = 0; i < 212; i += 4) st_u32(w + i, 0);
-    st_u32(w + 0, 0x0141F958u);
-    st_u32(w + 4, w + 4); st_u32(w + 8, w + 4);
-    rs_call(&t, 0x001D959Cu, w + 28, s_empty);
-    rs_call(&t, 0x001D959Cu, w + 56, s_empty);
-    rs_call(&t, 0x001D770Cu, w + 84, 0);
-    rs_call(&t, 0x001D959Cu, w + 112, s_class);
-    st_u8(w + 153, 1);
-    st_u32(w + 0, 0x0141FDF8u);
-    rs_call(&t, 0x001D959Cu, w + 160, s_caption);
     if (ld_u32(shuffle_val) > 4) st_u32(shuffle_val, 0);
-    st_u32(w + 188, shuffle_val); st_u32(w + 192, labels); st_u32(w + 196, 0); st_u32(w + 200, 4); st_u32(w + 204, 1); st_u32(w + 208, 0);
-    st_u32(w + 12, 0x4385ACCDu); st_u32(w + 16, 0x428C0000u);
+    uint32_t w = toggle_row(&t, tag, s_caption, shuffle_val, labels, 4);
+    if (!w) return;
     uint32_t node = w + 4, tail = ld_u32(ring);
     st_u32(tail + 4, node); st_u32(node, tail); st_u32(node + 4, ring); st_u32(ring, node);
     if (online) shuffle_armed = 1;
@@ -7931,8 +7940,9 @@ static int guest_main(int argc, char **argv) {
  * memory to spare, so tracks may hold twice as much as on the PS3: track sections 48 MB (24), props +20 MB, textures 128 MB
  * (64) and 1500 animated props (750; both in hooks_v111.txt), with the main arena grown to fit. Races and downloaded tracks
  * use the same pools, so every player needs them to load such a track; PS3s and versions before 2026-12-22 may run out.
- * The values are the game's own variables, set before it starts. */
+ * The values are the game's own variables, set before it starts. MNR_TRACK_LIMITS=0 (tests): the PS3's. */
 static void track_limits_apply(void) {
+    const char *e = getenv("MNR_TRACK_LIMITS"); if (e && *e == '0') return;
     st_u32(0x1381908, 48u << 20);                       /* the pool mapped for the RSX that holds track sections */
     st_u32(0xF036B0, ld_u32(0xF036B0) + (20u << 20));   /* KartTrackMemPool: its size, and the part of it for small blocks */
     st_u32(0xF036B4, ld_u32(0xF036B4) + (20u << 20));
@@ -7943,16 +7953,76 @@ static void track_limits_apply(void) {
  * (QCMP, 64 bytes, the last 20 unused), which saving, publishing and downloading keep and old versions ignore. Tracks without
  * it get the PS3's size: their terrain brushes come out different on the big one. The size is picked each time the game makes
  * a terrain (0x81F008), which is before the track is unpacked but after the editor or the race knows its id.
- * MNR_BIG_MAP=0: new tracks have the PS3's size; =1: every track is on the big map (tests). */
+ * MNR_BIG_MAP=0: new tracks have the PS3's size; =1: every track is on the big map (tests).
+ *
+ * The player picks the size of a new track on the studio's Theme Select screen, in a "Map Size" row above the themes: Big,
+ * or Original, which is the PS3's size with the PS3's limits (hook_studio_budget; ORIG_MAP in the file, so they still hold
+ * when the track is opened again). The last choice is kept in pc_settings.ini, [studio] map_size. The row is built like
+ * Track Shuffle's and goes first in the list, which starts on it: hook_theme_selected keeps the theme and its picture
+ * meanwhile, so Cross on the row takes the theme shown. */
 #define BIG_MAP 0x4D4E5232u   /* "MNR2" */
+#define ORIG_MAP 0x4D4E5231u  /* "MNR1" */
 static uint32_t area_k = 1;            /* the terrain now in use: 1 or 2 times 1024 m */
 static int area_new;                   /* the track studio has a new track, not a saved one */
+static int area_orig;                  /* ... or this one was made with Original */
+static uint32_t size_val, size_row, size_theme;   /* the Map Size row: its value (guest word, 0 Big, 1 Original), its widget, and the row of the theme chosen last */
+static void size_init(void) {
+    if (size_val) return;
+    char v[16]; pcs_get_str("studio", "map_size", "big", v, sizeof v);
+    uint32_t w = gmalloc(4); st_u32(w, !strcmp(v, "original")); size_val = w;
+}
+static void studio_size_row(ctx_t *c) {   /* Theme Select's list (screen + 64) is about to be shown; screen + 56: for a new track, not to change a track's theme */
+    uint32_t screen = ARG32(0) - 64, ring = screen + 80, head = ld_u32(ring + 4); size_row = 0;
+    if (!ld_u8(screen + 56) || head == ring) return;
+    static uint32_t labels, tag, caption;
+    if (!labels) {
+        size_init(); tag = gstrdup("UIScreenTrackStudioThemeSelect", 30); caption = gstrdup("Map Size", 8);
+        labels = gmalloc(8); st_u32(labels, gstrdup("Big", 3)); st_u32(labels + 4, gstrdup("Original", 8));
+    }
+    ctx_t t = *c; t.r[1] -= 1024;
+    uint32_t w = toggle_row(&t, tag, caption, size_val, labels, 1), node = w + 4;
+    if (!w) return;
+    st_u32(node, ring); st_u32(node + 4, head); st_u32(head, node); st_u32(ring + 4, node);
+    size_row = w; size_theme = head - 4;   /* (the first theme) */
+}
+void f_007aaf34_orig(ctx_t *restrict c);
+void hook_theme_selected(ctx_t *c) {   /* 0x7AAF34(screen): the list's selection (+76) changed: its theme to +188, and the theme's picture */
+    uint32_t screen = ARG32(0), sel = ld_u32(screen + 76);
+    if (!size_row || sel != size_row) { size_theme = sel; f_007aaf34_orig(c); return; }
+    st_u32(screen + 76, size_theme);   /* on the Map Size row: the theme chosen last, whose picture was just taken away */
+    f_007aaf34_orig(c);
+    st_u32(screen + 76, size_row);
+}
+/* Original: a track of the PS3's size also keeps to the PS3's limits, so it still loads there. The pools stay
+ * large, as other tracks need them; the budget bar counts as if they weren't, and it stops at full by itself. */
+uint32_t studio_animated = 1500;       /* the most animated props (hooks_v111.txt); the PS3: 750 */
+void f_00393968_orig(ctx_t *restrict c);
+void hook_studio_budget(ctx_t *c) {    /* 0x393968(bar): +24 props, +28 video memory, +32 both, 1 = full; the most of each */
+    uint32_t bar = ARG32(0), secs = ld_u32(0x14A06C0), sp = (uint32_t)c->r[1]; ctx_t t = *c;
+    f_00393968_orig(c);
+    int on = area_orig; studio_animated = on ? 750 : 1500;
+    if (!on || !ld_u8(0x1468338) || !secs || !ld_u32(secs + 16)) return;
+    static uint32_t tmp; if (!tmp) tmp = gmalloc(16);
+    t.r[1] = (sp - 2048) & ~15u;
+    t.r[3] = 0x147399C; t.r[4] = tmp; t.r[5] = tmp + 4; call_guest(&t, 0x1E00E8);
+    float used = (float)ld_u32(tmp), props = used / (used + (float)ld_u32(tmp + 4) - (float)((20u << 20) / 8192 * 5216));   /* (the bar counts 5216 bytes for each 8 KB of the pool; measured: 11,866,032 with the PS3's, 25,218,992 with ours) */
+    t.r[3] = secs; call_guest(&t, 0x1E007C); float video = (float)(uint32_t)t.r[3] / (float)(24u << 20);      /* track sections */
+    t.r[3] = ld_u32(0x1478268 + 84);
+    if ((int32_t)t.r[3] != -1) { call_guest(&t, 0x1FC29C); float tex = (float)((128u << 20) - (uint32_t)t.r[3]) / (float)(64u << 20); if (tex > video) video = tex; }
+    float p = ld_f32(bar + 24), v = ld_f32(bar + 28);   /* (video also holds the blocks in use, whose limit is the PS3's) */
+    if (props < 0 || props > 1) props = 1;
+    if (video > 1) video = 1;
+    if (props > p) st_f32(bar + 24, p = props);
+    if (video > v) st_f32(bar + 28, v = video);
+    float all = (p > v ? p : v) * ld_f32(0x39394C + 8);   /* (the game calls 95% full) */
+    if (all > ld_f32(bar + 32) && ld_f32(bar + 32) >= 0) st_f32(bar + 32, all);
+}
 static uint32_t area_bounds;           /* the editor's bounds (min x, max x, min y, max y; made once, 0x374110) */
 static void area_vec(uint32_t p, int n) {   /* the floats at p that are the PS3's +-512 or 1024 m, or twice that, to the size in use */
     for (int i = 0; i < n; i++) { float v = ld_f32(p + 4 * i), a = fabsf(v), o = a == 1024.0f && n == 16 ? 1024.0f : 512.0f;
         if (a == o || a == 2 * o) st_f32(p + 4 * i, (v < 0 ? -o : o) * (float)area_k); }
 }
-static int track_is_big(ctx_t *c, uint32_t id, int *known) {   /* the tag in the file of a track the game knows */
+static uint32_t track_tag(ctx_t *c, uint32_t id, int *known) {   /* the tag in the file of a track the game knows */
     static uint32_t str; if (!str) str = gmalloc(64);
     ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL; char path[300] = "", host[PLAT_PATH_MAX]; uint8_t h[64] = {0};
     t.r[3] = str; t.r[4] = ld_u32(ld_u32(0x0137F3E0u) + 20); t.r[5] = id; call_guest(&t, 0x0064F4E0u);   /* as the callers do next */
@@ -7962,20 +8032,24 @@ static int track_is_big(ctx_t *c, uint32_t id, int *known) {   /* the tag in the
     if (!path[0] || fs_host_path_read(path, host, sizeof host) <= 0) return 0;
     FILE *f = fopen(host, "rb"); if (!f) return 0;
     size_t n = fread(h, 1, sizeof h, f); fclose(f);
-    int big = n == 64 && !memcmp(h, "QCMP", 4) && (uint32_t)(h[44] << 24 | h[45] << 16 | h[46] << 8 | h[47]) == BIG_MAP;
-    printf("[map] track %u %s: %s map\n", id, path, big ? "big" : "normal");
-    return big;
+    uint32_t tag = n == 64 && !memcmp(h, "QCMP", 4) ? (uint32_t)h[44] << 24 | h[45] << 16 | h[46] << 8 | h[47] : 0;
+    printf("[map] track %u %s: %s map\n", id, path, tag == BIG_MAP ? "big" : tag == ORIG_MAP ? "original" : "normal");
+    return tag;
 }
 void prehook_terrain_size(ctx_t *c) {   /* 0x81F008(terrain system, ...) */
     static int e = -2; if (e == -2) { const char *v = getenv("MNR_BIG_MAP"); e = v ? atoi(v) : -1; }
     uint32_t lr = (uint32_t)c->lr, rs = 0; int big = 0, known = 1;
     if (lr == 0x4905a8) rs = ld_u32((uint32_t)c->r[30] + 4);                               /* the track studio */
     else if (lr == 0x48da5c || lr == 0x48daf4) rs = ld_u32((uint32_t)c->r[31] + 112);      /* a race */
-    area_new = 0;
+    area_new = 0; area_orig = 0;
     if (rs) {
-        uint32_t id = ld_u32(rs + 720); big = track_is_big(c, id, &known);
-        if (lr == 0x4905a8 && !known) { area_new = 1; big = e != 0; printf("[map] new track: %s map\n", big ? "big" : "normal"); }
-        if (e == 1) big = 1;
+        uint32_t id = ld_u32(rs + 720), tag = track_tag(c, id, &known); big = tag == BIG_MAP; area_orig = tag == ORIG_MAP;
+        if (lr == 0x4905a8 && !known) {
+            size_init(); area_new = 1; area_orig = e < 0 && ld_u32(size_val) == 1; big = e != 0 && !area_orig;
+            if (e < 0) pcs_set_str("studio", "map_size", area_orig ? "original" : "big");
+            printf("[map] new track: %s map\n", big ? "big" : area_orig ? "original" : "normal");
+        }
+        if (e == 1) { big = 1; area_orig = 0; }
     }
     area_k = big ? 2 : 1;
     area_vec(0x14ec300, 2); area_vec(0x14ec308, 2);   /* the light map's bounds */
@@ -8055,7 +8129,7 @@ void prehook_lay_one(ctx_t *c) {   /* 0x398E50(brush, spacing, matrix, place; f1
     printf("[studio] a line of props does not end: cursor at %g %g, last one at %g %g, size %g\n", ld_f32(g + 28), ld_f32(g + 32), ld_f32(b + 212), ld_f32(b + 216), ld_f32(g + 100));
     F(1) = -1.0; st_u8(b + 208, 0);   /* near enough, and the line is over */
 }
-void prehook_pack_header(ctx_t *c) { if ((uint32_t)c->lr == 0x1e4ad8 && area_k != 1) st_u32(ARG32(0) + 44, BIG_MAP); }   /* 0x1E4684: a packed file's header, about to be written */
+void prehook_pack_header(ctx_t *c) { if ((uint32_t)c->lr == 0x1e4ad8 && (area_k != 1 || area_orig)) st_u32(ARG32(0) + 44, area_orig ? ORIG_MAP : BIG_MAP); }   /* 0x1E4684: a packed file's header, about to be written */
 static void apply_patch_file(const char *path);
 static void apply_patches(void) {
     char path[PLAT_PATH_MAX];
