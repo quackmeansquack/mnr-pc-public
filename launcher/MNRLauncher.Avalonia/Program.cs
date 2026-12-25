@@ -1,4 +1,5 @@
 using Avalonia;
+using MNRLauncher.Core;
 
 namespace MNRLauncher;
 
@@ -11,6 +12,7 @@ static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (args.Length == 3 && args[0] == Updater.FinishArg) return Updater.FinishUpdate(args[1], args[2]);   // a downloaded launcher takes the old one's place
         if (TestModes.Run(args) is int code) return code;
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }

@@ -1193,7 +1193,12 @@ sealed class CoreTests(string tmp)
         Updater.SwapLauncher(exe, fresh);
         Eq(File.ReadAllText(exe), "NEW BINARY", "swap: new launcher in place");
         Eq(File.ReadAllText(exe + ".old"), "OLD BINARY", "swap: old launcher kept as .old for the next start");
-        Check(!File.Exists(fresh), "swap: .new consumed");
+        Check(File.Exists(fresh), "swap: .new stays (it is the running program)");
+        File.WriteAllText(fresh, "NEWER BINARY"); Updater.SwapLauncher(exe, fresh);
+        Eq(File.ReadAllText(exe) + "/" + File.ReadAllText(exe + ".old"), "NEWER BINARY/NEW BINARY", "swap: again, over an .old left behind");
+        threw = false;
+        try { Updater.SwapLauncher(exe, Path.Combine(dir, "NoSuchFile")); } catch (Exception) { threw = true; }
+        Check(threw && File.ReadAllText(exe) == "NEWER BINARY", "swap: a failed swap keeps the working launcher");
         if (!OperatingSystem.IsWindows())
             Check((File.GetUnixFileMode(exe) & UnixFileMode.UserExecute) != 0, "swap: new launcher is executable");
     }

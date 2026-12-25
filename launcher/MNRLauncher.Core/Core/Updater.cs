@@ -361,7 +361,8 @@ public static class Updater
                 if (!string.Equals(Sha256Of(fresh), l.BinarySha256, StringComparison.OrdinalIgnoreCase)) throw new IOException("The new launcher arrived damaged; try again.");
             }
             catch (Exception) { try { File.Delete(fresh); } catch (Exception) { } throw; }
-            SwapLauncher(exe, fresh);
+            Plat.Current.MakeExecutable(fresh);   // (Linux: a downloaded or extracted file isn't)
+            launcherReady = true;   // put in place by Restart
         }
         try { Directory.Delete(tmpDir, true); } catch (Exception) { }
         SetInstalledRelease(root, plan.Manifest.Version);
@@ -402,43 +403,76 @@ public static class Updater
     }
 
     /// <summary>
-    /// Puts <paramref name="fresh"/> in place of the running launcher <paramref name="exe"/>: a running executable can be
-    /// renamed (Windows and Linux) but not overwritten, so it moves aside to .old (deleted at the next start) and the new
-    /// file takes its name. The new file is made executable first (Linux: a downloaded or extracted file isn't). Needs write
-    /// access to the launcher's folder only: no root.
+    /// Puts <paramref name="fresh"/> in place of the launcher <paramref name="exe"/>, which moves aside to .old (deleted at
+    /// the next start). <paramref name="fresh"/> itself stays: it is the running program (FinishUpdate). Needs write access to
+    /// the launcher's folder only: no root. When it fails, the old launcher is back in its place.
     /// </summary>
     public static void SwapLauncher(string exe, string fresh)
     {
-        Plat.Current.MakeExecutable(fresh);
         var old = exe + ".old";
-        try
-        {
-            if (File.Exists(old)) File.Delete(old);
-            File.Move(exe, old);
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
-        {
-            try { File.Delete(fresh); } catch (Exception) { }
-            throw new IOException($"The launcher can't replace itself in {System.IO.Path.GetDirectoryName(exe)} ({ex.Message}). Move it to a folder you own, or download the new launcher by hand.");
-        }
-        try { File.Move(fresh, exe); }
-        catch (Exception) { try { File.Move(old, exe); } catch (Exception) { } throw; }   // (keep the working launcher)
+        if (File.Exists(old)) File.Delete(old);
+        File.Move(exe, old);
+        try { File.Copy(fresh, exe, true); Plat.Current.MakeExecutable(exe); }
+        catch (Exception) { try { File.Move(old, exe, true); } catch (Exception) { } throw; }
+    }
+
+    /// <summary>The command line of a downloaded launcher that puts itself in place: --finish-update &lt;launcher file&gt; &lt;process id&gt;.</summary>
+    public const string FinishArg = "--finish-update";
+    /// <summary>Apply downloaded a new launcher (&lt;exe&gt;.new), which Restart puts in place.</summary>
+    static bool launcherReady;
+
+    /// <summary>
+    /// Starts a new instance of the launcher. The app then shuts itself down (Avalonia:
+    /// IClassicDesktopStyleApplicationLifetime.Shutdown()): Core has no UI to close. After a launcher update the downloaded
+    /// one is started: it waits for this one to close, takes its place and starts from there (FinishUpdate). The running
+    /// launcher must not replace its own file: .NET loads the parts of a single-file program from that file when they are first
+    /// used, so everything not loaded yet would fail, and the launcher could close without starting again.
+    /// </summary>
+    public static void Restart()
+    {
+        var exe = Environment.ProcessPath!; var fresh = exe + ".new";
+        if (launcherReady && File.Exists(fresh)) Launch(fresh, FinishArg, exe, Environment.ProcessId.ToString());
+        else Launch(exe);
+    }
+
+    /// <summary>Starts a launcher file in its own folder.</summary>
+    static void Launch(string file, params string[] args)
+    {
+        var psi = new ProcessStartInfo(file) { UseShellExecute = false, WorkingDirectory = System.IO.Path.GetDirectoryName(file)! };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        Process.Start(psi)?.Dispose();
+    }
+
+    /// <summary>--finish-update, in the downloaded launcher: waits for the old one to close, takes its place and starts from
+    /// there. When its file can't be replaced (a virus scanner may hold it for a moment: tried for 20 seconds), the old launcher is
+    /// started again, and offers the update again. (tests) MNR_FINISH_ARGS: arguments for the launcher started.</summary>
+    public static int FinishUpdate(string exe, string oldProcess)
+    {
+        try { if (int.TryParse(oldProcess, out var pid)) using (var p = Process.GetProcessById(pid)) p.WaitForExit(30000); }
+        catch (Exception) { }   // (closed already)
+        int code = 1;
+        for (int i = 0; i < 40 && code != 0; i++)
+            try { SwapLauncher(exe, Environment.ProcessPath!); code = 0; }
+            catch (Exception) { System.Threading.Thread.Sleep(500); }
+        Launch(exe, (Environment.GetEnvironmentVariable("MNR_FINISH_ARGS") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return code;
     }
 
     /// <summary>
-    /// Starts a new instance of the launcher (after a self-update, from the new file). The app then shuts itself down
-    /// (Avalonia: IClassicDesktopStyleApplicationLifetime.Shutdown()): Core has no UI to close.
-    /// </summary>
-    public static void Restart() =>
-        Process.Start(new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, WorkingDirectory = System.IO.Path.GetDirectoryName(Environment.ProcessPath!)! });
-
-    /// <summary>
-    /// Deletes the old launcher executable left behind by a self-update (<current exe>.old, e.g. MNRLauncher.exe.old).
-    /// Called on launcher start to clean up after previous updates.
+    /// Deletes the launcher files left beside this one by an update (&lt;current exe&gt;.old, and .new, which may still be
+    /// closing: tried for 10 seconds). Called on launcher start.
     /// </summary>
     public static void CleanUpOldLauncher()
     {
-        foreach (var suffix in new[] { ".old", ".new" })   // (".new": an update that was interrupted)
-            try { var f = Environment.ProcessPath + suffix; if (File.Exists(f)) File.Delete(f); } catch (Exception) { }
+        var files = new[] { ".old", ".new" }.Select(s => Environment.ProcessPath + s).Where(File.Exists).ToList();
+        if (files.Count == 0) return;
+        System.Threading.Tasks.Task.Run(async () =>
+        {
+            for (int i = 0; i < 20 && files.Count > 0; i++)
+            {
+                if (i > 0) await System.Threading.Tasks.Task.Delay(500);
+                files.RemoveAll(f => { try { File.Delete(f); return true; } catch (Exception) { return false; } });
+            }
+        });
     }
 }

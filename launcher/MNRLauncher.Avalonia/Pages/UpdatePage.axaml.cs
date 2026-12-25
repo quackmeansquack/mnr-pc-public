@@ -160,6 +160,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
             }), cts!.Token));
             plan = null;
             Status.Text = "Installed and up to date.";
+            var notBuilt = "";
 #if PUBLIC_EDITION
             if (p.Packs.Count > 0 && GameSetup.DiscDone && GameSetup.UpdateDone)
             {   // new runtime source: the game is built again (only what changed is recompiled), before a launcher update
@@ -174,12 +175,16 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
                 {   // Linux: the build tools are checked on the Setup page, which lists what to install
                     Status.Text = "Updated. The game can't be rebuilt yet: some tools the build needs aren't installed. Open Setup to see what to install, then press Set up.";
                 }
+                catch (Exception ex) when (p.LauncherUpdate)
+                {   // the new launcher is still put in place, and offers the rebuild at its start
+                    notBuilt = $"\n\n{(ex is OperationCanceledException ? "The game's rebuild was cancelled." : $"The game couldn't be rebuilt: {ex.Message}")} The new launcher offers to rebuild it.";
+                }
                 MainWindow.SetupChanged();
             }
 #endif
             if (p.LauncherUpdate)
             {
-                await Dialogs.Message("The launcher was updated and restarts now.", "Updated", DialogIcon.Information);
+                await Dialogs.Message("The launcher was updated and restarts now." + notBuilt, "Updated", DialogIcon.Information);
                 RestartLauncher();
                 return;
             }

@@ -11,7 +11,7 @@ Stock PLGarage (github.com/jackcaver/PLGarage) gets new files only; nothing of i
   GameServer/GameResources/mnrpc.tags.xml           the game's creation keyword tags (DATA/CREATIONKEYWORDTAGS.XML)
   GameServer/GameResources/mnrpc.profanity.xml      the game's chat filter (DATA/PROFANITYFILTER.XML)
 The two XML files come from your own game copy: this repository holds no game files.
-Two stock files get small changes, so that a single-player Hot Lap's time (which has no ghost) is stored:
+Four stock files get small changes. Two so that a single-player Hot Lap's time (which has no ghost) is stored:
   GameServer/GameResources/MNR.single_player_game.create_finish_and_post_stats.xml
       the ghost file (game_player_stats[ghost_car_data]) is optional: the game sends nothing for a parameter its
       request description marks required
@@ -19,6 +19,13 @@ Two stock files get small changes, so that a single-player Hot Lap's time (which
       PostSinglePlayerGameStats takes a score without a ghost: none is saved, and a player's existing ghost is left;
       and a Hot Lap on a track other than today's is turned into a Time Trial before the player's score is looked up
       (stock PLGarage did it only for a new score, so a second such Hot Lap added a second score)
+One so that the ghosts of such a Hot Lap (the Community Hot Laps booth) are found:
+  GameServer/Controllers/Player/LeaderBoardController.cs
+      a Hot Lap ghost that isn't there is looked up as a Time Trial's, which is how it was stored
+And one so that signing in doesn't fail with a server error:
+  GameServer/Implementation/Common/Session.cs
+      a new player's id is above every id in use (stock PLGarage counts the players, so after one was deleted the next
+      new player got an id that was taken, and couldn't sign in), and a missing or damaged ticket is refused
 """
 import os
 import sys
@@ -125,6 +132,48 @@ def hotlap_lookup(game):
     print('changed (Hot Lap lookup)', path)
 
 
+def change(path, done, what, pairs):
+    """Replaces each (old, new) text in path, each there exactly once; nothing if the text done is already in it."""
+    raw = open(path, 'rb').read()
+    nl = '\r\n' if b'\r\n' in raw else '\n'
+    text = raw.decode('utf-8')
+    if done in text:
+        print(f'already changed ({what})', path)
+        return
+    for old, new in pairs:
+        old, new = nl.join(old), nl.join(new)
+        if text.count(old) != 1:
+            sys.exit(f'{path}: a text to change is not there exactly once (a different PLGarage version?):\n{old}')
+        text = text.replace(old, new)
+    open(path, 'wb').write(text.encode('utf-8'))
+    print(f'changed ({what})', path)
+
+
+def hotlap_ghosts(game):
+    """The ghost of a Hot Lap on a track other than today's: hotlap_lookup stores that lap as a Time Trial, ghost included."""
+    load = '            var data = storage.LoadGhostCarData(gameType, Platform.PS3, track_id, player_id);'
+    change(os.path.join(game, 'Controllers', 'Player', 'LeaderBoardController.cs'), 'its ghost too', 'Hot Lap ghosts', [
+        ([load],
+         [load,
+          "            // (MNR PC) a Hot Lap on a track other than today's (the Community Hot Laps booth) is kept as a Time Trial, its ghost too",
+          '            if (data == null && gameType == GameType.ONLINE_HOT_SEAT_RACE)',
+          '                data = storage.LoadGhostCarData(GameType.ONLINE_TIME_TRIAL_RACE, Platform.PS3, track_id, player_id);'])])
+
+
+def login(game):
+    """New players' ids and missing or damaged tickets (see the top)."""
+    parse = "            byte[] ticketData = Convert.FromBase64String(ticket.Trim('\\n').Trim('\\0'));"
+    read = ['            try', '            {', '                NPTicket = Ticket.ReadFromBytes(ticketData);']
+    change(os.path.join(game, 'Implementation', 'Common', 'Session.cs'), 'a missing or damaged ticket', 'sign-in', [
+        ([parse],
+         ['            byte[] ticketData;   // (MNR PC) read below: a missing or damaged ticket is refused like one that can\'t be parsed']),
+        (read,
+         read[:2] + ["                ticketData = Convert.FromBase64String((ticket ?? \"\").Trim('\\n').Trim('\\0'));"] + read[2:]),
+        (['                    UserId = database.Users.Count(match => match.Username != "ufg") + 11,'],
+         ['                    // (MNR PC) above every id in use: the count alone gives a taken one once a player was deleted',
+          '                    UserId = Math.Max(database.Users.Count(match => match.Username != "ufg") + 11, (database.Users.Max(match => (int?)match.UserId) ?? 0) + 1),'])])
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -141,6 +190,8 @@ def main():
     ghost_optional(game)
     no_ghost_scores(game)
     hotlap_lookup(game)
+    hotlap_ghosts(game)
+    login(game)
     print('Done. Now rebuild PLGarage (see README.md, step 5).')
 
 
