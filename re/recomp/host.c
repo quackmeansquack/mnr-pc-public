@@ -8328,8 +8328,9 @@ void prehook_game_printf(ctx_t *c) {
  * unused for this booth) carrying the line to show. When that event arrives (it does before the booth and its screen
  * load), the two texts become "Community Hot Lap" and that line. The texts live in the game's dictionary: 0x14-byte
  * entries (+0xC key hash, +0x10 the text) that the loader (0x254ECC) inserts with 0x1D9A90; the key hash is 0x1DA4D0's
- * case-folded CRC-32 (table at 0xEFD8A0, start ~0). The texts are rewritten in place, as long as the game's own
- * (English: the body fits about 80 characters). Without a line (another server, or offline) nothing changes. */
+ * case-folded CRC-32 (table at 0xEFD8A0, start ~0). The title is rewritten in place; the body (the line, and how to race
+ * the track, below) gets a buffer from the game's own string pool, which the dictionary frees with the rest. Without a
+ * line (another server, or offline) nothing changes. */
 static uint32_t loc_title_entry, loc_body_entry;
 static uint32_t booth_cid;   /* today's Community Hot Lap track, from COI 3's event; 0 if none (the picture, below) */
 static uint32_t loc_hash(const char *k) {
@@ -8357,6 +8358,33 @@ static void loc_set(uint32_t entry, const char *text) {   /* in place (the game 
     for (size_t i = 0; i < n; i++) st_u8(a + (uint32_t)i, (uint8_t)text[i]);
     st_u8(a + (uint32_t)n, 0);
 }
+static uint32_t booth_call(ctx_t *c, uint32_t fn, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f) {
+    c->r[3] = a; c->r[4] = b; c->r[5] = d; c->r[6] = e; c->r[7] = f;
+    call_guest(c, fn);
+    return (uint32_t)c->r[3];
+}
+#define BOOTH_TEXT 256
+#define BOOTH_PROMPT "Press the X button to race it."
+/* The game never opens this booth: switching the booths on (0x49BB50: their ring, arrow and "Examine") it leaves out
+ * number 3. That number is this variable (hooks_v111.txt, 49bca0), no booth's once there is a track to race. */
+uint32_t booth_closed = 3;
+static int booth_race_on(void) {
+    static int on = -1; if (on < 0) { const char *e = getenv("MNR_BOOTH_RACE"); on = !e || *e != '0'; }
+    return on;
+}
+static uint32_t booth_text;   /* our body text (guest), BOOTH_TEXT bytes */
+static void booth_body(ctx_t *c, const char *text) {
+    if (!booth_text || ld_u32(loc_body_entry + 0x10) != booth_text) {   /* the first time, or the dictionary was loaded again */
+        static uint32_t tag; if (!tag) tag = gstrdup("mnr booth text", 14);
+        ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+        uint32_t a = booth_call(&t, 0x001D70D0u, 0x01499A3Cu, BOOTH_TEXT, tag, 0, 1);   /* as the loader does (0x255194) */
+        if (!a) { loc_set(loc_body_entry, text); return; }
+        booth_text = a; st_u32(loc_body_entry + 0x10, a);
+    }
+    size_t n = strlen(text); if (n > BOOTH_TEXT - 1) n = BOOTH_TEXT - 1;
+    while (n && text[n] && ((unsigned char)text[n] & 0xC0) == 0x80) n--;
+    memcpy(gp(booth_text), text, n); st_u8(booth_text + (uint32_t)n, 0);
+}
 void prehook_coi_event(ctx_t *c) {   /* CircleOfInfluenceGameDescription (node, event settings 0x14C bytes) */
     uint32_t ev = ARG32(1);
     if (!ev || (int32_t)ld_u32(ev + 0x70) != 3) return;
@@ -8364,13 +8392,17 @@ void prehook_coi_event(ctx_t *c) {   /* CircleOfInfluenceGameDescription (node, 
     for (; n < 128 && ld_u8(ev + 0xCC + n); n++) line[n] = (char)ld_u8(ev + 0xCC + n);
     line[n] = 0;
     if (!n) return;
+    { static int64_t id = -1; if (id < 0) { const char *e = getenv("MNR_BOOTH_TRACK"); id = e ? atoll(e) : 0; }   /* (tests: another track) */
+      if (id > 0) st_u32(ev + 0x40, (uint32_t)id); }
     booth_cid = ld_u32(ev + 0x40);   /* the track, for the screen's picture (CreationId) */
+    booth_closed = booth_race_on() && booth_cid ? 0xFF : 3;
     if (!loc_title_entry || !loc_body_entry) return;
     static char last[129];
-    if (!strcmp(last, line)) return;
+    if (!strcmp(last, line) && ld_u32(loc_body_entry + 0x10) == booth_text) return;
     memcpy(last, line, sizeof last);
     loc_set(loc_title_entry, "Community Hot Laps");
-    loc_set(loc_body_entry, line);
+    char body[BOOTH_TEXT]; snprintf(body, sizeof body, "%s%s", line, booth_race_on() ? "\n" BOOTH_PROMPT : "");
+    booth_body(c, body);
     printf("[booth] Coming Attractions screen: Community Hot Laps - %s\n", line);
 }
 
@@ -8389,11 +8421,6 @@ void prehook_coi_event(ctx_t *c) {   /* CircleOfInfluenceGameDescription (node, 
  * offline): nothing changes. */
 static uint32_t booth_dl, booth_dl_cid;     /* our downloader (guest), and the track it holds or is fetching */
 static int booth_dl_done;
-static uint32_t booth_call(ctx_t *c, uint32_t fn, uint32_t a, uint32_t b, uint32_t d, uint32_t e, uint32_t f) {
-    c->r[3] = a; c->r[4] = b; c->r[5] = d; c->r[6] = e; c->r[7] = f;
-    call_guest(c, fn);
-    return (uint32_t)c->r[3];
-}
 static void booth_show(ctx_t *c, uint32_t screen) {   /* put the downloaded preview on the screen's picture */
     static uint32_t str, name;
     uint32_t tex = ld_u32(booth_dl + 4);
@@ -8437,7 +8464,7 @@ void hook_demodome_open(ctx_t *c) {   /* UIScreenDemoDome open (screen, node) */
     else { booth_dl_cid = booth_cid; booth_dl_done = 0; booth_fetch(c, screen); }
     *c = sv;
 }
-void prehook_demodome_msg(ctx_t *c) {   /* UIScreenDemoDome::handleMessage (screen, message, ...) */
+static void booth_picture_msg(ctx_t *c) {
     if (!booth_dl || booth_dl_done) return;
     uint32_t m = (uint32_t)c->r[4];
     if (m == ld_u32(0x014F9AF4u)) { printf("[booth] Coming Attractions screen: the preview download failed\n"); return; }
@@ -8446,6 +8473,99 @@ void prehook_demodome_msg(ctx_t *c) {   /* UIScreenDemoDome::handleMessage (scre
     booth_dl_done = 1;
     booth_show(c, (uint32_t)c->r[3]);
     *c = sv;
+}
+
+/* X on that screen races the track, as X on the Hot Lap booth's does (UIScreenHotSeat: CreateCoiGame, 0x70D070, and
+ * OnTrackDownloaded, 0x70C524). A track the game doesn't have is downloaded first, behind the game's own "downloading"
+ * message with Cancel. The Hot Lap booth's download is only for the race (Data\Remote, deleted back in the ModSpot), so
+ * this one is the Download button's: a request (84 bytes; 0x665770: screen, a name to cancel it by, type, id) queued on
+ * the creation manager with 0x66CC28, which saves the track with the player's downloads and tells the screen
+ * ([0x14F5D38] done; [0x14F5D3C], [0x14F5D40] and [0x14F5D44] failed); 0x66DD50 cancels it. The race is then made by 0x70C524 itself: it takes the
+ * booth's event from the screen's booth number (+44) and sets the race type, laps and speed of the Hot Lap booth. That
+ * screen has fields ours doesn't (+42: waiting for the track, +72: its downloads), so it gets a stand-in with only those.
+ * MNR_BOOTH_RACE=0: the screen only shows the track. */
+static int booth_wait;           /* 1 downloading, 2 the "download failed" message is up */
+static uint32_t booth_name;      /* the request's name (a String of the game's) */
+static void booth_dialog(ctx_t *t, uint32_t screen, uint32_t text, uint32_t button, uint32_t msg) {   /* text, button: strings of the game's */
+    static uint32_t s; if (!s) s = gmalloc(0x60);
+    booth_call(t, 0x001D959Cu, s, 0x00D59350u, 0, 0, 0);   /* String(""), as the Hot Lap screen's */
+    booth_call(t, 0x001D959Cu, s + 0x20, text, 0, 0, 0);
+    booth_call(t, 0x001D959Cu, s + 0x40, button, 0, 0, 0);
+    t->r[8] = 0; booth_call(t, 0x006AE994u, screen, s, s + 0x20, s + 0x40, ld_u32(msg));
+    for (uint32_t i = 0; i < 0x60; i += 0x20) booth_call(t, 0x001D4BE4u, s + i, 0, 0, 0, 0);
+}
+static void booth_failed(ctx_t *t, uint32_t screen) {
+    booth_dialog(t, screen, 0x00DEA2D0u /* $HOT_LAP_DOWNLOAD_FAILED */, 0x00DD5178u /* $OK */, 0x014FA534u);
+    booth_wait = 2;
+}
+static void booth_race(ctx_t *t, uint32_t screen) {
+    static uint32_t hs;   /* the stand-in */
+    if (!hs) { hs = gmalloc(0x80); memset(gp(hs), 0, 0x80); st_u32(hs + 72, hs + 72); st_u32(hs + 76, hs + 72); }   /* (+72: an empty list) */
+    st_u8(hs + 42, 1); st_u32(hs + 44, ld_u32(screen + 44));
+    t->r[8] = 1; t->r[9] = 0;   /* downloaded; nothing to add to the list, no message to close */
+    printf("[booth] Community Hot Laps: racing track %u\n", booth_cid);
+    booth_call(t, 0x0070C524u, hs, 0, 0, 0, 0);
+}
+static int booth_have(ctx_t *t, uint32_t id) {   /* the game knows the track's file, and it's there */
+    static uint32_t s; if (!s) { s = gmalloc(64); memset(gp(s), 0, 64); }
+    t->r[3] = s; t->r[4] = SO_TRACKS_MGR(); t->r[5] = id; call_guest(t, 0x0064F4E0u);
+    int ok = ld_u32(s + 16) && booth_call(t, 0x007C78B8u, ld_u32(s + 12), 0, 0, 0, 0) != 0;
+    booth_call(t, 0x001D4BE4u, s, 0, 0, 0, 0);
+    return ok;
+}
+static void booth_start(ctx_t *t, uint32_t screen) {
+    if (booth_have(t, booth_cid)) { booth_race(t, screen); return; }
+    static uint32_t tag;
+    if (!tag) { tag = gstrdup("CommunityHotLap", 15); booth_name = gmalloc(0x20); booth_call(t, 0x001D959Cu, booth_name, tag, 0, 0, 0); }
+    uint32_t req = booth_call(t, 0x001D7F80u, 84, tag, 0, 0, 0);
+    if (!req) { booth_failed(t, screen); return; }
+    booth_call(t, 0x00665770u, req, screen, booth_name, 1 /* a track */, booth_cid);
+    printf("[booth] Community Hot Laps: downloading track %u\n", booth_cid);
+    booth_wait = 1;
+    booth_dialog(t, screen, 0x00DEA460u /* $HOT_LAP_DOWNLOADING */, 0x00DDEA08u /* $CANCEL */, 0x014FA530u);
+    if (booth_call(t, 0x0066CC28u, SO_TRACKS_MGR(), req, 0, 0, 0)) printf("[booth] Community Hot Laps: that download is already queued\n");
+}
+static void booth_downloaded(ctx_t *t, uint32_t screen, int ok) {
+    booth_wait = 0;
+    int here = ld_u8(screen + 40);   /* the booth is still open */
+    printf("[booth] Community Hot Laps: download of track %u %s%s\n", booth_cid, ok ? "done" : "failed", here ? "" : " (the booth is closed)");
+    if (!here) return;
+    if (ok && booth_have(t, booth_cid)) { booth_race(t, screen); return; }
+    booth_call(t, 0x002540D4u, ld_u32(0x013819D0u), 1, 0, 0, 0);   /* close the "downloading" message */
+    booth_failed(t, screen);
+}
+void f_0070b4cc_orig(ctx_t *restrict c);
+/* An open booth shows the movie's "active" page, whose texts and picture are the clip offlineScreen: 617 frames that
+ * play round, the text and the picture (41 to 260) and then "Closed... connect to online" (410 to 617, 7 seconds of
+ * every 21). It is held on the first while the booth is open, and plays on when the player leaves. */
+static void booth_page(ctx_t *c, uint32_t screen, int hold) {
+    static uint32_t stop, play, num, none;
+    if (!stop) { stop = gstrdup("offlineScreen.gotoAndStop", 25); play = gstrdup("offlineScreen.play", 18); num = gstrdup("%d", 2); none = gstrdup("", 0); }
+    ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+    uint32_t holder = booth_call(&t, ld_u32(ld_u32(ld_u32(screen) + 0x1C)), screen, 0, 0, 0, 0), movie = holder ? ld_u32(holder + 80) : 0;
+    if (movie) booth_call(&t, 0x00A677A4u, movie, hold ? stop : play, hold ? num : none, hold ? 100 : 0, 0);   /* Invoke(method, format, ...) */
+}
+void hook_demodome_msg(ctx_t *c) {   /* UIScreenDemoDome::handleMessage (screen, message, its data): 1 = taken */
+    uint32_t screen = (uint32_t)c->r[3], m = (uint32_t)c->r[4];
+    static int log = -1; if (log < 0) log = getenv("MNR_BOOTH_LOG") != NULL;
+    if (log) { static int n; if (n++ < 400) printf("[booth] message 0x%08x (screen on %u, wait %d)\n", m, ld_u8(screen + 40), booth_wait); }
+    booth_picture_msg(c);
+    ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+    if (booth_wait == 1) {
+        int ok = m == ld_u32(0x014F5D38u);
+        if (ok || m == ld_u32(0x014F5D3Cu) || m == ld_u32(0x014F5D40u) || m == ld_u32(0x014F5D44u)) { booth_downloaded(&t, screen, ok); c->r[3] = 1; return; }
+        if (m == ld_u32(0x014FA530u)) {   /* Cancel */
+            booth_wait = 0; booth_call(&t, 0x0066DD50u, SO_TRACKS_MGR(), booth_name, 0, 0, 0);
+            printf("[booth] Community Hot Laps: the download of track %u was cancelled\n", booth_cid);
+            c->r[3] = 1; return;
+        }
+    }
+    if (booth_wait == 2 && m == ld_u32(0x014FA534u)) { booth_wait = 0; c->r[3] = 1; return; }
+    if (booth_race_on() && booth_cid && m == ld_u32(0x014F9838u) && ld_u8(screen + 40)   /* X, with no message box open */
+        && !booth_call(&t, 0x00254824u, ld_u32(0x013819D0u), 0, 0, 0, 0)) { booth_start(&t, screen); c->r[3] = 1; return; }
+    int open = ld_u8(screen + 40);
+    f_0070b4cc_orig(c);
+    if (booth_race_on() && ld_u8(screen + 40) != open) booth_page(c, screen, !open);
 }
 
 /* Voice chat (debug, MNR_VOICE_LOG=1): each step of the game's NetCodeVoipPlayer setup that ends in cellVoiceInit */

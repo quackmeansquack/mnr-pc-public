@@ -199,6 +199,8 @@ Bombd for matchmaking and races) run by the project's maintainer for players of 
 
 - **Sign-in:** your RPCN account; the server makes your ModNation profile the first time you sign in.
 - **Online play:** races, rooms and matchmaking as on the PS3.
+- **Community Hot Laps:** the purple booth in the ModSpot has a new community track every day, with its best lap so
+  far. Open it and press X to race the track; it's downloaded first if you don't have it, and stays with your tracks.
 - **Creations:** the community archive, about 13,000 characters, karts and tracks the community collected in
   packs, each under its original id and credited to its original creator (a creator who signs
   in with the same name gets their account), plus everything players share in the game from now on. The launcher's

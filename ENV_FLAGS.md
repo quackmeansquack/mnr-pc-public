@@ -94,6 +94,9 @@ skinning); `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.py) na
 | `MNR_FREECAM` | =0: the free camera (F6) off |
 | `MNR_HOTLAP_GHOSTS` | =0: no ghosts in offline Hot Lap races |
 | `MNR_HOTLAP_UPLOAD` | =0: don't send Hot Lap times and ghosts to the server; =any (tests): send any single-player race's |
+| `MNR_BOOTH_RACE` | =0: the ModSpot's Community Hot Laps booth only shows the day's track; it can't be opened or raced from |
+| `MNR_BOOTH_TRACK` | tests: the id of another track for that booth |
+| `MNR_BOOTH_LOG` | =1: log the messages that booth's screen gets |
 | `MNR_TEX_PATCHES` | =0: leave the game's texture data as it is (no picture fixes) |
 | `MNR_VK_DEVICE` | =<index or part of the name>: which GPU the Vulkan renderer uses (default: the first discrete one) |
 | `MNR_VK_FIFO` | =1: strict vsync (FIFO) in the Vulkan renderer |

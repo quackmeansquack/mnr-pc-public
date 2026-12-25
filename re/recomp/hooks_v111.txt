@@ -139,7 +139,9 @@ a59e0c prehook_game_printf pre
 49a45c prehook_coi_event pre
 # ... and its picture: the day's track's preview (host.c, booth_fetch / booth_show)
 70b128 hook_demodome_open native
-70b4cc prehook_demodome_msg pre
+70b4cc hook_demodome_msg native
+# ... X on it races the track (host.c, booth_start), and the booth opens at all: the game leaves out number 3
+49bca0 3:255:booth_closed imm
 # libc copies (native.c): host memmove for ranges that do not overlap (memcpy) / always (memmove); MNR_NATIVE_OFF=1 the originals
 961058 native_memcpy native
 96161c native_memmove native
