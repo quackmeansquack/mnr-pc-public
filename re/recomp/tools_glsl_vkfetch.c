@@ -87,22 +87,22 @@ int main(void) {
     shaderc_compilation_result_t cr = shaderc_compile_into_spv(sc, src, strlen(src), shaderc_compute_shader, "f.comp", "main", so);
     if (shaderc_result_get_compilation_status(cr)) { puts(shaderc_result_get_error_message(cr)); return 2; }
 
-    VkDescriptorSetLayoutBinding lb[5]; uint32_t bn[5] = {0, 1, 2, 3, 6}; VkDescriptorType bt[5] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
-    for (int i = 0; i < 5; i++) lb[i] = (VkDescriptorSetLayoutBinding){bn[i], bt[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, 0};
-    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 5, lb}; VkDescriptorSetLayout dsl; vkCreateDescriptorSetLayout(dev, &dl, 0, &dsl);
+    VkDescriptorSetLayoutBinding lb[4]; uint32_t bn[4] = {0, 1, 2, 6}; VkDescriptorType bt[4] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+    for (int i = 0; i < 4; i++) lb[i] = (VkDescriptorSetLayoutBinding){bn[i], bt[i], 1, VK_SHADER_STAGE_COMPUTE_BIT, 0};
+    VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 4, lb}; VkDescriptorSetLayout dsl; vkCreateDescriptorSetLayout(dev, &dl, 0, &dsl);
     VkPipelineLayoutCreateInfo pl = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &dsl}; VkPipelineLayout pll; vkCreatePipelineLayout(dev, &pl, 0, &pll);
     VkShaderModuleCreateInfo smi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, shaderc_result_get_length(cr), (const uint32_t *)shaderc_result_get_bytes(cr)}; VkShaderModule sm; vkCreateShaderModule(dev, &smi, 0, &sm);
     VkComputePipelineCreateInfo cpi = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, 0, 0, {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_COMPUTE_BIT, sm, "main"}, pll};
     VkPipeline pipe; if (vkCreateComputePipelines(dev, 0, 1, &cpi, 0, &pipe)) { puts("pipeline failed"); return 2; }
 
     buf_t bvp = mk(468 * 16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT), bdr = mk(sizeof(rsx_gpu_draw_cb_t), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT),
-          bvb = mk(sizeof vbd, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT), bel = mk(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT), bout = mk(128 * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+          bvb = mk(sizeof vbd, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT), bout = mk(128 * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     VkDescriptorPoolSize ps[2] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}, {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3}};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 1, 2, ps}; VkDescriptorPool dp; vkCreateDescriptorPool(dev, &dpi, 0, &dp);
     VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, dp, 1, &dsl}; VkDescriptorSet ds; vkAllocateDescriptorSets(dev, &dai, &ds);
-    buf_t *bs[5] = {&bvp, &bdr, &bvb, &bel, &bout}; VkDescriptorBufferInfo bi[5]; VkWriteDescriptorSet wr[5];
-    for (int i = 0; i < 5; i++) { bi[i] = (VkDescriptorBufferInfo){bs[i]->b, 0, VK_WHOLE_SIZE}; wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, ds, bn[i], 0, 1, bt[i], 0, &bi[i]}; }
-    vkUpdateDescriptorSets(dev, 5, wr, 0, 0);
+    buf_t *bs[4] = {&bvp, &bdr, &bvb, &bout}; VkDescriptorBufferInfo bi[4]; VkWriteDescriptorSet wr[4];
+    for (int i = 0; i < 4; i++) { bi[i] = (VkDescriptorBufferInfo){bs[i]->b, 0, VK_WHOLE_SIZE}; wr[i] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, ds, bn[i], 0, 1, bt[i], 0, &bi[i]}; }
+    vkUpdateDescriptorSets(dev, 4, wr, 0, 0);
     VkCommandPoolCreateInfo cpci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, 0, qfam}; VkCommandPool cp; vkCreateCommandPool(dev, &cpci, 0, &cp);
     VkCommandBufferAllocateInfo cai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, cp, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1}; VkCommandBuffer cb; vkAllocateCommandBuffers(dev, &cai, &cb);
 
@@ -117,7 +117,7 @@ int main(void) {
             dc.abase[i][0] = rnd(300); dc.abase[i][1] = rnd(4); dc.abase[i][2] = rnd(2);
             for (int k = 0; k < 4; k++) dc.aconst[i][k] = (float)rnd(100) / 3.0f;
         }
-        memcpy(bdr.p, &dc, sizeof dc);
+        dc.vb_words = sizeof vbd / 4; memcpy(bdr.p, &dc, sizeof dc);
         VkCommandBufferBeginInfo bgi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, 0, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         vkBeginCommandBuffer(cb, &bgi); vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pll, 0, 1, &ds, 0, 0); vkCmdDispatch(cb, 128, 1, 1); vkEndCommandBuffer(cb);

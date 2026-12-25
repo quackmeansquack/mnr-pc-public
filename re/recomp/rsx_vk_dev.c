@@ -763,7 +763,7 @@ int vk_create(void *window, int headless) {
     VkDescriptorSetLayoutBinding lb[22]; int nb = 0;
     static const VkDescriptorType bt[6] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
                                            VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-    for (int i = 0; i < 6; i++) lb[nb++] = (VkDescriptorSetLayoutBinding){(uint32_t)i, bt[i], 1, i < 4 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    for (int i = 0; i < 6; i++) if (i != 3) lb[nb++] = (VkDescriptorSetLayoutBinding){(uint32_t)i, bt[i], 1, i < 4 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     for (int u = 0; u < 16; u++) lb[nb++] = (VkDescriptorSetLayoutBinding){16u + (uint32_t)u, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, NULL, VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR, (uint32_t)nb, lb};
     vkCreateDescriptorSetLayout(vk.dev, &dl, NULL, &vk.dsl);

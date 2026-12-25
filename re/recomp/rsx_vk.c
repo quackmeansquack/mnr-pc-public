@@ -39,8 +39,8 @@ static inline float u2f(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 static int ready;
 static char *src_buf;
 static vkring_t vring;   /* vertex bytes (binding 2, the whole buffer) */
-static vkring_t sring;   /* constants, element indices (binding 3, the whole buffer), upload staging */
-static VkDeviceSize ubo_al, ssbo_al;
+static vkring_t sring;   /* constants, element indices (the index buffer), upload staging */
+static VkDeviceSize ubo_al;
 static int gpu_ok(void) { return ready && !vk_lost; }
 
 /* ------------------------------------------------------------------ shaders (rsxc_sh backend: GLSL -> SPIR-V modules) */
@@ -1272,7 +1272,7 @@ static VkStencilOp stencil_op(uint32_t o) {
 
 /* ------------------------------------------------------------------ command-buffer state cache */
 static struct {
-    uint64_t serial; VkPipeline pipe; int dyn_ok;
+    uint64_t serial; VkPipeline pipe; int dyn_ok, ib;
     VkViewport vp; VkRect2D sc; float bias[2]; uint32_t bc;
     uint32_t cull, ff, dt, dw, dc, ste, srd, swr, sref, sop[2][4];
 } cs;
@@ -1500,11 +1500,11 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     int wrote_back = 0;
     {   surf_t *dl[NSURF]; int nd = 0;
         nd = surf_dirty_list(dl);
-        for (int a = 0; nd && a < 16; a++) if (span[a].size)
-            for (int i = 0; i < nd; i++) {
-                surf_t *o = dl[i];
-                if (o->gpu_dirty && o->addr < span[a].addr + span[a].size && span[a].addr < o->addr + surf_dirty_bytes(o)) { wb_why = 8; surf_writeback(o); wrote_back = 1; }
-            }
+        for (int i = 0; i < nd; i++) {   /* (against the merged runs of memory, which are few, not all 16 attributes) */
+            surf_t *o = dl[i]; uint32_t a0 = o->addr, a1 = a0 + surf_dirty_bytes(o);
+            for (int k = 0; k < ngrp; k++)
+                if (a0 < grp[k].addr + grp[k].size && grp[k].addr < a1 && o->gpu_dirty) { wb_why = 8; surf_writeback(o); wrote_back = 1; break; }
+        }
         for (int k = 0; k < ngrp; k++) if (grp[k].size && lazy_touch(grp[k].addr, grp[k].size)) wrote_back = 1;   /* (copied below) */
     }
     { rsx_gpu_vbytes += vl.total; for (int k = 0; k < ngrp; k++) if (grp[k].size >= 16384) rsx_gpu_vbig += grp[k].size; }
@@ -1539,11 +1539,10 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     }
     for (int a = 0; a < 16; a++) if (dc.afmt[a][3]) dc.abase[a][0] += (int32_t)(gabs[gidx[a]] - grp[gidx[a]].off);
     VkDeviceSize eoff, doff, voff_c, foff, fdoff;
-    uint8_t *ep = salloc(count * 4, ssbo_al > 4 ? ssbo_al : 4, &eoff);
+    uint8_t *ep = salloc(count * 4, 4, &eoff);
     if (!ep) { droplog("element ring", prim, nelems, count); return 1; }
     memcpy(ep, tri_idx, count * 4);
-    dc.ebase = (uint32_t)(eoff / 4);
-    dc.pad[0] = (uint32_t)(vring.b.size / 4); dc.pad[1] = (uint32_t)(sring.b.size / 4);   /* (vb_words, el_words: the shaders' bounds checks) */
+    dc.vb_words = (uint32_t)(vring.b.size / 4);   /* (the shaders' bounds check) */
     for (int k = 0; k < 4; k++) {
         dc.vscale[k] = u2f(REG(0x0A30 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
         dc.voff[k] = u2f(REG(0x0A20 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
@@ -1631,16 +1630,18 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         }
         cs.dyn_ok = 1;
     }
-    {   VkDescriptorBufferInfo bi[6] = {{sring.b.buf, vpc_off, 468 * 16}, {sring.b.buf, doff, sizeof dc}, {vring.b.buf, 0, vring.b.size},
-                                        {sring.b.buf, 0, sring.b.size}, {sring.b.buf, foff, fcn * 16}, {sring.b.buf, fdoff, sizeof fd}};
-        static const VkDescriptorType bt[6] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                               VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-        VkWriteDescriptorSet w[22]; int nw = 0;
-        for (int i = 0; i < 6; i++) w[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, (uint32_t)i, 0, 1, bt[i], NULL, &bi[i], NULL};
+    {   VkDescriptorBufferInfo bi[5] = {{sring.b.buf, vpc_off, 468 * 16}, {sring.b.buf, doff, sizeof dc}, {vring.b.buf, 0, vring.b.size},
+                                        {sring.b.buf, foff, fcn * 16}, {sring.b.buf, fdoff, sizeof fd}};
+        static const uint32_t bb[5] = {0, 1, 2, 4, 5};
+        static const VkDescriptorType bt[5] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                               VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
+        VkWriteDescriptorSet w[21]; int nw = 0;
+        for (int i = 0; i < 5; i++) w[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, bb[i], 0, 1, bt[i], NULL, &bi[i], NULL};
         for (int i = 0; i < nimg; i++) w[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, NULL, VK_NULL_HANDLE, 16u + (uint32_t)iu[i], 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &img[i], NULL, NULL};
         vk.PushDescriptorSet(vk_cb, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.pl, 0, (uint32_t)nw, w);
     }
-    vkCmdDraw(vk_cb, count, 1, 0, 0);
+    if (!cs.ib) { vkCmdBindIndexBuffer(vk_cb, sring.b.buf, 0, VK_INDEX_TYPE_UINT32); cs.ib = 1; }
+    vkCmdDrawIndexed(vk_cb, count, 1, (uint32_t)(eoff / 4), 0, 0);   /* (indexed: a vertex shared by several triangles is computed once) */
     return 1;
 }
 
@@ -1852,7 +1853,6 @@ int rsx_gpu_init(void *window) {
     if (vk_create(window, h && *h == '1')) return -1;
     rsx_glsl_set_demote(vk.demote);
     ubo_al = vk.props.limits.minUniformBufferOffsetAlignment; if (ubo_al < 16) ubo_al = 16;
-    ssbo_al = vk.props.limits.minStorageBufferOffsetAlignment; if (ssbo_al < 4) ssbo_al = 4;
     VkDeviceSize vsize = 256u << 20, ssize = 64u << 20, maxsb = vk.props.limits.maxStorageBufferRange;
     if (vsize > maxsb) vsize = maxsb & ~(VkDeviceSize)0xFFFF;
     if (ssize > maxsb) ssize = maxsb & ~(VkDeviceSize)0xFFFF;
@@ -1862,7 +1862,7 @@ int rsx_gpu_init(void *window) {
         if ((f & want) == want && vk.mp.memoryHeaps[vk.mp.memoryTypes[i].heapIndex].size >= (2ull << 30)) rebar = 1;
     }
     if (!vkr_init(&vring, vsize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, rebar) && !vkr_init(&vring, 64u << 20, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0)) { printf("[vk] no vertex ring\n"); return -1; }
-    if (!vkr_init(&sring, ssize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0)) { printf("[vk] no stream ring\n"); return -1; }
+    if (!vkr_init(&sring, ssize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 0)) { printf("[vk] no stream ring\n"); return -1; }
     if (!dummy_make(&dummy2d, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 1) || !dummy_make(&dummy3d, VK_FORMAT_R8G8B8A8_UNORM, 2, 2, 2, 1) ||
         !dummy_make(&dummycube, VK_FORMAT_R8G8B8A8_UNORM, 1, 1, 1, 6) || !dummy_make(&dummydepth, VK_FORMAT_D16_UNORM, 1, 1, 1, 1)) { printf("[vk] dummy textures failed\n"); return -1; }
     {   size_t n; uint32_t *c;

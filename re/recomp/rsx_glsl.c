@@ -5,11 +5,11 @@
  * Interface the emitted shaders expect (all resources in descriptor set 0; constant-buffer layouts are rsx_gpu.h's):
  *   vertex   binding 0  UBO  VPC  { vec4 vc[468]; }                                   (std140)
  *            binding 1  UBO  DRAW { uvec4 afmt[16]; ivec4 abase[16]; vec4 aconst[16];  (std140, = rsx_gpu_draw_cb_t)
- *                                   vec4 vscale, voff, surf; uint ebase, vb_words, el_words; }
+ *                                   vec4 vscale, voff, surf; uint vb_words; }
  *            binding 2  SSBO VB   { uint vb[]; }  readonly, std430: the raw (big-endian) vertex bytes, as 32-bit words in
  *                                                 memory order (a word's low byte is the lowest address); loads outside read 0
- *            binding 3  SSBO EL   { uint el[]; }  readonly, std430: the element indices; el[ebase + gl_VertexIndex]
- *            No vertex inputs. The draw is non-indexed, firstVertex 0, vertexCount = elements (HLSL: SV_VertexID).
+ *            No vertex inputs. The draw is indexed with vertexOffset 0: gl_VertexIndex (HLSL: SV_VertexID) is the RSX
+ *            element index itself, and the GPU computes a vertex that several triangles share only once.
  *            Outputs: gl_Position, layout(location = 0..12) out vec4 t0..t12 (HLSL TEXCOORD0..12).
  *   fragment binding 4  UBO  FPC  { vec4 fc[N]; }                                     (std140, N = inline constants, min 1)
  *            binding 5  UBO  FPD  { uvec4 remap[16]; vec4 alpha_ref; uvec4 alpha_func;  (std140, = rsx_gpu_fpd_cb_t, wps
@@ -99,11 +99,9 @@ static const char VP_HEAD[] =
 "  ivec4 abase[16];    /* x: byte offset of index 0 in vb */\n"
 "  vec4 aconst[16];\n"
 "  vec4 vscale, voff, surf;   /* RSX viewport; surf.xy = surface size */\n"
-"  uint ebase;                /* first element of this draw in el */\n"
-"  uint vb_words, el_words;    /* the bound sizes of vb and el (not .length(): MoltenVK can report 0 for it) */\n"
+"  uint vb_words;             /* the bound size of vb (not .length(): MoltenVK can report 0 for it) */\n"
 "};\n"
 "layout(std430, set = 0, binding = 2) readonly buffer VB { uint vb[]; };\n"
-"layout(std430, set = 0, binding = 3) readonly buffer EL { uint el[]; };\n"
 "uint ld8(int a) { uint wi = uint(a) >> 2; if (wi >= vb_words) return 0u; return (vb[wi] >> uint((a & 3) * 8)) & 255u; }\n"
 "uint ld16(int a) { return (ld8(a) << 8) | ld8(a + 1); }\n"
 "uint ld32(int a) { return (ld8(a) << 24) | (ld8(a + 1) << 16) | (ld8(a + 2) << 8) | ld8(a + 3); }\n"
@@ -145,7 +143,7 @@ int rsx_glsl_vp(const uint32_t (*words)[4], uint32_t start, char *out, size_t ca
     if (inputs_used) *inputs_used = used_in;
     emit(&b, "%s%s", ver_head(), VP_HEAD);
     for (int i = 0; i < 13; i++) emit(&b, "layout(location = %d) out vec4 t%d;\n", i, i);
-    emit(&b, "void main() {\n  uint vid = uint(gl_VertexIndex);\n  uint idx = ebase + vid < el_words ? el[ebase + vid] : 0u;\n");
+    emit(&b, "void main() {\n  uint vid = uint(gl_VertexIndex);\n  uint idx = vid;\n");
     for (int i = 0; i < 16; i++) if (used_in >> i & 1) emit(&b, "  vec4 v%d = fetch(%du, idx);\n", i, i);
     emit(&b, "  vec4 r[48]; for (int ri = 0; ri < 48; ri++) r[ri] = vec4(0.0);\n");
     emit(&b, "  vec4 o[32]; for (int oi = 0; oi < 32; oi++) o[oi] = vec4(0.0, 0.0, 0.0, 1.0);\n");

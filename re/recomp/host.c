@@ -1376,6 +1376,35 @@ void hook_gcm_flush(ctx_t *c) {   /* (CellGcmContextData *) put = the offset of 
 static void gcm_cp_report(void) {
     fprintf(stderr, "-- RSX command processor: %s, get 0x%x put 0x%x ref 0x%x\n", rsx_cp_state, ld_u32(GCM_CONTROL + 4), ld_u32(GCM_CONTROL), ld_u32(GCM_CONTROL + 8));
 }
+/* MNR_FRAMELOG=<file> (debug, Windows): one line for each frame of a race: time, frame time, draws, what the command processor
+ * did with it (ms: working, idle, waiting for SPU jobs, for a semaphore, pacing + present) and each guest thread's CPU time
+ * (ms, from its cycle counter: thread times are too coarse for one frame) */
+static double fl_idle, fl_spu, fl_sem, fl_flip; static long fl_draws; static int fl_on = -1;
+#define FL_ADD(v, a, b) do { if (fl_on > 0) (v) += (double)((b) - (a)); } while (0)
+static void framelog_flip(void) {
+#ifdef _WIN32
+    static FILE *f; static ULONG64 cy[128], tsc0; static int64_t q0, qs; static int nthr;
+    if (fl_on < 0) { const char *e = getenv("MNR_FRAMELOG"); fl_on = e && *e && (f = fopen(e, "w")) != NULL; }
+    if (fl_on <= 0 || !race_began) return;
+    int64_t q = plat_ticks(); ULONG64 tsc = __rdtsc(); double ms = 1000.0 / plat_ticks_freq();
+    if (nthr != treg_count) {   /* (threads were added: name the columns again) */
+        nthr = treg_count; fprintf(f, "#t frame draws work idle spu sem flip");
+        for (int i = 0; i < nthr && i < 128; i++) fprintf(f, "|%d:%s", i, tregs[i].name ? tregs[i].name : "?");
+        fprintf(f, "\n");
+    }
+    if (q0) {
+        double fr = (q - q0) * ms, permsc = (double)(tsc - tsc0) / fr;
+        fprintf(f, "%.1f %.2f %ld %.2f %.2f %.2f %.2f %.2f", (q - qs) * ms, fr, fl_draws, fr - (fl_idle + fl_spu + fl_sem + fl_flip) * ms, fl_idle * ms, fl_spu * ms, fl_sem * ms, fl_flip * ms);
+        for (int i = 0; i < nthr && i < 128; i++) {
+            ULONG64 c = 0; QueryThreadCycleTime((HANDLE)plat_thread_native(tregs[i].h), &c);
+            double v = cy[i] && c > cy[i] ? (double)(c - cy[i]) / permsc : 0; cy[i] = c;
+            if (v >= 0.05) fprintf(f, " %d:%.2f", i, v);
+        }
+        fprintf(f, "\n");
+    } else qs = q;
+    q0 = q; tsc0 = tsc; fl_idle = fl_spu = fl_sem = fl_flip = 0; fl_draws = 0;
+#endif
+}
 static int gcm_thread(void *p) {
     thread_register(&cp_ctx_prof, "RSX command processor");   /* for the profiler and dumps */
     uint32_t sem_off = 0, call_stack[8], sp = 0;
@@ -1398,7 +1427,7 @@ static int gcm_thread(void *p) {
                 int64_t a = plat_ticks(), b;
                 if (spins++ < 64) plat_yield();
                 else { int32_t cur = spu_async_done; if (cur < need) plat_wait32(&spu_async_done, (uint32_t)cur, 1); }
-                b = plat_ticks(); tl_rec("rsx waits for SPU jobs", a, b, 0, 0);
+                b = plat_ticks(); tl_rec("rsx waits for SPU jobs", a, b, 0, 0); FL_ADD(fl_spu, a, b);
                 continue;
             }
             spins = 0;
@@ -1408,7 +1437,7 @@ static int gcm_thread(void *p) {
             {   uint32_t raw; memcpy(&raw, gp(GCM_CONTROL), 4);   /* (as stored: big-endian) */
                 if (ld_u32(GCM_CONTROL) == put && !rsx_gpu_lazy_req) plat_wait32(gp(GCM_CONTROL), raw, 1);
             }
-            b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); continue; }
+            b = plat_ticks(); tl_rec("rsx idle", a, b, 0, get); FL_ADD(fl_idle, a, b); continue; }
         rsx_cp_state = "processing";
         uint32_t ea = gcm_io_to_ea(get);
         if (!ea) { fprintf(stderr, "[gcm] bad get offset 0x%x\n", get); plat_sleep_ms(100); continue; }
@@ -1420,15 +1449,15 @@ static int gcm_thread(void *p) {
         uint32_t count = (cmd >> 18) & 0x7FF, method = cmd & 0x1FFC, ninc = cmd & 0x40000000, sc = (cmd >> 13) & 7;
         gcm_cl_sp = (int)sp; if (cl_on()) { cl_newflip(); cl_bytes += 4 + 4 * count; }
         if ((method <= 0x0068 && method + 4 * count > 0x0068) || (cmd & 0xFFFC) == 0xFEAC) st_u32(GCM_CONTROL + 4, pub = get);   /* (a semaphore or flip wait may follow: the CPU sees how far we got) */
-        /* vertex constant uploads (most of the words in a race frame): the whole packet at once */
-        if (!ninc && sc == 0 && method >= 0x1F00 && method + 4 * count <= 0x1F80 && rsx_vpc_words(method, (const uint32_t *)gp(ea + 4), count)) { get += 4 + 4 * count; continue; }
-        if (!ninc && sc == 0 && rsx_plain_words(method, (const uint32_t *)gp(ea + 4), count)) { get += 4 + 4 * count; continue; }
+        const uint32_t *words = (const uint32_t *)gp(ea + 4); int inc0 = !ninc && sc == 0;
         for (uint32_t i = 0; i < count; i++) {
+            /* state and vertex constants (nearly all the words of a race frame) are taken many at a time */
+            if (inc0 && (i += rsx_state_words(method + 4 * i, words + i, count - i)) >= count) break;
             uint32_t m = ninc ? method : method + 4 * i, arg = ld_u32(ea + 4 + 4 * i);
-            if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); int64_t a = plat_ticks(), b; rsx_flip(arg); b = plat_ticks(); tl_rec("rsx flip (pacing + present)", a, b, 0, 0); continue; }
-            if (m == 0x1808 && arg) gcm_calllog_draw();
+            if ((cmd & 0xFFFC) == 0xFEAC) { tl_mark("rsx flip", (uint32_t)rsx_flips); int64_t a = plat_ticks(), b; rsx_flip(arg); b = plat_ticks(); tl_rec("rsx flip (pacing + present)", a, b, 0, 0); FL_ADD(fl_flip, a, b); framelog_flip(); continue; }
+            if (m == 0x1808 && arg) { gcm_calllog_draw(); fl_draws++; }
             rsx_method(sc, m, arg);          /* first: surface write-backs at semaphores must land before the label the CPU waits on */
-            if (m == 0x0068 && tl_state == 1) { int64_t a = plat_ticks(), b; gcm_method(m, arg, &sem_off); b = plat_ticks(); tl_rec("rsx semaphore acquire", a, b, 0, sem_off); }
+            if (m == 0x0068 && (tl_state == 1 || fl_on > 0)) { int64_t a = plat_ticks(), b; gcm_method(m, arg, &sem_off); b = plat_ticks(); tl_rec("rsx semaphore acquire", a, b, 0, sem_off); FL_ADD(fl_sem, a, b); }
             else if (m <= 0x006C || (m >= 0x1D6C && m <= 0x1D74)) gcm_method(m, arg, &sem_off);   /* (the only methods it handles) */
         }
         get += 4 + 4 * count;

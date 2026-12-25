@@ -77,10 +77,8 @@ int hlsl_vp(const uint32_t (*words)[4], uint32_t start, char *out, size_t cap, u
 "  int4 abase[16];     /* x: byte offset of index 0 in vb */\n"
 "  float4 aconst[16];\n"
 "  float4 vscale, voff, surf;   /* RSX viewport; surf.xy = surface size */\n"
-"  uint ebase;                 /* first element of this draw in el */\n"
 "};\n"
 "ByteAddressBuffer vb : register(t0);\n"
-"StructuredBuffer<uint> el : register(t1);\n"
 /* The attribute's 16 bytes from any byte address as four big-endian words, then every format from those at once. (Read a
  * byte at a time with a branch per format and component, this was inlined for each attribute and D3DCompile took 1-3 s
  * for an ordinary vertex program.) */
@@ -108,7 +106,7 @@ int hlsl_vp(const uint32_t (*words)[4], uint32_t start, char *out, size_t cap, u
 "}\n"
 "struct VO { float4 pos : SV_Position;\n");
     for (int i = 0; i < 13; i++) emit(&b, "  float4 t%d : TEXCOORD%d;\n", i, i);
-    emit(&b, "};\nVO main(uint vid : SV_VertexID) {\n  uint idx = el[ebase + vid];\n");
+    emit(&b, "};\nVO main(uint vid : SV_VertexID) {\n  uint idx = vid;\n");
     for (int i = 0; i < 16; i++) if (used_in >> i & 1) emit(&b, "  float4 v%d = fetch(%d, idx);\n", i, i);
     emit(&b, "  float4 r[48]; [unroll] for (int ri = 0; ri < 48; ri++) r[ri] = 0;\n");
     emit(&b, "  float4 o[32]; [unroll] for (int oi = 0; oi < 32; oi++) o[oi] = float4(0, 0, 0, 1);\n");

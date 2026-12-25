@@ -77,9 +77,9 @@ static int render(const char *name, const char *vs, const char *fs, int ccw_fron
     VkGraphicsPipelineCreateInfo gp = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri, 0, 2, st, &vin, &ia, 0, &vps, &rs, &ms, 0, &cbs, 0, pll};
     VkPipeline pipe; if (vkCreateGraphicsPipelines(dev, 0, 1, &gp, 0, &pipe)) { printf("%s: pipeline failed\n", name); return 1; }
     VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, dp, 1, &dsl}; VkDescriptorSet ds; vkAllocateDescriptorSets(dev, &dai, &ds);
-    buf_t *bs[6] = {&bvp, &bdr, &bvb, &bel, &bfpc, &bfpd}; VkDescriptorBufferInfo bi[6]; VkWriteDescriptorSet wr[8]; int nw = 0;
+    buf_t *bs[6] = {&bvp, &bdr, &bvb, NULL, &bfpc, &bfpd}; VkDescriptorBufferInfo bi[6]; VkWriteDescriptorSet wr[8]; int nw = 0;
     VkDescriptorType bt[6] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-    for (int i = 0; i < 6; i++) { bi[i] = (VkDescriptorBufferInfo){bs[i]->b, 0, VK_WHOLE_SIZE}; wr[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, ds, i, 0, 1, bt[i], 0, &bi[i]}; }
+    for (int i = 0; i < 6; i++) if (bs[i]) { bi[i] = (VkDescriptorBufferInfo){bs[i]->b, 0, VK_WHOLE_SIZE}; wr[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, ds, i, 0, 1, bt[i], 0, &bi[i]}; }
     VkDescriptorImageInfo ii = {shadow ? smp_cmp : smp_lin, shadow ? texd.v : tex2d.v, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     if (tex_unit >= 0) wr[nw++] = (VkWriteDescriptorSet){VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, ds, 16 + tex_unit, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &ii};
     vkUpdateDescriptorSets(dev, nw, wr, 0, 0);
@@ -90,7 +90,8 @@ static int render(const char *name, const char *vs, const char *fs, int ccw_fron
     VkRenderingAttachmentInfo ca = {VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, 0, color.v, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0, 0, 0, VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE, {.color = {{-7, -7, -7, -7}}}};
     VkRenderingInfo rinf = {VK_STRUCTURE_TYPE_RENDERING_INFO, 0, 0, {{0, 0}, {W, W}}, 1, 0, 1, &ca};
     vkCmdBeginRendering(cb, &rinf); vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pll, 0, 1, &ds, 0, 0); vkCmdDraw(cb, 3, 1, 0, 0); vkCmdEndRendering(cb);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pll, 0, 1, &ds, 0, 0); vkCmdBindIndexBuffer(cb, bel.b, 0, VK_INDEX_TYPE_UINT32); vkCmdDrawIndexed(cb, 3, 1, 4, 0, 0);   /* (as rsx_vk.c: gl_VertexIndex = the element) */
+    vkCmdEndRendering(cb);
     barrier(cb, color.i, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     VkBufferImageCopy bc = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0}, {W, W, 1}};
     vkCmdCopyImageToBuffer(cb, color.i, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, bread.b, 1, &bc);
@@ -129,7 +130,7 @@ int main(void) {
     vkCreateDevice(pd, &dci, 0, &dev); vkGetDeviceQueue(dev, qfam, 0, &q);
 
     VkDescriptorSetLayoutBinding lb[8]; int nb = 0; VkDescriptorType bt[6] = {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER};
-    for (int i = 0; i < 6; i++) lb[nb++] = (VkDescriptorSetLayoutBinding){i, bt[i], 1, i < 4 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT, 0};
+    for (int i = 0; i < 6; i++) if (i != 3) lb[nb++] = (VkDescriptorSetLayoutBinding){i, bt[i], 1, i < 4 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT, 0};
     lb[nb++] = (VkDescriptorSetLayoutBinding){16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0};
     lb[nb++] = (VkDescriptorSetLayoutBinding){17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 0};
     VkDescriptorSetLayoutCreateInfo dl = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, nb, lb}; vkCreateDescriptorSetLayout(dev, &dl, 0, &dsl);
@@ -138,7 +139,7 @@ int main(void) {
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 100, 3, ps}; vkCreateDescriptorPool(dev, &dpi, 0, &dp);
     VkCommandPoolCreateInfo cpci = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, qfam}; vkCreateCommandPool(dev, &cpci, 0, &cp);
     bvp = mk(468 * 16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT); bdr = mk(sizeof(rsx_gpu_draw_cb_t), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT); bvb = mk(4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    bel = mk(256, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT); bfpc = mk(16 * 16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT); bfpd = mk(sizeof(rsx_gpu_fpd_cb_t), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    bel = mk(256, VK_BUFFER_USAGE_INDEX_BUFFER_BIT); bfpc = mk(16 * 16, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT); bfpd = mk(sizeof(rsx_gpu_fpd_cb_t), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     bread = mk(W * W * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
     color = mkimg(VK_FORMAT_R32G32B32A32_SFLOAT, W, W, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
     VkSamplerCreateInfo sci = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, 0, 0, VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, 0, 0, 1, 0, 0, 0, 0, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK};
@@ -167,10 +168,10 @@ int main(void) {
     /* vertex data: big-endian floats; triangle covers the top-left half of the target in window (y down) pixels */
     float pos[3][4] = {{0, 0, 0.5f, 1}, {W, 0, 0.5f, 1}, {0, W, 0.5f, 1}}, col[3][4] = {{1, 0, 0, 1}, {0, 1, 0, 1}, {0, 0, 1, 1}};
     uint8_t *vb = bvb.p; for (int v = 0; v < 3; v++) for (int k = 0; k < 4; k++) { uint32_t u; memcpy(&u, &pos[v][k], 4); u = __builtin_bswap32(u); memcpy(vb + 16 * v + 4 * k, &u, 4); memcpy(&u, &col[v][k], 4); u = __builtin_bswap32(u); memcpy(vb + 48 + 16 * v + 4 * k, &u, 4); }
-    uint32_t *el = bel.p; el[0] = 0; el[1] = 1; el[2] = 2;
+    uint32_t *el = bel.p; el[0] = el[1] = el[2] = el[3] = 9; el[4] = 0; el[5] = 1; el[6] = 2;
     rsx_gpu_draw_cb_t dc; memset(&dc, 0, sizeof dc);
     for (int a = 0; a < 2; a++) { dc.afmt[a][0] = 2; dc.afmt[a][1] = 4; dc.afmt[a][2] = 16; dc.afmt[a][3] = 1; dc.abase[a][0] = a * 48; }
-    dc.vscale[0] = dc.vscale[1] = dc.vscale[2] = 1; dc.surf[0] = dc.surf[1] = W;
+    dc.vscale[0] = dc.vscale[1] = dc.vscale[2] = 1; dc.surf[0] = dc.surf[1] = W; dc.vb_words = 1024;
     memcpy(bdr.p, &dc, sizeof dc);
     rsx_gpu_fpd_cb_t fd; memset(&fd, 0, sizeof fd);
     for (int u = 0; u < 16; u++) { fd.remap[u][0] = 0xE4; fd.remap[u][1] = 0xAA; fd.tex_size[u][0] = fd.tex_size[u][1] = 1; fd.tex_size[u][2] = fd.tex_size[u][3] = 1; }   /* identity selectors, ops: 2 (= take) per channel */

@@ -207,7 +207,8 @@ static ID3D11PixelShader *get_ps(uint32_t fp_addr, const fp_insn_t *prog, int n,
 /* ------------------------------------------------------------------ buffers */
 static ID3D11Buffer *cb_vpc, *cb_draw, *cb_fpc, *cb_fpd;
 static ID3D11Buffer *vbuf, *ebuf; static uint32_t vbuf_size, ebuf_size, vbuf_pos, ebuf_pos;
-static ID3D11ShaderResourceView *vbuf_srv, *ebuf_srv;
+static int ds_valid;   /* the draw path's cached pipeline bindings (shaders, buffers, textures) are what the context has */
+static ID3D11ShaderResourceView *vbuf_srv;
 
 static ID3D11Buffer *make_cb(uint32_t size) {
     D3D11_BUFFER_DESC d = {(size + 15) & ~15u, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
@@ -263,14 +264,11 @@ static void ensure_vbuf(uint32_t size) {
 }
 static void ensure_ebuf(uint32_t count) {
     if (count * 4 <= ebuf_size / 2) return;
-    if (ebuf) { ID3D11ShaderResourceView_Release(ebuf_srv); ID3D11Buffer_Release(ebuf); }
+    if (ebuf) ID3D11Buffer_Release(ebuf);
     ebuf_size = count * 8 < (32u << 20) ? (32u << 20) : (count * 8 + 0xFFFFF) & ~0xFFFFFu; ebuf_pos = 0;
-    D3D11_BUFFER_DESC d = {ebuf_size, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 4};
+    D3D11_BUFFER_DESC d = {ebuf_size, D3D11_USAGE_DYNAMIC, D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
     ID3D11Device_CreateBuffer(dev, &d, NULL, &ebuf);
-    D3D11_SHADER_RESOURCE_VIEW_DESC v = {0};
-    v.Format = DXGI_FORMAT_UNKNOWN; v.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
-    v.Buffer.FirstElement = 0; v.Buffer.NumElements = ebuf_size / 4;
-    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)ebuf, &v, &ebuf_srv);
+    ds_valid = 0;   /* (bound with the draw path's other buffers) */
 }
 
 /* ------------------------------------------------------------------ surfaces */
@@ -597,7 +595,6 @@ static void surf_writeback_body(surf_t *s) {
 /* the bound render targets, viewport and scissor, so unchanged ones aren't re-sent to the driver on every draw */
 static ID3D11RenderTargetView *bound_rtv[4]; static ID3D11DepthStencilView *bound_dsv; static int bound_valid;
 static D3D11_VIEWPORT bound_vp; static D3D11_RECT bound_sc;
-static int ds_valid;   /* the draw path's cached pipeline bindings (shaders, buffers, textures) are what the context has */
 static void dstate_invalidate(void) { ds_valid = 0; }
 static void targets_invalidate(void) { bound_valid = 0; ds_valid = 0; }
 static void surf_free(surf_t *s) {
@@ -1429,11 +1426,11 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     int wrote_back = 0;
     {   surf_t *dl[NSURF]; int nd = 0;   /* (only the GPU-dirty surfaces, not all of them per attribute) */
         nd = surf_dirty_list(dl);
-        for (int a = 0; nd && a < 16; a++) if (span[a].size)
-            for (int i = 0; i < nd; i++) {
-                surf_t *o = dl[i];
-                if (o->gpu_dirty && o->addr < span[a].addr + span[a].size && span[a].addr < o->addr + surf_dirty_bytes(o)) { wb_why = 8; surf_writeback(o); wrote_back = 1; }
-            }
+        for (int i = 0; i < nd; i++) {   /* (against the merged runs of memory, which are few, not all 16 attributes) */
+            surf_t *o = dl[i]; uint32_t a0 = o->addr, a1 = a0 + surf_dirty_bytes(o);
+            for (int k = 0; k < ngrp; k++)
+                if (a0 < grp[k].addr + grp[k].size && grp[k].addr < a1 && o->gpu_dirty) { wb_why = 8; surf_writeback(o); wrote_back = 1; break; }
+        }
     }
     { rsx_gpu_vbytes += total; for (int k = 0; k < ngrp; k++) if (grp[k].size >= 16384) rsx_gpu_vbig += grp[k].size; }
     { static int n; if (ENVFLAG("MNR_D3D_VTXLOG") && n < 6) for (int a = 0; a < 16; a++)
@@ -1501,7 +1498,6 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     for (int a = 0; a < 16; a++) if (dc.afmt[a][3]) dc.abase[a][0] += (int32_t)(gabs[gidx[a]] - grp[gidx[a]].off);
     ensure_ebuf(count);
     uint32_t eoff = ring_put(ebuf, &ebuf_pos, ebuf_size, tri_idx, count * 4, 4);
-    dc.ebase = eoff / 4;
 
     for (int k = 0; k < 4; k++) {
         dc.vscale[k] = u2f(REG(0x0A30 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
@@ -1593,22 +1589,22 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     apply_states(rt.ncolor, rt.ncolor ? rt.color[0]->rsx_fmt : 0);
     {   /* only what changed since the last draw (thousands of draws a frame; the driver checks every call) */
         static D3D11_PRIMITIVE_TOPOLOGY c_topo; static ID3D11VertexShader *c_vs; static ID3D11PixelShader *c_ps;
-        static ID3D11ShaderResourceView *c_vsr[2], *c_srv[16]; static ID3D11SamplerState *c_smp[16];
+        static ID3D11ShaderResourceView *c_vsr, *c_srv[16]; static ID3D11SamplerState *c_smp[16];
         static int off = -1; if (off < 0) off = getenv("MNR_D3D_NO_STATE_CACHE") != NULL;
         if (!ds_valid || off) {
             ID3D11DeviceContext_IASetInputLayout(ctx, NULL);
+            ID3D11DeviceContext_IASetIndexBuffer(ctx, ebuf, DXGI_FORMAT_R32_UINT, 0);
             ID3D11Buffer *vcb[2] = {cb_vpc, cb_draw}, *pcb[2] = {cb_fpc, cb_fpd};
             ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 2, vcb);
             ID3D11DeviceContext_PSSetConstantBuffers(ctx, 0, 2, pcb);
             c_topo = (D3D11_PRIMITIVE_TOPOLOGY)-1; c_vs = NULL; c_ps = NULL;
-            memset(c_vsr, 0xFF, sizeof c_vsr); memset(c_srv, 0xFF, sizeof c_srv); memset(c_smp, 0xFF, sizeof c_smp);
+            c_vsr = (ID3D11ShaderResourceView *)-1; memset(c_srv, 0xFF, sizeof c_srv); memset(c_smp, 0xFF, sizeof c_smp);
             ds_valid = 1;
         }
         if (topo != c_topo) { ID3D11DeviceContext_IASetPrimitiveTopology(ctx, topo); c_topo = topo; }
         if (vs != c_vs) { ID3D11DeviceContext_VSSetShader(ctx, vs, NULL, 0); c_vs = vs; }
         if (ps != c_ps) { ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0); c_ps = ps; }
-        ID3D11ShaderResourceView *vsr[2] = {vbuf_srv, ebuf_srv};
-        if (memcmp(vsr, c_vsr, sizeof vsr)) { ID3D11DeviceContext_VSSetShaderResources(ctx, 0, 2, vsr); memcpy(c_vsr, vsr, sizeof vsr); }
+        if (vbuf_srv != c_vsr) { ID3D11DeviceContext_VSSetShaderResources(ctx, 0, 1, &vbuf_srv); c_vsr = vbuf_srv; }
         int lo_s = 16, hi_s = -1, lo_m = 16, hi_m = -1;
         for (int u = 0; u < 16; u++) {
             if (srv[u] != c_srv[u]) { if (u < lo_s) lo_s = u; hi_s = u; }
@@ -1619,7 +1615,11 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         if (off) ds_valid = 0;
     }
     if (zql && rsxc_zq_running) { static int n; if (n++ < 40) printf("[zq]   -> drawn: %u vertices, alpha test %u (func 0x%x ref 0x%x), FP 0x%x\n", count, REG(0x0304) & 1, REG(0x0308), REG(0x030C), REG(0x08E4)); }
-    ID3D11DeviceContext_Draw(ctx, count, 0);
+    {   /* MNR_GPU_REPEAT=<n> (debug): every draw n more times, so the graphics card is what limits the speed */
+        static int rep = -1; if (rep < 0) { const char *e = getenv("MNR_GPU_REPEAT"); rep = e ? atoi(e) : 0; }
+        for (int i = 0; i < rep; i++) ID3D11DeviceContext_DrawIndexed(ctx, count, eoff / 4, 0);
+    }
+    ID3D11DeviceContext_DrawIndexed(ctx, count, eoff / 4, 0);   /* (indexed: a vertex shared by several triangles is computed once) */
     if (watch_hit && getenv("MNR_D3D_WATCHSAVE") && rt.ncolor) {   /* debug: the target after the watched draw, every 30th flip */
         static long last = -100; static int ns;
         if (rsx_flips - last >= 30 && ns < 30) { char nm[64]; snprintf(nm, sizeof nm, "watch_%05ld.bmp", rsx_flips); save_surface_bmp(rt.color[0], nm); last = rsx_flips; ns++;
@@ -2358,6 +2358,21 @@ static void draw_banner(D3D11_VIEWPORT pic) {
     ID3D11DeviceContext_Draw(ctx, 3, 0);
 }
 
+/* MNR_GPU_STATS=1 (debug): the work of a frame as the graphics card counts it, averaged over 300 frames */
+static void gpu_stats_flip(void) {
+    enum { N = 6 };
+    static int on = -1; if (on < 0) on = getenv("MNR_GPU_STATS") != NULL;
+    if (!on) return;
+    static ID3D11Query *q[N]; static int open = -1; static long frame, n; static double s[5];
+    if (!q[0]) { D3D11_QUERY_DESC d = {D3D11_QUERY_PIPELINE_STATISTICS, 0}; for (int i = 0; i < N; i++) if (FAILED(ID3D11Device_CreateQuery(dev, &d, &q[i]))) { on = 0; return; } }
+    if (open >= 0) ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)q[open]);
+    int cur = (int)(frame % N); D3D11_QUERY_DATA_PIPELINE_STATISTICS d;
+    if (frame >= N && ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)q[cur], &d, sizeof d, 0) == S_OK) {
+        s[0] += (double)d.IAVertices; s[1] += (double)d.VSInvocations; s[2] += (double)d.IAPrimitives; s[3] += (double)d.CPrimitives; s[4] += (double)d.PSInvocations;
+        if (++n == 300) { printf("[gpustats] per frame: %.0f vertices, %.0f vertex shader runs, %.0f primitives (%.0f drawn), %.2f M pixel shader runs\n", s[0] / n, s[1] / n, s[2] / n, s[3] / n, s[4] / n / 1e6); n = 0; memset(s, 0, sizeof s); }
+    }
+    ID3D11DeviceContext_Begin(ctx, (ID3D11Asynchronous *)q[cur]); open = cur; frame++;
+}
 /* GPU time per frame: a disjoint query + a timestamp at each flip, read back 4 frames later */
 static void gpu_timing_flip(void) {
     enum { N = 6 };
@@ -2552,7 +2567,7 @@ void rsx_gpu_present(uint32_t buffer) {
     {   LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
         IDXGISwapChain_Present(swap, 0, 0);
         QueryPerformanceCounter(&b); rsx_gpu_present_ms += (double)(b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart; }
-    gpu_timing_flip();
+    gpu_timing_flip(); gpu_stats_flip();
     if (rsxc_dynres()) {   /* (rsx_gpu_common.c) */
         static ID3D11Query *q[4]; static unsigned k; BOOL done = TRUE; int late = 0;
         if (!q[0]) { D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0}; for (int i = 0; i < 4; i++) if (FAILED(ID3D11Device_CreateQuery(dev, &qd, &q[i]))) q[i] = NULL; }

@@ -233,7 +233,7 @@ typedef struct {   /* vertex shader b1 / DRAW */
     int32_t abase[16][4];    /* x: byte offset of vertex 0 in the vertex buffer, y: frequency divider, z: 1 modulo / 0 divide */
     float aconst[16][4];     /* the attribute's constant value (unused attributes) */
     float vscale[4], voff[4], surf[4];   /* viewport scale and offset (in samples), target size in samples */
-    uint32_t ebase, pad[3];  /* first element in the element buffer */
+    uint32_t vb_words, pad[3];  /* GLSL: the bound size of the vertex buffer in words */
 } rsx_gpu_draw_cb_t;
 typedef struct {   /* pixel shader b1 / FPD */
     uint32_t remap[16][4];   /* per unit: remap selectors, ops, 1/2 = surface texels R,G,B,A (2: B8 broadcast), depth mode */

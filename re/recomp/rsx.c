@@ -386,8 +386,7 @@ void rsx_method(unsigned sc, uint32_t m, uint32_t arg) {
     }
 }
 
-/* An incrementing packet of subchannel 0 whose registers are all plain state (a write only stores the value): stored as
- * they come, without a trip through rsx_method per word. The registers that do something: */
+/* The registers whose writes do more than store the value: */
 static uint8_t acts[0x800 + 1]; static int acts_ready;   /* [method >> 2] */
 static void acts_init(void) {
     static const struct { uint16_t lo, hi; } r[] = {   /* the cases of rsx_method and gcm_method (host.c) */
@@ -396,28 +395,45 @@ static void acts_init(void) {
     for (unsigned i = 0; i < sizeof r / sizeof r[0]; i++) for (unsigned m = r[i].lo; m <= r[i].hi; m += 4) acts[m >> 2] = 1;
     acts_ready = 1;
 }
-int rsx_plain_words(uint32_t method, const uint32_t *src, uint32_t count) {
+/* n words from the command buffer (guest byte order) into vectors load.. of the vertex constants or program (max of them),
+ * as rsx_method would one by one, *word words after the last load; returns whether a value changed. The game sends many it
+ * has sent before: the change counters move (constants uploaded again, the shader looked up again) only for new values. */
+static int vec_words(uint32_t (*to)[4], uint32_t max, uint32_t load, uint32_t *word, uint32_t w, const uint32_t *src, uint32_t n) {
+    uint32_t diff = 0, at = *word;
+    *word += n;
+    if (load < max && load * 4 + at + n <= max * 4) {   /* (the compiler vectorises this one) */
+        uint32_t *d = to[0] + load * 4 + at, *r = &reg[0][w];
+        for (uint32_t k = 0; k < n; k++) { uint32_t v = __builtin_bswap32(src[k]); diff |= d[k] ^ v; d[k] = v; r[k] = v; }
+    } else for (uint32_t k = 0; k < n; k++, at++) {
+        uint32_t v = __builtin_bswap32(src[k]), i = load + at / 4;
+        reg[0][w + k] = v;
+        if (i < max) { diff |= to[i][at & 3] ^ v; to[i][at & 3] = v; }
+    }
+    return diff != 0;
+}
+/* The words at the start of (the rest of) an incrementing packet of subchannel 0 that only store state or load vertex
+ * constants or programs, without a trip through rsx_method per word; returns how many were taken. A constant upload is
+ * one packet that starts at TRANSFORM_CONSTANT_LOAD (0x1EFC) with the values right behind it: a race frame has ~15000 of
+ * them, 120000 words, 88% of them unchanged, and they went one word at a time until 2026-12-25 (~20% of the RSX thread).
+ * (A debug dump wants every method.) */
+uint32_t rsx_state_words(uint32_t method, const uint32_t *src, uint32_t count) {
     if (method_debug_on) return 0;
     if (!acts_ready) acts_init();
-    uint32_t w = method >> 2;
+    uint32_t w = method >> 2, k = 0;
     if (w + count > 0x800) return 0;
-    for (uint32_t k = 0; k < count; k++) if (acts[w + k]) return 0;
-    for (uint32_t k = 0; k < count; k++) reg[0][w + k] = __builtin_bswap32(src[k]);
-    return 1;
-}
-
-/* TRANSFORM_CONSTANT[] words method.. (subchannel 0, incrementing, all inside 0x1F00..0x1F7C) straight from the command
- * buffer (guest byte order), as rsx_method would one by one; 0 = not taken (a debug dump wants every method) */
-int rsx_vpc_words(uint32_t method, const uint32_t *src, uint32_t count) {
-    if (method_debug_on) return 0;
-    for (uint32_t k = 0; k < count; k++) {
-        uint32_t arg = __builtin_bswap32(src[k]), i = vpc_load + vpc_word / 4;
-        reg[0][(method >> 2) + k] = arg;
-        if (i < 468) rsx_vpc[i][vpc_word & 3] = arg;
-        vpc_word++;
+    while (k < count) {
+        uint32_t i = w + k;
+        if (!acts[i]) { reg[0][i] = __builtin_bswap32(src[k++]); continue; }
+        if (i == 0x1EFC >> 2) { reg[0][i] = vpc_load = __builtin_bswap32(src[k++]); vpc_word = 0; continue; }
+        if (i == 0x1E9C >> 2) { reg[0][i] = vp_load = __builtin_bswap32(src[k++]); vp_word = 0; continue; }
+        int prog = i >= 0x0B80 >> 2 && i < 0x0C00 >> 2;
+        if (!prog && (i < 0x1F00 >> 2 || i >= 0x1F80 >> 2)) break;
+        uint32_t n = (prog ? 0x0C00 >> 2 : 0x1F80 >> 2) - i; if (n > count - k) n = count - k;
+        if (!prog) rsx_vpc_gen += vec_words(rsx_vpc, 468, vpc_load, &vpc_word, i, src + k, n);
+        else { if (!vp_word) fs.vp_uploads++; if (vec_words(rsx_vp, 512, vp_load, &vp_word, i, src + k, n)) rsx_vp_dirty(); }
+        k += n;
     }
-    rsx_vpc_gen += count;
-    return 1;
+    return k;
 }
 
 /* the processor reached a flip: the displayed buffer changes now */

@@ -310,6 +310,7 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_EQ_WATCH` | =<queue id, hex>: log who connects to and sends to that event queue |
 | `MNR_FLIP_HANDLER` | =1: call the game's flip handler from the vblank thread (experimental) |
 | `MNR_FS_LOG` | =1: log every file the game opens |
+| `MNR_FRAMELOG` | =<file>: during a race, a line per frame: time, draws, what the graphics thread worked on and waited for, processor time of each thread |
 | `MNR_GAME_LOG_TIME` | =1: timestamp game log lines (seconds) |
 | `MNR_GCM_CALLLOG` | =<from flip>: per flip, each command-buffer CALL with the draws inside it, for 300 flips |
 | `MNR_HLE_TRACE` | =a,b: log system calls whose names contain a or b |
@@ -351,6 +352,8 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_SYSCALL_LOG` | =1: log system calls |
 | `MNR_THUG_FOCUS_OFF` | =1: Thug Race thugs pick targets as in the original game |
 | `MNR_THUMB_LOG` | =1: where decoded pictures go |
+| `MNR_GPU_REPEAT` | =<n>: Direct3D: every draw n more times, so the graphics card limits the speed (measuring) |
+| `MNR_GPU_STATS` | =1: Direct3D: vertex and pixel shader runs per frame, every 300 frames |
 | `MNR_TIMELINE` | =<s>[,<length s>]: from s seconds after the race began, record 3 s (or that long) of every blocking call over 50 us on every thread |
 | `MNR_TROPHY_LOG` | =1: print the trophy pack as it is read |
 | `MNR_TROPHY_TRP` | =<file>: a different trophy pack |
