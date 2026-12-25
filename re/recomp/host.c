@@ -8525,6 +8525,10 @@ static void booth_start(ctx_t *t, uint32_t screen) {
     booth_dialog(t, screen, 0x00DEA460u /* $HOT_LAP_DOWNLOADING */, 0x00DDEA08u /* $CANCEL */, 0x014FA530u);
     if (booth_call(t, 0x0066CC28u, SO_TRACKS_MGR(), req, 0, 0, 0)) printf("[booth] Community Hot Laps: that download is already queued\n");
 }
+static void booth_cancel(ctx_t *t) {
+    booth_wait = 0; booth_call(t, 0x0066DD50u, SO_TRACKS_MGR(), booth_name, 0, 0, 0);
+    printf("[booth] Community Hot Laps: the download of track %u was cancelled\n", booth_cid);
+}
 static void booth_downloaded(ctx_t *t, uint32_t screen, int ok) {
     booth_wait = 0;
     int here = ld_u8(screen + 40);   /* the booth is still open */
@@ -8554,18 +8558,18 @@ void hook_demodome_msg(ctx_t *c) {   /* UIScreenDemoDome::handleMessage (screen,
     if (booth_wait == 1) {
         int ok = m == ld_u32(0x014F5D38u);
         if (ok || m == ld_u32(0x014F5D3Cu) || m == ld_u32(0x014F5D40u) || m == ld_u32(0x014F5D44u)) { booth_downloaded(&t, screen, ok); c->r[3] = 1; return; }
-        if (m == ld_u32(0x014FA530u)) {   /* Cancel */
-            booth_wait = 0; booth_call(&t, 0x0066DD50u, SO_TRACKS_MGR(), booth_name, 0, 0, 0);
-            printf("[booth] Community Hot Laps: the download of track %u was cancelled\n", booth_cid);
-            c->r[3] = 1; return;
-        }
+        if (m == ld_u32(0x014FA530u)) { booth_cancel(&t); c->r[3] = 1; return; }   /* Cancel */
     }
     if (booth_wait == 2 && m == ld_u32(0x014FA534u)) { booth_wait = 0; c->r[3] = 1; return; }
     if (booth_race_on() && booth_cid && m == ld_u32(0x014F9838u) && ld_u8(screen + 40)   /* X, with no message box open */
         && !booth_call(&t, 0x00254824u, ld_u32(0x013819D0u), 0, 0, 0, 0)) { booth_start(&t, screen); c->r[3] = 1; return; }
     int open = ld_u8(screen + 40);
     f_0070b4cc_orig(c);
-    if (booth_race_on() && ld_u8(screen + 40) != open) booth_page(c, screen, !open);
+    if (booth_race_on() && ld_u8(screen + 40) != open) {
+        booth_page(c, screen, !open);
+        if (open && booth_wait == 1) { t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL; booth_cancel(&t); }   /* closed by the game (connection lost) */
+        booth_wait = 0;
+    }
 }
 
 /* Voice chat (debug, MNR_VOICE_LOG=1): each step of the game's NetCodeVoipPlayer setup that ends in cellVoiceInit */
