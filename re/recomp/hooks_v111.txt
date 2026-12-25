@@ -181,5 +181,9 @@ b64e28 prehook_height_field pre
 3467e0 prehook_prop_place pre
 346f78 prehook_prop_place pre
 37e668 prehook_stroke_load pre
+# The fixed clock step of the road paver, at any frame rate (host.c, prehook_clock_step)
+1b0b74 prehook_clock_step pre
+1b0b7c 0:0:fixed_step_on imm
+359d74 prehook_repave_gone pre
 # libgcm's cellGcmFlush: publishes the commands and wakes the RSX command processor (host.c)
 827264 hook_gcm_flush native

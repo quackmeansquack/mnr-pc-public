@@ -8122,6 +8122,18 @@ void prehook_stroke_load(ctx_t *c) {   /* 0x37E668(list, stroke): a stroke has b
  * If it never gets there (it did not beyond 475 m, when only some of the limits above were scaled), that filled the memory in one
  * frame and the game stopped. A frame's worth is a few props, so a line that gets 200 in one frame ends there. */
 static int lay_count;
+/* Laying road with the paver (a new track, Re-Pave) switches the game's clock to a fixed step: every frame counts as 1/30 s
+ * (0x1B0B74 reads the byte at 0x1478065). Right at the console's 30 fps, double speed at 60. The real time of the frame is
+ * used instead, at most the 1/30 s it had (a slow frame must not make the paver jump). Re-Pave also never switched it off
+ * again: test drives and races ran at double speed after it. Its destructor (0x359D74) does that now. */
+#define FIXED_STEP 0x1478065u
+uint32_t fixed_step_on;   /* what 0x1B0B7C compares the byte with: equal = no fixed step there */
+void prehook_clock_step(ctx_t *c) {   /* 0x1B0B74(clock; f2 = this frame's time, also at +36) */
+    fixed_step_on = ld_u8(FIXED_STEP);
+    if (!fixed_step_on || F(2) < 0.032) return;
+    F(2) = 1.0f / 30; st_f32(ARG32(0) + 36, 1.0f / 30);
+}
+void prehook_repave_gone(ctx_t *c) { (void)c; st_u8(FIXED_STEP, 0); }
 void prehook_lay_line(ctx_t *c) { lay_count = 0; }
 void prehook_lay_one(ctx_t *c) {   /* 0x398E50(brush, spacing, matrix, place; f1 = how far the cursor is from the last one) */
     if ((uint32_t)c->lr != 0x39a1dc || !ld_u8(ARG32(1) + 21) || ++lay_count < 200) return;
