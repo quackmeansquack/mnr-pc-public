@@ -142,6 +142,12 @@ a59e0c prehook_game_printf pre
 70b4cc hook_demodome_msg native
 # ... X on it races the track (host.c, booth_start), and the booth opens at all: the game leaves out number 3
 49bca0 3:255:booth_closed imm
+# ... and that race's ghosts and best time come from the track's own board, not the day's Hot Lap board
+50a57c prehook_track_ghosts pre
+65ca58 prehook_best_time pre
+65cbe0 prehook_best_time_drop pre
+# A lap's upload: held back with MNR_HOTLAP_UPLOAD=0 (tests)
+7e9528 hook_lap_upload native
 # libc copies (native.c): host memmove for ranges that do not overlap (memcpy) / always (memmove); MNR_NATIVE_OFF=1 the originals
 961058 native_memcpy native
 96161c native_memmove native

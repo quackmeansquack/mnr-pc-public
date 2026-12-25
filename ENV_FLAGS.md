@@ -93,7 +93,7 @@ skinning); `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.py) na
 | `MNR_SHUFFLE_SERVER` | =<address>: a different server for Track Shuffle |
 | `MNR_FREECAM` | =0: the free camera (F6) off |
 | `MNR_HOTLAP_GHOSTS` | =0: no ghosts in offline Hot Lap races |
-| `MNR_HOTLAP_UPLOAD` | =0: don't send Hot Lap times and ghosts to the server; =any (tests): send any single-player race's |
+| `MNR_HOTLAP_UPLOAD` | =0: don't send Hot Lap and Time Trial times and ghosts to the server; =any (tests): send any single-player race's |
 | `MNR_BOOTH_RACE` | =0: the ModSpot's Community Hot Laps booth only shows the day's track; it can't be opened or raced from |
 | `MNR_BOOTH_TRACK` | tests: the id of another track for that booth |
 | `MNR_BOOTH_LOG` | =1: log the messages that booth's screen gets |
@@ -186,6 +186,7 @@ Most only add log lines or save pictures; the ones marked A/B switch a fix off t
 | `MNR_D3D_WATCH_FROM` | =<flip>: MNR_D3D_WATCHDRAW only from that flip |
 | `MNR_D3D_WATCH_NFP` | =<n>: MNR_D3D_WATCHDRAW only programs of that length |
 | `MNR_D3D_WBLOG` | =1: log surface loads and write-backs, with what caused them |
+| `MNR_WB_DELAY` | =<ms>: test, the write-back of the big targets a race leaves behind waits this long, as on a slow graphics card |
 | `MNR_D3D_ZPASS_FIXED` | =1: occlusion queries always report "visible" (A/B) |
 | `MNR_D3D_ZPASS_SYNC` | =1: wait for occlusion results synchronously (old behaviour, A/B) |
 | `MNR_D3D_ZQLOG` | =<flip>: log occlusion queries from that flip |

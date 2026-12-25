@@ -5060,6 +5060,15 @@ void hook_nis_complete(ctx_t *c) {
     f_00499ef8_orig(c);
     static int nlog; if (nlog++ < 8) printf("[modes] rolling start: a restart starts with a countdown (race stage %u)\n", ld_u32(st + 68));
 }
+/* The game's own upload of a lap (Time Trial, the Hot Lap booths) goes through 0x7E9528 too: MNR_HOTLAP_UPLOAD=0 holds it back
+ * as if the request could not be made, so a test never puts a time on the server. */
+void f_007e9528_orig(ctx_t *restrict c);
+void hook_lap_upload(ctx_t *c) {
+    const char *e = getenv("MNR_HOTLAP_UPLOAD");
+    if (!e || *e != '0') { f_007e9528_orig(c); return; }
+    printf("[hotlap] lap %.3f on track %u not sent (board 0x%x; MNR_HOTLAP_UPLOAD=0)\n", c->f[1].d, ARG32(2), ARG32(1));
+    c->r[3] = 0;
+}
 void prehook_race_finished(ctx_t *c) {
     rolling_restore();
     sa_race_end(c);
@@ -8374,6 +8383,7 @@ void prehook_game_printf(ctx_t *c) {
  * line (another server, or offline) nothing changes. */
 static uint32_t loc_title_entry, loc_body_entry;
 static uint32_t booth_cid;   /* today's Community Hot Lap track, from COI 3's event; 0 if none (the picture, below) */
+static uint32_t hotlap_cid;  /* the Hot Lap booth's track (COI 2) */
 static uint32_t loc_hash(const char *k) {
     uint32_t h = 0xFFFFFFFFu;
     for (; *k; k++) {
@@ -8428,6 +8438,7 @@ static void booth_body(ctx_t *c, const char *text) {
 }
 void prehook_coi_event(ctx_t *c) {   /* CircleOfInfluenceGameDescription (node, event settings 0x14C bytes) */
     uint32_t ev = ARG32(1);
+    if (ev && ld_u32(ev + 0x70) == 2) hotlap_cid = ld_u32(ev + 0x40);
     if (!ev || (int32_t)ld_u32(ev + 0x70) != 3) return;
     char line[129]; unsigned n = 0;
     for (; n < 128 && ld_u8(ev + 0xCC + n); n++) line[n] = (char)ld_u8(ev + 0xCC + n);
@@ -8527,6 +8538,7 @@ static void booth_picture_msg(ctx_t *c) {
  * MNR_BOOTH_RACE=0: the screen only shows the track. */
 static int booth_wait;           /* 1 downloading, 2 the "download failed" message is up */
 static uint32_t booth_name;      /* the request's name (a String of the game's) */
+static uint32_t booth_raced;     /* the track of the last race started here */
 static void booth_dialog(ctx_t *t, uint32_t screen, uint32_t text, uint32_t button, uint32_t msg) {   /* text, button: strings of the game's */
     static uint32_t s; if (!s) s = gmalloc(0x60);
     booth_call(t, 0x001D959Cu, s, 0x00D59350u, 0, 0, 0);   /* String(""), as the Hot Lap screen's */
@@ -8545,8 +8557,22 @@ static void booth_race(ctx_t *t, uint32_t screen) {
     st_u8(hs + 42, 1); st_u32(hs + 44, ld_u32(screen + 44));
     t->r[8] = 1; t->r[9] = 0;   /* downloaded; nothing to add to the list, no message to close */
     printf("[booth] Community Hot Laps: racing track %u\n", booth_cid);
+    booth_raced = booth_cid;
     booth_call(t, 0x0070C524u, hs, 0, 0, 0, 0);
 }
+/* That race is set up as the Hot Lap booth's, with board 2 (setup +0x2C8), the Hot Lap's. There is one such board, the
+ * day's, and the game asks for it without the track: the ghosts, the times list and the best time shown at the finish were
+ * the regular Hot Lap's. The server keeps a lap of another track on that track's Time Trial board, so these ask for that
+ * one (0): the ghosts (0x50A57C: track, board; the lap is sent under the same board) and the best time (0x65CA58 asks,
+ * 0x65CBE0 drops it: manager, race type, board, track). */
+static uint32_t booth_board(uint32_t track, uint32_t board, const char *what) {
+    if (board != 2 || !track || track != booth_raced || track == hotlap_cid) return board;
+    if (what) printf("[booth] Community Hot Laps: %s from track %u's own board (today's Hot Lap: track %u)\n", what, track, hotlap_cid);
+    return 0;
+}
+void prehook_track_ghosts(ctx_t *c) { c->r[4] = booth_board(ARG32(0), ARG32(1), "ghosts"); }
+void prehook_best_time(ctx_t *c) { c->r[5] = booth_board(ARG32(3), ARG32(2), "best time"); }
+void prehook_best_time_drop(ctx_t *c) { c->r[5] = booth_board(ARG32(3), ARG32(2), NULL); }
 static int booth_have(ctx_t *t, uint32_t id) {   /* the game knows the track's file, and it's there */
     static uint32_t s; if (!s) { s = gmalloc(64); memset(gp(s), 0, 64); }
     t->r[3] = s; t->r[4] = SO_TRACKS_MGR(); t->r[5] = id; call_guest(t, 0x0064F4E0u);
