@@ -115,6 +115,11 @@ def cpu_has_v3():
 DEBUG = '-gline-tables-only'   # function names and line numbers (crash reports, profiles); full -g took 2.5 times the memory on the big files
 PGO = []   # -fprofile-generate / -fprofile-use=... (main)
 PGO_GEN_SKIP = {'recomp_041.c', 'recomp_063.c', 'recomp_065.c', 'recomp_068.c'}   # their huge functions took the instrumented -O2 compile over an hour each
+# A profile names a file's static functions with the path of the file: without this they were only found in the folder the
+# profile was recorded in (938 functions, gcm_thread among them, went without one everywhere else until 2026-12-25)
+PGO_NAMES = ['-mllvm', '-static-func-strip-dirname-prefix=99']
+
+
 def compile_one(src, opt, lto):
     obj = src[:-2] + ('.lto.o' if lto else '.o')
     if os.path.exists(obj) and os.path.getmtime(obj) > dep_mtime(src):
@@ -124,7 +129,7 @@ def compile_one(src, opt, lto):
     # of their AVX2/FMA operations); x86-64-v3 adds AVX2/FMA. No FP contraction, so results match the Cell
     flags = flags + (ARM_MARCH[TARGET] if TARGET in ARM_MARCH else x86_cpu_flags()) + ['-ffp-contract=off']
     pgo = PGO
-    if PGO == ['-fprofile-generate'] and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
+    if '-fprofile-generate' in PGO and os.path.basename(src) in PGO_GEN_SKIP: pgo = []   # instrumenting these took hours
     p = subprocess.run([CC, f'-{opt}', DEBUG, '-w', '-fwrapv', *CFLAGS, *flags, *pgo, '-c', src, '-o', obj],
                        capture_output=True, text=True)
     return src, p.returncode, p.stderr
@@ -203,8 +208,8 @@ def host_only(args, g):
     OUT = os.path.join(HERE, f'out_hostcheck_{args.target}')
     os.makedirs(OUT, exist_ok=True)
     shutil.copy2(os.path.join(HERE, g['header']), os.path.join(OUT, 'game.h'))
-    if args.pgo_gen: PGO = ['-fprofile-generate']
-    elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
+    if args.pgo_gen: PGO = ['-fprofile-generate', *PGO_NAMES]
+    elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', *PGO_NAMES, '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
     stamp_mode(OUT, f'{MARCH} {args.target} {args.opt} {DEBUG}' + (' pgo-gen' if args.pgo_gen else ' pgo-use' if args.pgo_use else ''))
     write_opts(OUT, args)
     for f in HOST_FILES:
@@ -292,8 +297,8 @@ def main():
         with open(spu_stamp, 'w') as f: f.write(spu_hash)
     shutil.copy2(os.path.join(HERE, g['header']), os.path.join(OUT, 'game.h'))
     global PGO
-    if args.pgo_gen: PGO = ['-fprofile-generate']
-    elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
+    if args.pgo_gen: PGO = ['-fprofile-generate', *PGO_NAMES]
+    elif args.pgo_use: PGO = [f'-fprofile-use={os.path.abspath(args.pgo_use)}', *PGO_NAMES, '-Wno-profile-instr-out-of-date', '-Wno-profile-instr-unprofiled']
     mode = MARCH + ('' if args.target == 'windows' else ' ' + args.target) + (' pgo-gen' if args.pgo_gen else f' pgo-use {os.path.getmtime(args.pgo_use):.0f}' if args.pgo_use else '')
     if MARCH == 'x86-64-v2' and args.target == 'linux' and x86_cpu_flags()[0].startswith('-mcpu'): mode += ' cpu2'   # (objects from before x86_cpu_flags were Haswell's: made again)
     stamp_mode(OUT, mode)
