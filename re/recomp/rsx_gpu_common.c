@@ -252,7 +252,7 @@ void *rsxc_surf_read(const rsxc_surf_desc_t *s, uint32_t y0, uint32_t y1, int rg
     free(xo);
     return out;
 }
-/* The previous rsxc_surf_write, kept as the reference for MNR_SURF_VERIFY=1 */
+/* The plain way, kept as the reference for MNR_SURF_VERIFY=1 */
 static void rsxc_surf_write_ref(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
     uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
     uint32_t *xo = malloc(4 * (s->w + s->h)), *yo = xo + s->w;
@@ -295,16 +295,20 @@ static void rsxc_surf_write_ref(const rsxc_surf_desc_t *s, uint32_t rows, const 
  * x is worked out once per call (not with a 64-bit divide per pixel), the texture's row is read where it is (not
  * copied first), and 32-bit colours are converted 4 bytes at a time. MNR_SURF_VERIFY=1 runs both and reports any
  * difference. */
-static void surf_write_fast(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
-    uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
+static uint32_t *surf_write_tables(const rsxc_surf_desc_t *s, uint32_t pw, int rgba8) {   /* where each column and row goes in memory, and each column's place in the texture's row (freed by the caller) */
+    uint32_t f = s->rsx_fmt, bpp = rsxc_surf_bpp(s->depth, f), pb = s->depth ? (f == 1 ? 2 : 4) : (rgba8 ? 4 : bpp);   /* the texture's bytes per pixel */
     uint32_t *xo = malloc(4 * ((size_t)s->w * 2 + s->h)), *yo = xo + s->w, *xs = yo + s->h;
     pix_tables(s, bpp, xo, yo);
-    uint8_t *g = gp(s->addr);
-    uint32_t ebytes = f == 0xB ? 2 : f == 0xC || f == 0xD ? 4 : 1;
-    uint32_t pb = s->depth ? (f == 1 ? 2 : 4) : (rgba8 ? 4 : bpp);   /* the texture's bytes per pixel */
     for (uint32_t x = 0; x < s->w; x++) xs[x] = pb * (pw != s->w ? (uint32_t)((uint64_t)x * pw / s->w) : x);
+    return xo;
+}
+/* rows y0..y1; g: where the surface's first byte goes */
+static void surf_write_rows(const rsxc_surf_desc_t *s, const uint32_t *xo, uint8_t *g, uint32_t y0, uint32_t y1, const void *data, size_t row_pitch, uint32_t ph, int rgba8) {
+    uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
+    const uint32_t *yo = xo + s->w, *xs = yo + s->h;
+    uint32_t ebytes = f == 0xB ? 2 : f == 0xC || f == 0xD ? 4 : 1;
     int rev = f16rev() && ebytes < bpp;
-    for (uint32_t y = 0; y < (s->swizzled ? s->h : rows); y++) {
+    for (uint32_t y = y0; y < y1; y++) {
         const uint8_t *row = (const uint8_t *)data + (size_t)(ph == s->h ? y : (uint32_t)((uint64_t)y * ph / s->h)) * row_pitch;
         uint8_t *r = g + yo[y];
         if (s->depth) {
@@ -330,36 +334,79 @@ static void surf_write_fast(const rsxc_surf_desc_t *s, uint32_t rows, const void
             }
         }
     }
-    free(xo);
 }
-void rsxc_surf_write(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8) {
-    static int verify = -1;
-    if (verify < 0) verify = getenv("MNR_SURF_VERIFY") != NULL;
-    if (!verify) { surf_write_fast(s, rows, data, row_pitch, pw, ph, rgba8); return; }
-    /* both into the same guest bytes, from the same starting contents: the span the surface's tables reach */
-    uint32_t f = s->rsx_fmt, bpp = s->depth ? (f == 1 ? 2 : 4) : rsxc_color_bytes(f);
-    uint32_t *xo = malloc(4 * (s->w + s->h)), *yo = xo + s->w, hi = 0;
-    pix_tables(s, bpp, xo, yo);
-    uint32_t mx = 0, my = 0;
-    for (uint32_t x = 0; x < s->w; x++) if (xo[x] > mx) mx = xo[x];
-    for (uint32_t y = 0; y < s->h; y++) if (yo[y] > my) my = yo[y];
-    hi = mx + my + bpp; free(xo);
-    uint8_t *before = malloc(hi), *ref = malloc(hi), *g = gp(s->addr);
-    memcpy(before, g, hi);
-    rsxc_surf_write_ref(s, rows, data, row_pitch, pw, ph, rgba8);
-    memcpy(ref, g, hi); memcpy(g, before, hi);
-    surf_write_fast(s, rows, data, row_pitch, pw, ph, rgba8);
-    static long calls, bad;
-    long n = PLAT_ATOMIC_INC(&calls);
-    if (memcmp(ref, g, hi)) {
-        uint32_t i = 0; while (i < hi && ref[i] == g[i]) i++;
-        if (PLAT_ATOMIC_INC(&bad) <= 20)
-            printf("[surf] MISMATCH: fmt %x depth %d rgba8 %d %ux%u (texture %ux%u) swizzled %d, first at +%u\n",
-                   f, s->depth, rgba8, s->w, s->h, pw, ph, s->swizzled, i);
-        memcpy(g, ref, hi);   /* keep the reference result */
+/* A surface's picture into memory, except the pages the game (or a newer picture's write-back) wrote after the surface's
+ * last draw. Which those are is asked right before each 64 KB is written, and they are not touched: asking before the picture
+ * had come back from the graphics card, and putting their contents back afterwards, lost what the game's loading threads wrote
+ * in between. Seen as the ModSpot loaded after a race (its pictures go into memory the race's targets had); a report of a
+ * kart whose paint came out half black there (2026-12-25) fits it.
+ * thr: the surface's generation, pages written later are newer; drawn: its last draw. rsxc_surf_put_done ends it. */
+static void surf_put(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8,
+                   uint64_t thr, uint64_t drawn, const rsxc_edges_t *edges, rsxc_put_t *k) {
+    uint32_t wb = s->w * rsxc_surf_bpp(s->depth, s->rsx_fmt), all = s->swizzled ? wb * s->h : s->pitch * (rows ? rows - 1 : 0) + wb;
+    memset(k, 0, sizeof *k);
+    if (!rows) return;
+    k->p0 = s->addr >> 12; k->np = (uint32_t)((((uint64_t)s->addr + all + 4095) >> 12) - k->p0); k->mask = calloc(k->np, 1);
+    static uint8_t *img; static size_t cap;   /* (the thread that owns the graphics device only) */
+    uint32_t *t = surf_write_tables(s, pw, rgba8), per = s->swizzled ? 65536 : s->pitch < 65536 ? 65536 / s->pitch : 1;
+    size_t want = s->swizzled ? all : (size_t)s->pitch * per + wb;
+    if (want > cap) { free(img); img = malloc(want); cap = img ? want : 0; }
+    if (s->swizzled && img) surf_write_rows(s, t, img, 0, s->h, data, row_pitch, ph, rgba8);
+    uint32_t end = s->swizzled ? all : rows;
+    uint8_t newer[4096], foreign[4096];
+    for (uint32_t y0 = 0; y0 < end && img && k->mask; y0 += per) {
+        uint32_t y1 = end - y0 > per ? y0 + per : end;
+        uint32_t lo = s->addr + (s->swizzled ? y0 : y0 * s->pitch), hi = s->addr + (s->swizzled ? y1 : (y1 - 1) * s->pitch + wb);
+        uint32_t q0 = lo >> 12, n = ((hi - 1) >> 12) - q0 + 1, kept = 0;
+        if (n > sizeof newer) n = sizeof newer;   /* (never: 64 KB, or one row) */
+        rsx_put_newer(q0, n, thr, drawn, newer);
+        for (uint32_t i = 0; i < n; i++) {
+            foreign[i] = newer[i] && (q0 + i == k->p0 || q0 + i == k->p0 + k->np - 1) && rsxc_edges_foreign(edges, q0 + i);   /* (only the neighbour wrote there) */
+            if (foreign[i]) newer[i] = 0;
+            if (newer[i]) { kept++; k->mask[q0 + i - k->p0] = 1; }
+        }
+        if (!kept && !s->swizzled) surf_write_rows(s, t, gp(s->addr), y0, y1, data, row_pitch, ph, rgba8);
+        else if (kept < n) {
+            if (!s->swizzled) surf_write_rows(s, t, img - (size_t)y0 * s->pitch, y0, y1, data, row_pitch, ph, rgba8);
+            for (uint32_t y = y0; y < (s->swizzled ? y0 + 1 : y1); y++) {
+                uint32_t a = s->swizzled ? lo : s->addr + y * s->pitch, e = s->swizzled ? hi : a + wb;
+                const uint8_t *from = s->swizzled ? img + y0 : img + (size_t)(y - y0) * s->pitch;
+                while (a < e) { uint32_t z = (a | 4095) + 1; if (z > e || !z) z = e;
+                    if (!newer[(a >> 12) - q0]) memcpy(gp(a), from, z - a);
+                    from += z - a; a = z; }
+            }
+        }
+        rsx_put_stamp(q0, n, drawn, newer, foreign);
     }
-    if (n % 2000 == 0) printf("[surf] %ld writes checked, %ld mismatched\n", n, bad);
-    free(before); free(ref);
+    free(t);
+}
+void rsxc_surf_put(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8,
+                   uint64_t thr, uint64_t drawn, const rsxc_edges_t *edges, rsxc_put_t *k) {
+    static int verify = -1; if (verify < 0) verify = getenv("MNR_SURF_VERIFY") != NULL;
+    surf_put(s, rows, data, row_pitch, pw, ph, rgba8, thr, drawn, edges, k);
+    if (!verify || !k->mask) return;
+    /* the reference over the result: only the pages left alone may change */
+    uint32_t n = s->swizzled ? s->w * s->h * rsxc_surf_bpp(s->depth, s->rsx_fmt) : s->pitch * (rows - 1) + s->w * rsxc_surf_bpp(s->depth, s->rsx_fmt);
+    uint8_t *got = malloc(n), *g = gp(s->addr); memcpy(got, g, n);
+    rsxc_surf_write_ref(s, rows, data, row_pitch, pw, ph, rgba8);
+    static long calls, bad, left; uint32_t i = 0;
+    while (i < n && (got[i] == g[i] || k->mask[((s->addr + i) >> 12) - k->p0])) i++;
+    if (i < n && ++bad <= 20) printf("[surf] MISMATCH: fmt %x depth %d rgba8 %d %ux%u (texture %ux%u) swizzled %d, first at +%u\n",
+                                     s->rsx_fmt, s->depth, rgba8, s->w, s->h, pw, ph, s->swizzled, i);
+    for (uint32_t q = 0; q < k->np; q++) if (k->mask[q]) left++;
+    memcpy(g, got, n); free(got);
+    if (++calls % 2000 == 0) printf("[surf] %ld writes checked, %ld mismatched, %ld pages left alone\n", calls, bad, left);
+}
+/* After the surface's generation (and its neighbours') was read again: the pages left alone, and those the game wrote since,
+ * are newer than that. Returns how many were left alone. */
+uint32_t rsxc_surf_put_done(rsxc_put_t *k, rsxc_edges_t *edges) {
+    uint32_t n = 0; if (!k->mask) return 0;
+    for (uint32_t i = 0; i < k->np; i++) n += k->mask[i];
+    rsx_put_touch(k->p0, k->np, k->mask);
+    for (uint32_t i = 0; i < edges->n; i++)   /* (an edge left alone holds other bytes than the surface) */
+        if (edges->page[i] >= k->p0 && edges->page[i] < k->p0 + k->np && k->mask[edges->page[i] - k->p0]) { edges->gen[i] = 0; if (edges->len[i]) edges->b[edges->at[i]] ^= 0xFF; }
+    free(k->mask); k->mask = NULL;
+    return n;
 }
 
 /* ------------------------------------------------------------------ render targets */

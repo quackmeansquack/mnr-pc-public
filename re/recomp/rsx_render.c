@@ -1553,6 +1553,32 @@ int rsx_range_pages_after(uint32_t addr, uint32_t size, uint64_t since, uint8_t 
     for (uint32_t pg = p0; pg < p1; pg++) { out[pg - p0] = page_gen[pg] > since; n += out[pg - p0]; }
     return n;
 }
+/* The last write-back into each page: its picture's last draw, and the page's generation after it. A page nobody wrote since
+ * holds that picture; it is not newer than one drawn later. */
+typedef struct { uint64_t drawn; uint32_t gen; } put_page_t;
+static put_page_t *put_page;
+/* out[i]: page p0 + i was written after generation thr, by the game or by the write-back of a picture drawn after `drawn` */
+void rsx_put_newer(uint32_t p0, uint32_t n, uint64_t thr, uint64_t drawn, uint8_t *out) {
+    if (!put_page) put_page = calloc(1u << 20, sizeof *put_page);
+    range_gen_raw(p0 << 12, n << 12);
+    for (uint32_t i = 0; i < n; i++) { uint32_t g = page_gen[p0 + i]; const put_page_t *w = &put_page[p0 + i];
+        out[i] = g > thr && !(w->gen == g && w->drawn <= drawn); }
+}
+/* the pages just written back (all but skip's; shared: a neighbour's newer bytes are in it too, so it counts as the game's) */
+void rsx_put_stamp(uint32_t p0, uint32_t n, uint64_t drawn, const uint8_t *skip, const uint8_t *shared) {
+    range_gen_raw(p0 << 12, n << 12);
+    for (uint32_t i = 0; i < n; i++) if (!skip[i]) { put_page[p0 + i].gen = shared[i] ? 0 : page_gen[p0 + i]; put_page[p0 + i].drawn = drawn; }
+}
+/* the pages of mask, and those written since their stamp: newer than anything read so far */
+void rsx_put_touch(uint32_t p0, uint32_t n, const uint8_t *mask) {
+    range_gen_raw(p0 << 12, n << 12);
+    plat_rwlock_lock(&ww_lock);
+    uint32_t g = 0;
+    for (uint32_t pg = p0; pg < p0 + n; pg++) if (mask[pg - p0] || (put_page[pg].gen && page_gen[pg] > put_page[pg].gen)) {
+        if (!g) g = (uint32_t)++gen_clock;
+        page_gen[pg] = g; block_gen[pg >> 6] = g; }
+    plat_rwlock_unlock(&ww_lock);
+}
 int rsx_range_dirty_span(uint32_t addr, uint32_t size, uint64_t since, uint32_t *lo, uint32_t *hi) {
     uint32_t p0 = addr >> 12, p1 = (uint32_t)(((uint64_t)addr + size + 4095) >> 12), a = 0, b = 0; int any = 0;
     for (uint32_t pg = p0; pg < p1; pg++) if (page_gen[pg] > since) { if (!any) a = pg; b = pg; any = 1; }

@@ -17,7 +17,7 @@
  * texture on the GPU by image copies plus a swizzled view rather than a compute shader (tex3d_gpu). MNR_RESOLUTION /
  * MNR_RES_SCALE as in D3D: the main scene's 1280x720 / 2560x720 targets get larger images (pw x ph), viewports, scissors
  * and clears are scaled, fragment programs reading WPOS get wps, loads are stretched (surf_update) and write-backs
- * resampled to the game's size (rsxc_surf_write). Presentation, FXAA and the text-entry and HUD overlays:
+ * resampled to the game's size (rsxc_surf_put). Presentation, FXAA and the text-entry and HUD overlays:
  * rsx_vk_present.c. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -289,7 +289,7 @@ static int dpack_on(const surf_t *s) {
     return s->depth && dpack_pipe[s->rsx_fmt == 1] && (s->rsx_fmt == 1 || s->im.sview) && !ENVFLAG("MNR_VK_DEPTH_COPY");
 }
 static VkDeviceSize rb_bytes(const surf_t *s) {
-    VkDeviceSize n = (VkDeviceSize)s->pw * s->ph;   /* (the image's texels: rsxc_surf_write resamples a larger one) */
+    VkDeviceSize n = (VkDeviceSize)s->pw * s->ph;   /* (the image's texels: rsxc_surf_put resamples a larger one) */
     if (dpack_on(s)) return n * 4;
     return s->depth && s->rsx_fmt != 1 ? ((n * 4 + 15) & ~(VkDeviceSize)15) + n : n * host_bpp(s);
 }
@@ -320,7 +320,7 @@ static void rb_host_barrier(void) {   /* the read-back's writes, visible to the 
     VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, NULL, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
     vkCmdPipelineBarrier(vk_cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
 }
-static const void *rb_result(const surf_t *s, const uint8_t *p, void **tofree) {   /* the copy as rsxc_surf_write wants it */
+static const void *rb_result(const surf_t *s, const uint8_t *p, void **tofree) {   /* the copy as rsxc_surf_put wants it */
     *tofree = NULL;
     if (!s->depth) return p;
     uint32_t n = s->pw * s->ph;
@@ -567,6 +567,7 @@ static void surf_writeback_body(surf_t *s) {
     /* rows below those drawn since the last sync that the game has written meanwhile: not written back (rsx_d3d.c) */
     if (!s->swizzled && s->dirty_h && s->dirty_h < s->h && rows > s->dirty_h &&
         surf_gen(s, s->addr + s->pitch * s->dirty_h, s->pitch * (s->h - s->dirty_h), 1) > s->guest_gen) rows = s->dirty_h;
+    uint64_t thr = s->dirty_gen > s->guest_gen ? s->dirty_gen : s->guest_gen; rsxc_put_t put = {0};
     s->gpu_dirty = 0; s->dirty_h = 0;
     /* surfaces sharing a 4 KB page with this one (but not its bytes) would see our write as a CPU modification */
     uint32_t a0 = s->addr, a1 = s->addr + (s->swizzled ? surf_bytes(s) : s->pitch * rows), pg0 = a0 & ~4095u, pg1 = (a1 + 4095) & ~4095u;
@@ -590,40 +591,17 @@ static void surf_writeback_body(surf_t *s) {
     void *tofree; const void *data = rb_result(s, p, &tofree);
     if (data) {
         rsxc_surf_desc_t sd = surf_desc(s);
-        rsxc_surf_write(&sd, rows, data, (size_t)s->pw * host_bpp(s), s->pw, s->ph, s->rgba8);
+        { static int wait = -1; if (wait < 0) { const char *e = getenv("MNR_WB_DELAY"); wait = e ? atoi(e) : 0; } if (wait && s->w * s->h > 512 * 512 && s->w != 1280) plat_sleep_ms((uint32_t)wait); }   /* (tests: a slow graphics card, for the big targets a race leaves behind) */
+        rsxc_surf_put(&sd, rows, data, (size_t)s->pw * host_bpp(s), s->pw, s->ph, s->rgba8, thr, s->drawn_at, &s->edges, &put);
     }
     free(tofree);
     s->guest_gen = rsx_range_gen_now(s->addr, surf_bytes(s));   /* our own writes are not CPU modifications */
     rsxc_edges_take(&s->edges, s->addr, surf_bytes(s));
     for (int i = 0; i < nkeep; i++) keep[i]->guest_gen = rsx_range_gen_now(keep[i]->addr, surf_bytes(keep[i]));
+    uint32_t kept = rsxc_surf_put_done(&put, &s->edges);
+    static int nl; if (kept && nl++ < 40) printf("[vk] surface 0x%08x %ux%u written back, %u pages the game wrote after its last draw left alone\n", s->addr, s->w, s->h, kept);
 }
-/* Memory the CPU (or a newer write-back) rewrote after this surface's last draw is newer than the surface, and is kept when
- * the surface is written to memory: surf_keep saves those pages before it, surf_put_back returns them after. (rsx_d3d.c) */
-typedef struct { uint8_t *mask, *data; uint32_t p0, np, bytes, addr; } surf_keep_t;
-static surf_keep_t surf_keep(surf_t *s) {
-    uint64_t after = s->dirty_gen, thr = after > s->guest_gen ? after : s->guest_gen;
-    surf_keep_t k = {.bytes = surf_bytes(s), .addr = s->addr, .p0 = s->addr >> 12};
-    k.np = (uint32_t)((((uint64_t)s->addr + k.bytes + 4095) >> 12) - k.p0);
-    k.mask = after != UINT64_MAX ? malloc(k.np) : NULL;
-    int newer = k.mask ? rsx_range_pages_after(s->addr, k.bytes, thr, k.mask) : 0;
-    for (uint32_t i = 0; newer && i < k.np; i += k.np > 1 ? k.np - 1 : 1) if (k.mask[i] && rsxc_edges_foreign(&s->edges, k.p0 + i)) { k.mask[i] = 0; newer--; }   /* (only the neighbour wrote there) */
-    if (newer && (k.data = malloc(k.bytes))) memcpy(k.data, gp(s->addr), k.bytes);
-    return k;
-}
-static void surf_put_back(const surf_t *s, surf_keep_t *k, int again) {
-    if (k->data) {
-        uint32_t kept = 0;
-        for (uint32_t i = 0; i < k->np; i++) {
-            if (!k->mask[i]) continue;
-            uint32_t lo = (k->p0 + i) << 12, hi = lo + 4096;
-            if (lo < k->addr) lo = k->addr;
-            if (hi > k->addr + k->bytes) hi = k->addr + k->bytes;
-            memcpy(gp(lo), k->data + (lo - k->addr), hi - lo); kept++;
-        }
-        static int nl[2]; if (nl[again]++ < 20) printf("[vk] surface 0x%08x %ux%u written back%s, keeping %u pages the CPU rewrote after its last draw\n", s->addr, s->w, s->h, again ? " again" : "", kept);
-    }
-    free(k->data); free(k->mask);
-}
+/* (memory rewritten after the surface's last draw is left alone: rsxc_surf_put, rsx_d3d.c) */
 static void surf_writeback(surf_t *s) {
     int why = wb_why; wb_why = 0;
     surf_unprotect(s);   /* we are about to write its pages (and the CPU will read them) */
@@ -634,9 +612,8 @@ static void surf_writeback(surf_t *s) {
     if (why == 6) { rsx_gpu_last_flush[0] = s->addr; rsx_gpu_last_flush[1] = s->w; rsx_gpu_last_flush[2] = s->h; rsx_gpu_last_flush[3] = s->rsx_fmt; rsx_gpu_last_flush[4] = rsx_gpu_flush_from; }
     if (ENVFLAG("MNR_D3D_WBLOG")) printf("[vk] flip %ld writeback(%d) 0x%08x %ux%u fmt %u%s from %u\n", rsx_flips, why, s->addr, s->w, s->h, s->rsx_fmt, s->depth ? " depth" : "", rsx_gpu_flush_from);
     double t0 = plat_seconds();
-    surf_keep_t keep = surf_keep(s);
-    /* Newer surfaces over the bytes about to be written: see below. What the CPU rewrote after them is saved now, too. */
-    surf_t *v[NSURF]; surf_keep_t vkeep[NSURF]; int n = 0;
+    /* Newer surfaces over the bytes about to be written: see below. */
+    surf_t *v[NSURF]; int n = 0;
     uint32_t a0 = s->addr, a1 = s->addr + surf_bytes(s);
     for (int i = 0; i < NSURF; i++) {
         surf_t *o = &surfs[i];
@@ -644,9 +621,8 @@ static void surf_writeback(surf_t *s) {
         if (o->addr < a1 && a0 < o->addr + surf_bytes(o)) v[n++] = o;
     }
     wb_sort(v, n);
-    for (int i = 0; i < n; i++) { surf_unprotect(v[i]); lazy_touch(v[i]->addr, surf_bytes(v[i])); vkeep[i] = surf_keep(v[i]); }
+    for (int i = 0; i < n; i++) { surf_unprotect(v[i]); lazy_touch(v[i]->addr, surf_bytes(v[i])); }
     surf_writeback_body(s);
-    surf_put_back(s, &keep, 0);
     {   /* newer surfaces over the bytes just written: write them again, oldest first (rsx_d3d.c) */
         for (int i = 0; i < n; i++) {
             surf_t *o = v[i];
@@ -657,7 +633,6 @@ static void surf_writeback(surf_t *s) {
             surf_unprotect(o);
             lazy_touch(o->addr, surf_bytes(o));
             surf_writeback_body(o);
-            surf_put_back(o, &vkeep[i], 1);
         }
     }
     rsx_gpu_wb_s += plat_seconds() - t0;

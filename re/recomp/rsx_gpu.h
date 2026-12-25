@@ -184,10 +184,6 @@ typedef struct { uint32_t addr, rsx_fmt, depth, w, h, pitch, swizzled; } rsxc_su
  * rgba8 (rsxc_color_format == RGBA8): R,G,B,A bytes (R5G6B5 widened, X8 formats keep the guest's X); others: each
  * element byte-swapped in place (MNR_D3D_F16REV: float RGBA stored W,Z,Y,X). */
 void *rsxc_surf_read(const rsxc_surf_desc_t *s, uint32_t y0, uint32_t y1, int rgba8, uint32_t *bpp);
-/* The inverse into guest memory: rows 0..rows (all rows when swizzled) from a mapped copy of the texture (data, row_pitch
- * bytes per row, pw x ph texels: resampled nearest to w x h when larger, res_scale). X8 formats (4, 5) write alpha 0xFF. */
-void rsxc_surf_write(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8);
-
 /* ---- render targets (SURFACE_* registers, as bind_targets reads them) */
 typedef struct {
     uint32_t cf, zf, aa, swizzled;   /* colour format, zeta format (0 none), AA mode, swizzled target */
@@ -273,6 +269,16 @@ typedef struct { uint8_t *b; uint32_t cap, n, page[2], off[2], len[2], at[2]; ui
 void rsxc_edges_take(rsxc_edges_t *e, uint32_t addr, uint32_t size);
 uint64_t rsxc_edges_gen(rsxc_edges_t *e, uint32_t lo, uint32_t size, int now, void (*open)(uint32_t page));
 int rsxc_edges_foreign(const rsxc_edges_t *e, uint32_t page);   /* page is an edge and its own bytes are unchanged (readable memory only) */
+/* The inverse into guest memory: rows 0..rows (all rows when swizzled) from a mapped copy of the texture (data, row_pitch
+ * bytes per row, pw x ph texels: resampled nearest to w x h when larger, res_scale). X8 formats (4, 5) write alpha 0xFF. */
+/* That write, leaving alone what the game wrote after the surface's last draw (thr: its generation, drawn: its draw_clock) */
+typedef struct { uint8_t *mask; uint32_t p0, np; } rsxc_put_t;
+void rsxc_surf_put(const rsxc_surf_desc_t *s, uint32_t rows, const void *data, size_t row_pitch, uint32_t pw, uint32_t ph, int rgba8,
+                   uint64_t thr, uint64_t drawn, const rsxc_edges_t *edges, rsxc_put_t *k);
+uint32_t rsxc_surf_put_done(rsxc_put_t *k, rsxc_edges_t *edges);
+void rsx_put_newer(uint32_t p0, uint32_t n, uint64_t thr, uint64_t drawn, uint8_t *out);   /* (rsx_render.c) */
+void rsx_put_stamp(uint32_t p0, uint32_t n, uint64_t drawn, const uint8_t *skip, const uint8_t *shared);
+void rsx_put_touch(uint32_t p0, uint32_t n, const uint8_t *mask);
 typedef struct {
     const char *name;   /* log prefix: "d3d", "vk" */
     /* the emitter (rsx_hlsl.c, rsx_glsl.c): source text into out, 0 ok (as hlsl_vp / hlsl_fp) */
