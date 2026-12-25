@@ -1099,7 +1099,22 @@ static void sys_lwcond_signal_all(ctx_t *c) { plat_cond_broadcast(&((hlwcond_t *
 typedef struct { plat_mutex_t cs; } kmutex_t;
 typedef struct { plat_cond_t cv; kmutex_t *m; } kcond_t;
 static void ksys_mutex_create(ctx_t *c) { kmutex_t *m = calloc(1, sizeof *m); plat_mutex_init(&m->cs); st_u32(ARG32(0), kobj_new(m, 0x85000000)); RET(0); }
-static void ksys_mutex_lock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); if (!m) { RET(CELL_ESRCH); return; } plat_mutex_lock(&m->cs); RET(0); }
+/* sys_mutex_lock(id, timeout in us, 0 = wait for ever). Only the Bink player passes a timeout: its sound thread and its
+ * file thread lock a mutex the main thread keeps, and the timeout is their clock (5 ms for the sound). Without it both
+ * slept for ever and the sound was only fed once per pass of the main loop: more than 25 ms apart and Bink restarted it
+ * (movies at half speed with holes in the sound at 30 passes a second, dropouts at 60 on a slow machine). */
+static void ksys_mutex_lock(ctx_t *c) {
+    kmutex_t *m = kobj_get(ARG32(0)); if (!m) { RET(CELL_ESRCH); return; }
+    uint64_t us = ARG(1);
+    if (!us) { plat_mutex_lock(&m->cs); RET(0); return; }
+    int64_t f = plat_ticks_freq(), t0 = plat_ticks();
+    while (!plat_mutex_trylock(&m->cs)) {
+        uint64_t gone = (uint64_t)((double)(plat_ticks() - t0) * 1e6 / (double)f);
+        if (gone >= us) { RET(CELL_ETIMEDOUT); return; }
+        plat_sleep_us(us - gone > 1000 ? 1000 : (uint32_t)(us - gone));
+    }
+    RET(0);
+}
 static void ksys_mutex_trylock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); RET(m && plat_mutex_trylock(&m->cs) ? 0 : CELL_EBUSY); }
 static void ksys_mutex_unlock(ctx_t *c) { kmutex_t *m = kobj_get(ARG32(0)); if (m) plat_mutex_unlock(&m->cs); RET(0); }
 static void ksys_cond_create(ctx_t *c) {   /* (*cond_id, mutex_id, attr) */
@@ -1298,9 +1313,8 @@ static void gcm_method(uint32_t m, uint32_t arg, uint32_t *sem_off) {
     case 0x0068: {                                                        /* SEMAPHORE_ACQUIRE: wait until the label holds arg */
         if (*sem_off == 0x440) { lbl_acq++; if (ld_u32(GCM_LABELS + *sem_off) != arg) lbl_wait++; }
         { static int off = -1; if (off < 0) off = getenv("MNR_NO_SEM_ACQUIRE") != NULL; if (off) break; }   /* A/B testing */
-        /* While a Bink movie plays, its flips go ahead: our player needs about two loop iterations per movie
-         * frame (on the console Bink decodes asynchronously on the SPUs), so the 30 Hz wait slowed movies ~3x.
-         * The game's own rendering stays locked at 30. */
+        /* While a Bink movie plays, its flips go ahead (30 frames a second shown by a 60 Hz loop: a pass that comes
+         * a little late then costs no movie frame). The game's own rendering stays locked at 30. */
         {   static int keep = -1; if (keep < 0) keep = getenv("MNR_MOVIE_WAIT") != NULL;
             int64_t q = plat_ticks(), qf = plat_ticks_freq();
             if (!keep && fs_movies_open > 0 && (q - fs_movie_read_qpc) < 2 * qf) { st_u32(GCM_LABELS + *sem_off, arg); break; }   /* read in the last 2 s (Bink reads in bursts) */

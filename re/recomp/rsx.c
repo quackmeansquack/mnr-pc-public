@@ -455,8 +455,8 @@ static void wait_vblank(void) {
     /* the console shows a new frame at most every second vblank for this game (30 fps); MNR_FPS_CAP=<fps> */
     /* MNR_FPS_CAP=0: unlocked (no wait, except Bink movies, which keep 60) */
     static int64_t cap = -1, unlocked; if (cap < 0) { const char *e = getenv("MNR_FPS_CAP"); unlocked = e && atoi(e) <= 0 && *e == '0'; cap = e && atoi(e) > 0 ? atoi(e) : 60; }
-    /* everything flips at most at 30 Hz like the console (loading screens included), except Bink movies: our
-     * player needs more presents per movie frame than the console's SPU decoder (see host.c, label wait) */
+    /* everything flips at most at 30 Hz like the console (loading screens included), except Bink movies
+     * (see host.c, label wait) */
     int movie = fs_movies_open > 0 && now - fs_movie_read_qpc < 2 * freq;
     int64_t period = freq / (getenv("MNR_FPS_CAP") || movie ? cap : 30);
     /* in gameplay the game's own frame lock (host.c, the label 68 tick on the same grid) already held this frame back:
