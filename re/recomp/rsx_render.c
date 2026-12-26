@@ -1169,14 +1169,33 @@ void rsx_draw_arrays(uint32_t arg) {
 /* 16-bit index buffers whose rows ran past 65535 (the big map's terrain, host.c): six indices for each square, the second, fourth
  * and sixth in its lower row. An owner's buffers are dropped with address 0. */
 static struct { uint32_t owner, at, end; } wide[256];
-static volatile int nwide;
+static volatile int nwide; static volatile uint32_t wide_gen;   /* counts the changes */
 void rsx_wide_index(uint32_t owner, uint32_t at, uint32_t bytes) {
-    if (!at) { for (int i = 0; i < nwide; i++) if (wide[i].owner == owner) wide[i].at = wide[i].end = 0; return; }
+    if (!at) { for (int i = 0; i < nwide; i++) if (wide[i].owner == owner) wide[i].at = wide[i].end = 0; wide_gen++; return; }
     int k = 0; while (k < nwide && wide[k].end) k++;
     if (k == 256) return;
     wide[k].owner = owner; wide[k].at = at; wide[k].end = at + bytes; if (k == nwide) nwide = k + 1;
+    wide_gen++;
 }
-static int is_wide(uint32_t a) { for (int i = 0; i < nwide; i++) if (a >= wide[i].at && a < wide[i].end) return 1; return 0; }
+static int is_wide(uint32_t a) {   /* (a draw comes in packets of 256 indices, all from the same buffer) */
+    static uint32_t last, gen; static int yes; uint32_t g = wide_gen;
+    if (a == last && g == gen) return yes;
+    yes = 0; for (int i = 0; i < nwide; i++) if (a >= wide[i].at && a < wide[i].end) { yes = 1; break; }
+    last = a; gen = g; return yes;
+}
+/* The indices of such a buffer: the second, fourth and sixth of each square are 65536 more where they are below the first. */
+static void wide_indices(uint32_t *out, const uint16_t *src, uint32_t first, uint32_t count, uint32_t bi) {
+    uint32_t i = 0;
+    for (; i < count && (first + i) % 6; i++) { uint32_t q = (first + i) % 6, v = __builtin_bswap16(src[i]); out[i] = v + bi + ((q & 1) && v < (uint32_t)__builtin_bswap16(src[(int)i - (int)q]) ? 65536 : 0); }
+    typedef uint16_t v8 __attribute__((vector_size(16))); typedef uint32_t w8 __attribute__((vector_size(32), aligned(4)));
+    const v8 low = {0, 1, 0, 1, 0, 1, 0, 0};
+    for (; i + 8 <= count; i += 6) {   /* a square at a time: 8 are written, 6 count */
+        v8 v; memcpy(&v, src + i, 16); v = v << 8 | v >> 8;
+        v8 up = (v8)(v < __builtin_shufflevector(v, v, 0, 0, 0, 0, 0, 0, 0, 0)) & low;
+        w8 r = (__builtin_convertvector(up, w8) << 16 | __builtin_convertvector(v, w8)) + bi; memcpy(out + i, &r, 32);
+    }
+    for (uint32_t s = i; i < count; i++) { uint32_t q = (i - s) % 6, v = __builtin_bswap16(src[i]); out[i] = v + bi + ((q & 1) && v < (uint32_t)__builtin_bswap16(src[i - q]) ? 65536 : 0); }
+}
 void rsx_draw_index_array(uint32_t arg) {
     uint32_t first = arg & 0xFFFFFF, count = (arg >> 24) + 1;
     uint32_t dma = REG(0x1820), off = REG(0x181C);
@@ -1188,9 +1207,8 @@ void rsx_draw_index_array(uint32_t arg) {
     if (!restart) {   /* the common case: straight from the guest pointer, in a loop the compiler vectorises */
         while (nelems + count > cap_elems) { cap_elems = cap_elems ? cap_elems * 2 : 4096; elems = realloc(elems, cap_elems * 4); }
         uint32_t *out = elems + nelems;
-        if (u16) { const uint16_t *src = (const uint16_t *)gp(base + 2 * first); for (uint32_t i = 0; i < count; i++) out[i] = (uint32_t)__builtin_bswap16(src[i]) + bi;
-            if (nwide && is_wide(base)) for (uint32_t i = 0; i < count; i++) { uint32_t k = first + i, q = k % 6;
-                if ((q & 1) && out[i] < (uint32_t)__builtin_bswap16(src[(int)i - (int)q]) + bi) out[i] += 65536; } }
+        if (u16 && nwide && is_wide(base)) wide_indices(out, (const uint16_t *)gp(base + 2 * first), first, count, bi);
+        else if (u16) { const uint16_t *src = (const uint16_t *)gp(base + 2 * first); for (uint32_t i = 0; i < count; i++) out[i] = (uint32_t)__builtin_bswap16(src[i]) + bi; }
         else { const uint32_t *src = (const uint32_t *)gp(base + 4 * first); for (uint32_t i = 0; i < count; i++) out[i] = __builtin_bswap32(src[i]) + bi; }
         nelems += count;
         return;

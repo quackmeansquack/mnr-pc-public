@@ -8,6 +8,21 @@ extern const spu_prog_t spu_progs[]; extern const int spu_nprogs;
 double spu_seconds; uint64_t spu_steps;
 int spu_run_task_inner(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg, uint64_t max_steps);
 static void spu_time_note(uint32_t elf, uint32_t entry, int64_t t0, int64_t t_run, int64_t t1);
+int spu_mid_log;
+void spu_mid_note(uint32_t prog, uint32_t pc) {   /* (debug: counts are approximate, several threads add to them) */
+    static struct { uint32_t prog, pc; long n; } t[4096]; static volatile long total;
+    uint32_t h = (prog >> 7 ^ pc >> 2) & 4095;
+    for (int i = 0; i < 64; i++, h = (h + 1) & 4095) {
+        if (!t[h].n) { t[h].prog = prog; t[h].pc = pc; }
+        if (t[h].prog == prog && t[h].pc == pc) { t[h].n++; break; }
+    }
+    if (PLAT_ATOMIC_INC(&total) % 4000000 == 0) {
+        printf("[spu mid] %ld instructions interpreted in compiled programs; most often:\n", total);
+        for (int k = 0; k < 24; k++) { int b = 0; for (int i = 1; i < 4096; i++) if (t[i].n > t[b].n) b = i; if (!t[b].n) break; printf("[spu mid]   0x%08x pc 0x%05x: %ld\n", t[b].prog, t[b].pc, t[b].n); t[b].n = 0; }
+        memset(t, 0, sizeof t);
+    }
+}
+int spu_native_on = 1;   /* spu_native.h; MNR_SPU_NATIVE=0, 1, 2 */
 __thread int spu_vmode; __thread uint64_t spu_vhash; __thread uint32_t spu_vn, spu_vch[32];
 __thread int spu_vrep; __thread uint8_t *spu_vlog; __thread uint32_t spu_vlog_n, spu_vlog_pos, spu_vlog_miss; static __thread uint32_t spu_vlog_cap;
 void spu_vlog_put(uint32_t ea, const void *p, uint32_t n) {
@@ -19,7 +34,7 @@ void spu_vlog_put(uint32_t ea, const void *p, uint32_t n) {
  * stores to guest memory held back, then run the compiled code for real, and report any difference in the
  * registers, local store, stores or events (the compiled code must do exactly what the interpreter does). */
 static void prog_call(const spu_prog_t *p, spu_t *s) {
-    static int verify = -1; if (verify < 0) { const char *e = getenv("MNR_SPU_VERIFY"); verify = e ? atoi(e) : 0; }
+    static int verify = -1; if (verify < 0) { const char *n = getenv("MNR_SPU_NATIVE"); if (n) spu_native_on = atoi(n); spu_mid_log = getenv("MNR_SPU_MIDLOG") != NULL; const char *e = getenv("MNR_SPU_VERIFY"); verify = e ? atoi(e) : 0; }
     if (!verify) { p->fn(s); return; }
     static __thread spu_t *c; if (!c) c = malloc(sizeof *c);
     memcpy(c, s, sizeof *s);
@@ -59,7 +74,7 @@ int spu_run_task(uint32_t elf, const uint32_t arg[4], uint64_t taskset_arg, uint
     spu_time_note(elf, 0, t0, t0, t1);
     return r;
 }
-volatile long spu_dma_count[4];
+__thread long spu_dma_count[4];
 __thread int spu_func_trace;
 static __thread struct { long nodes, items, big, puts, gets; } cull_acc;   /* MNR_OCC_RING: CullBucket output counts (spu_func_trace 2) */
 void spu_func_dma(spu_t *s, uint32_t op, uint32_t ea, uint32_t lsa, uint32_t size) {   /* MNR_SPUFUNC_DMA: each DMA, with its first words */

@@ -132,7 +132,8 @@ static inline int spu_guard_ok(spu_t *s, uint32_t op, uint32_t ea, uint32_t size
 }
 extern int spu_dma_log, spu_dma_log_n;   /* MNR_JOB_DMALOG: trace PUTs of SPU jobs (spu.c) */
 void spu_dma_trace(spu_t *s, uint32_t ea, uint32_t lsa, uint32_t size);
-extern volatile long spu_dma_count[4];
+extern int spu_mid_log; void spu_mid_note(uint32_t prog, uint32_t pc);   /* MNR_SPU_MIDLOG=1: which addresses compiled programs still interpret (spu.c) */
+extern __thread long spu_dma_count[4];   /* per thread: one shared counter took 5% of the whole game's CPU time, moving between the cores */
 extern __thread int spu_func_trace; void spu_func_dma(spu_t *s, uint32_t op, uint32_t ea, uint32_t lsa, uint32_t size);   /* GET, PUT, list, atomic: debug counters (spu.c) */
 /* MNR_SPU_VERIFY (spu.c): each compiled program also runs on the interpreter first. spu_vmode 1 = that shadow run:
  * stores to guest memory and events are only recorded (spu_vhash); 2 = the real run, recorded as well */

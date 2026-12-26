@@ -72,6 +72,11 @@ LOOPS = os.environ.get('MNR_SPU_LOOPS', '013c1e80')  # programs whose loops keep
                                                      # loop of 156 instructions, ran 24% faster. The bigger programs gained nothing and
                                                      # took minutes longer to compile. 'all' or '' to compare.
 LOOP_MAX = 240                                       # ... up to this many instructions
+# Native versions of hot loops (spu_native.h), called at the start of the block at that address: 'whole' functions run instead of
+# the program and set the PC, 'part' ones only shorten the work that is left.
+NATIVE = {('013c8a80', 0x66e0): ('part', 'SPN_CULL'), ('013c8a80', 0x8578): ('whole', 'SPN_HALVE'),
+          ('013c8a80', 0x86d0): ('part', 'SPN_EXPAND'), ('013a9d00', 0xd1b8): ('whole', 'SPN_TRANSFER'),
+          ('013a9d00', 0xbd4c): ('part', 'SPN_BIT')}
 TASK_BLOCKS = os.environ.get('MNR_SPU_TASK_BLOCKS', '1') != '0'   # task ELFs as blocks too (0: one dispatch per instruction)
 
 
@@ -153,11 +158,15 @@ def emit(name, insns):
     # into the middle of a block) runs instruction by instruction from local store. A PC outside the program
     # returns to the runner.
     addrs = {pc for pc, _ in insns}
-    leaders = {insns[0][0]}
+    leaders = {insns[0][0]}; pads = set()
     for k, (pc, w) in enumerate(insns):
         t = branch_target(pc, w)
         if t is not None and t in addrs: leaders.add(t)
         if (t is not None or w >> 21 in ENDS_BLOCK_OP11) and k + 1 < len(insns): leaders.add(insns[k + 1][0])
+        # a function starts after the last one's end and its padding (nop, lnop). The game enters the programs at such addresses:
+        # with the padding in the same block they fell into the middle of it and ran one instruction at a time from there
+        if w >> 21 in (0x001, 0x201) and pc in leaders and k + 1 < len(insns) and k and (insns[k - 1][1] >> 23 in (0x64, 0x60) or insns[k - 1][1] >> 21 in ENDS_BLOCK_OP11 or insns[k - 1][0] in pads):
+            pads.add(pc); leaders.add(insns[k + 1][0])
     blocks, cur = [], []
     for k, (pc, w) in enumerate(insns):
         if cur and (pc in leaders or len(cur) >= MAX_BLOCK or pc != cur[-1][0] + 4):
@@ -176,9 +185,12 @@ def emit(name, insns):
     lines += [f'    case 0x{b[0][0]:x}: goto L_{b[0][0]:x};' for b in blocks]
     lines += ['    default:',
               f'      if (s->pc < 0x{lo:x}u || s->pc >= 0x{hi:x}u) {{ {sync_out} return; }}',
+              f'      if (spu_mid_log) spu_mid_note(0x{name[-8:]}u, s->pc);',
               f'      {sync_out} if (!spu_exec(s, rd32(s, s->pc), s->pc)) return; {sync_in}',
               '      continue;', '    }']
     heads = {bb[0][0] for bb in blocks}
+    natives = {} if FNREGS else {k: v for k, v in NATIVE.items() if k[0] == name[-8:]}
+    if natives: lines[1] = '#include "spu_native.h"'
     loops = find_loops(blocks) if (LOOPS == 'all' or name[-8:] in LOOPS.split(',')) and DIRECT and not FNREGS else {}
     for h, t in loops.items():
         # A loop: its registers are loaded once on the way in (always at its first block) and written back on the way out. Its
@@ -208,6 +220,9 @@ def emit(name, insns):
         wb = '' if FNREGS else ' '.join(f's->r[{r}] = rf[{r}];' for r in used)
         nxt = blocks[bi + 1][0][0] if bi + 1 < len(blocks) else None
         lines.append(f'L_{b[0][0]:x}: {{')
+        if (name[-8:], b[0][0]) in natives:
+            kind, fn = natives.pop((name[-8:], b[0][0]))
+            lines.append(f'    if (SPN_CALL(s, {fn})) continue;' if kind == 'whole' else f'    SPN_CALL(s, {fn});')
         lines.append(f'    {"" if FNREGS else "q_t rf[128]; "}uint32_t npc; {load}')
         clean = set()
         for k, (pc, w) in enumerate(b):
@@ -231,6 +246,7 @@ def emit(name, insns):
         else:
             lines.append(f'    {wb} s->pc = npc; {go}continue;')
         lines.append('  }')
+    if natives: raise ValueError(f'{name}: no block starts at ' + ', '.join(hex(a) for _, a in natives))
     lines += ['  }', '}', '']
     return '\n'.join(lines)
 
