@@ -176,6 +176,7 @@ a59e0c prehook_game_printf pre
 813850 prehook_terrain_new pre
 8150ec prehook_terrain_indexed pre
 816358 prehook_terrain_free pre
+22f74c hook_decal_ground native
 b64e28 prehook_height_field pre
 1f4b14 prehook_area_scale pre
 1f4aa8 prehook_area_translate pre

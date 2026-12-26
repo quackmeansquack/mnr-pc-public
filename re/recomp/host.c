@@ -8120,15 +8120,58 @@ void prehook_terrain_new(ctx_t *c) {   /* 0x813850(terrain, manager, matrix, cel
 }
 /* The patches' index buffers hold row * 1024 + column in 16 bits, and a patch's last row, 64, does not fit: it comes out as row 0.
  * The renderer puts it back (rsx_draw_index_array), for the buffers listed here: three sizes for each column of patches. */
+static struct { uint32_t at, n; struct { uint32_t at, size; int filled; } copy[2]; } terr_idx[3][16];
 void prehook_terrain_indexed(ctx_t *c) {   /* 0x8150EC, in the terrain's constructor: they have been made */
     uint32_t t = (uint32_t)c->r[19], n = ld_u32(t + 360);
     if (area_k == 1 || ld_u32(t + 200) != 64 || ld_u32(t + 52) != 1024) return;
     for (int k = 0; k < 3; k++) for (uint32_t i = 0, l = ld_u32(t + 364 + 4 * k); i < n && l; i++) {
         uint32_t b = ld_u32(l + 4 * i), at = b ? ld_u32(b + 72) : 0;
-        if (at) rsx_wide_index(t, b + 72 + at, 2 * ld_u32(b + 80));
+        if (!at) continue;
+        rsx_wide_index(t, b + 72 + at, 2 * ld_u32(b + 80));
+        if (i < 16) { terr_idx[k][i].at = b + 72 + at; terr_idx[k][i].n = ld_u32(b + 80); terr_idx[k][i].copy[0].filled = terr_idx[k][i].copy[1].filled = 0; }
     }
 }
-void prehook_terrain_free(ctx_t *c) { rsx_wide_index(ARG32(0), 0, 0); }   /* 0x816358(terrain) */
+void prehook_terrain_free(ctx_t *c) {   /* 0x816358(terrain) */
+    rsx_wide_index(ARG32(0), 0, 0);
+    for (int k = 0; k < 3; k++) for (int i = 0; i < 16; i++) terr_idx[k][i].at = 0;
+}
+/* Pads, puddles and the like are cut out of the ground they lie on: an SPU task gets every patch a decal touches, and reads the
+ * same index buffers. A last row that came out as row 0 is a sheet of ground from one end of the patch to the other, and
+ * the decal was drawn on that as well, folded and in the air. The task gets one of two copies instead: near the patch's
+ * first row one without the last, near its last row one that counts from a row further on, so the last fits, without
+ * the first (no decal is as long as a patch). */
+void f_0022f74c_orig(ctx_t *restrict c);
+void hook_decal_ground(ctx_t *c) {   /* 0x22F74C(manager, mesh, index buffer, the decal's matrix, ...) -> node; node + 32: what the task gets */
+    uint32_t m = ARG32(3), node, in, ib;
+    float y = area_k == 1 ? 0 : ld_f32(m + 52);
+    f_0022f74c_orig(c);
+    if (area_k == 1 || !(node = (uint32_t)c->r[3]) || !(in = ld_u32(node + 32)) || !(ib = ld_u32(in + 136))) return;
+    int k = 0; while (k < 48 && terr_idx[k / 16][k % 16].at != ib) k++;
+    if (k == 48) return;
+    uint32_t t = ld_u32(0x155E624), points = ld_u32(in + 128), first = t ? points - ld_u32(t + 244) : 1;   /* the terrain's copy of its points, 1024 of 8 bytes in a row */
+    if (ld_u32(in + 172) != 8 || ld_u32(in + 176) != 4 || first % (64 * 8192) || first >= 16 * 64 * 8192) {
+        static int said; if (!said) { said = 1; printf("[map] unexpected ground under a pad: points of %u and %u bytes, %x in\n", ld_u32(in + 172), ld_u32(in + 176), first); }
+        return;
+    }
+    int end = (1024.0f - y) / 2 - (float)(first / 8192) >= 32;   /* nearer to the last row (rows go from +y to -y, 2 m each) */
+    uint32_t n = terr_idx[k / 16][k % 16].n;
+    if (terr_idx[k / 16][k % 16].copy[end].size < n) {   /* (kept for the next terrain: this heap takes nothing back) */
+        terr_idx[k / 16][k % 16].copy[end].at = gmalloc(2 * n + 256); terr_idx[k / 16][k % 16].copy[end].size = n; terr_idx[k / 16][k % 16].copy[end].filled = 0;
+    }
+    uint32_t copy = ((terr_idx[k / 16][k % 16].copy[end].at + 127) & ~127u) + (ib & 127);   /* (ib changes only with the terrain, which clears filled) */
+    if (!terr_idx[k / 16][k % 16].copy[end].filled) {
+        for (uint32_t i = 0; i + 6 <= n; i += 6) {   /* a square: its second, fourth and sixth index are in the lower row (rsx_draw_index_array) */
+            uint32_t v[6]; int out = 0;
+            for (int q = 0; q < 6; q++) { v[q] = ld_u16(ib + 2 * (i + q)); if ((q & 1) && v[q] < v[0]) v[q] += 65536; out |= end ? v[q] < 1024 : v[q] > 65535; }
+            for (int q = 0; q < 6; q++) st_u16(copy + 2 * (i + q), (uint16_t)(out ? 0 : end ? v[q] - 1024 : v[q]));
+        }
+        terr_idx[k / 16][k % 16].copy[end].filled = 1;
+    }
+    st_u32(in + 136, copy);
+    if (!end) return;
+    st_u32(in + 128, points + 8192); st_u32(in + 132, ld_u32(in + 132) + 4096);
+    st_u32(in + 164, ld_u32(in + 164) - 8192); st_u32(in + 168, ld_u32(in + 168) - 4096);
+}
 /* What karts drive on is a height field over the terrain's own heights, made for 512 x 512 of them (0x523DA0). */
 void prehook_height_field(ctx_t *c) {   /* 0xB64E28(shape, info, heights): info has the scale (x, y, z, 0) and the heights per row and column */
     if ((uint32_t)c->lr != 0x523fe4 || area_k == 1) return;
