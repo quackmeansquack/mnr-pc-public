@@ -1083,6 +1083,9 @@ static const vtx_t *shade_vertex(uint32_t idx) {
     return &c->v;
 }
 
+/* A draw's index packets (256 at most in each) that follow each other in one buffer: only noted, read when the renderer asks. */
+static struct { uint32_t addr, count, bi, first; int u16, wide; } ixr;
+static void ixr_read(void);
 double rsx_draw_seconds;
 static void draw_flush_inner(void);
 static void draw_flush(void) {
@@ -1092,8 +1095,8 @@ static void draw_flush(void) {
     rsx_draw_seconds += (double)(t1 - t0) / f;
 }
 static void draw_flush_inner(void) {
-    if (skip_draw() || nelems < 1) { nelems = 0; return; }
-    if (rsx_use_gpu == 1) { rsx_gpu_draw(cur_prim, elems, nelems); nelems = 0; return; }
+    if (skip_draw() || (nelems < 1 && !ixr.count)) { nelems = 0; return; }
+    if (rsx_use_gpu == 1) { rsx_gpu_draw(cur_prim, ixr.count ? NULL : elems, ixr.count ? ixr.count : nelems); nelems = 0; return; }
     if (nelems < 3) { nelems = 0; return; }
     if (!vcache) vcache = calloc(MAXV, sizeof *vcache);
     for (uint32_t i = 0; i < MAXV; i++) vcache[i].valid = 0;
@@ -1161,8 +1164,10 @@ static void push_elem(uint32_t e) {
 void rsx_draw_begin_end(uint32_t prim) {
     if (prim) { cur_prim = prim; nelems = 0; }
     else draw_flush();
+    ixr.count = 0;
 }
 void rsx_draw_arrays(uint32_t arg) {
+    if (ixr.count) ixr_read();
     uint32_t first = arg & 0xFFFFFF, count = (arg >> 24) + 1;
     for (uint32_t i = 0; i < count; i++) push_elem(first + i);
 }
@@ -1196,6 +1201,28 @@ static void wide_indices(uint32_t *out, const uint16_t *src, uint32_t first, uin
     }
     for (uint32_t s = i; i < count; i++) { uint32_t q = (i - s) % 6, v = __builtin_bswap16(src[i]); out[i] = v + bi + ((q & 1) && v < (uint32_t)__builtin_bswap16(src[i - q]) ? 65536 : 0); }
 }
+int rsx_ix_on = 1;   /* MNR_IXCACHE=0: every draw's indices are read and sent again */
+static void idx_read(uint32_t base, uint32_t first, uint32_t count, uint32_t bi, int u16, int wide_) {   /* appends them to elems */
+    while (nelems + count > cap_elems) { cap_elems = cap_elems ? cap_elems * 2 : 4096; elems = realloc(elems, cap_elems * 4); }
+    uint32_t *out = elems + nelems;
+    if (wide_) wide_indices(out, (const uint16_t *)gp(base + 2 * first), first, count, bi);
+    else if (u16) { const uint16_t *src = (const uint16_t *)gp(base + 2 * first); for (uint32_t i = 0; i < count; i++) out[i] = (uint32_t)__builtin_bswap16(src[i]) + bi; }
+    else { const uint32_t *src = (const uint32_t *)gp(base + 4 * first); for (uint32_t i = 0; i < count; i++) out[i] = __builtin_bswap32(src[i]) + bi; }
+    nelems += count;
+}
+static void ixr_read(void) { idx_read(ixr.addr, ixr.first, ixr.count, ixr.bi, ixr.u16, ixr.wide); ixr.count = 0; }
+const uint32_t *rsx_ix_elems(void) { nelems = 0; ixr_read(); return elems; }
+static inline uint64_t mum(uint64_t a, uint64_t b) { unsigned __int128 r = (unsigned __int128)a * b; return (uint64_t)r ^ (uint64_t)(r >> 64); }
+uint64_t rsx_ix_key(unsigned prim) {
+    const uint64_t K0 = 0xA0761D6478BD642Full, K1 = 0xE7037ED1A0B428DBull, K2 = 0x8EBC6AF09C88C6E3ull, K3 = 0x589965CC75374CC3ull;
+    uint32_t sz = ixr.u16 ? 2 : 4, n = ixr.count * sz; const uint8_t *p = gp(ixr.addr + ixr.first * sz);
+    uint64_t s[4] = {mum(prim ^ K0, ixr.count ^ K1), mum(ixr.bi ^ K1, (uint64_t)(ixr.u16 | ixr.wide << 1 | (ixr.wide ? ixr.first % 6 : 0) << 2) ^ K2), K2, K3}, w[8];
+#define ROUND() (s[0] = mum(w[0] ^ K0, w[1] ^ s[0]), s[1] = mum(w[2] ^ K1, w[3] ^ s[1]), s[2] = mum(w[4] ^ K2, w[5] ^ s[2]), s[3] = mum(w[6] ^ K3, w[7] ^ s[3]))
+    for (; n >= 64; n -= 64, p += 64) { memcpy(w, p, 64); ROUND(); }
+    if (n) { memset(w, 0, sizeof w); memcpy(w, p, n); ROUND(); }
+#undef ROUND
+    uint64_t k = mum(mum(s[0] ^ K0, s[1] ^ K1) ^ s[2] ^ K2, s[3] ^ K3); return k ? k : 1;
+}
 void rsx_draw_index_array(uint32_t arg) {
     uint32_t first = arg & 0xFFFFFF, count = (arg >> 24) + 1;
     uint32_t dma = REG(0x1820), off = REG(0x181C);
@@ -1204,15 +1231,16 @@ void rsx_draw_index_array(uint32_t arg) {
     if (!base) return;
     uint32_t bi = REG(0x173C);
     int restart = REG(0x1DAC) & 1; uint32_t ridx = REG(0x1DB0);
-    if (!restart) {   /* the common case: straight from the guest pointer, in a loop the compiler vectorises */
-        while (nelems + count > cap_elems) { cap_elems = cap_elems ? cap_elems * 2 : 4096; elems = realloc(elems, cap_elems * 4); }
-        uint32_t *out = elems + nelems;
-        if (u16 && nwide && is_wide(base)) wide_indices(out, (const uint16_t *)gp(base + 2 * first), first, count, bi);
-        else if (u16) { const uint16_t *src = (const uint16_t *)gp(base + 2 * first); for (uint32_t i = 0; i < count; i++) out[i] = (uint32_t)__builtin_bswap16(src[i]) + bi; }
-        else { const uint32_t *src = (const uint32_t *)gp(base + 4 * first); for (uint32_t i = 0; i < count; i++) out[i] = __builtin_bswap32(src[i]) + bi; }
-        nelems += count;
+    if (!restart) {   /* the common case */
+        int wd = u16 && nwide && is_wide(base);
+        static int on = -1; if (on < 0) { const char *e = getenv("MNR_IXCACHE"); on = !(e && *e == '0'); }
+        if (ixr.count && ixr.addr == base && ixr.first + ixr.count == first && ixr.bi == bi && ixr.u16 == u16) { ixr.count += count; return; }
+        if (ixr.count) ixr_read();
+        if (on && rsx_ix_on && rsx_use_gpu == 1 && !nelems && !(wd && first % 6)) { ixr.addr = base; ixr.first = first; ixr.count = count; ixr.bi = bi; ixr.u16 = u16; ixr.wide = wd; return; }
+        idx_read(base, first, count, bi, u16, wd);
         return;
     }
+    if (ixr.count) ixr_read();
     for (uint32_t i = 0; i < count; i++) {
         uint32_t e = u16 ? ld_u16(base + 2 * (first + i)) : ld_u32(base + 4 * (first + i));
         if (restart && e == ridx) {   /* primitive restart: flush and keep the primitive */
@@ -1392,6 +1420,7 @@ uint64_t rsx_range_gen(uint32_t addr, uint32_t size) {
  * direct question per range cost more than the copy. The scan's answer is free but doesn't know of writes made since this
  * frame's scan. Data that was still for several frames and is then rewritten just before its draw (a ring buffer coming
  * round) would be drawn as it was, so some of its contents are compared as well. */
+uint32_t rsx_page_gen(uint32_t page) { return page_gen ? page_gen[page] : 0; }
 uint64_t rsx_range_gen_vtx(uint32_t addr, uint32_t size, uint64_t *sample) {
     *sample = 0;
     if (addr >= 0xC0000000u) return rsx_range_gen(addr, size);

@@ -15,6 +15,9 @@ import os
 import struct
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # (build.py runs this with -I)
+import ppu_regs
+
 TEXT_LO, TEXT_HI = 0x10200, 0xD30A28
 
 
@@ -94,6 +97,10 @@ class Translator:
         # only c restrict, a pointer loaded from the global guest_mem could have been c (c escapes into every call),
         # so every guest store made it reload the registers and keep every XER_CA/CR store. MNR_PPU_NOALIAS=0: the old code.
         self.gm = os.environ.get('MNR_PPU_NOALIAS', '1') != '0'
+        # Volatile registers in locals (ppu_regs.py): MNR_PPU_REGS=1, or =poison for the test build
+        self.regs = os.environ.get('MNR_PPU_REGS', '1') if self.gm else '0'
+        self.program = ppu_regs.Program(set()) if self.regs != '0' else None
+        self.tables = {}   # bctr address -> the entries its jump table leads to
 
     def back(self, a, target):
         """Before a branch back to an earlier instruction of the function: a compiler barrier (gm mode), so every loop
@@ -580,12 +587,8 @@ class Translator:
 
     imm_patches = {}   # instruction address -> (its 16-bit constant in the game, the one to use instead[, a host variable to use in its place])
 
-    def translate(self, fn):
-        if fn.entry in self.hooks:
-            h = self.hooks[fn.entry]
-            return (f'void {h}(ctx_t *c);\n'
-                    f'void f_{fn.entry:08x}(ctx_t *c) {{ /* {fn.name}: replaced by host {h} (hooks.txt) */\n'
-                    f'  FN_ENTER(0x{fn.entry:x});\n  {h}(c);\n}}')
+    def statements(self, fn):
+        """[(address, C statement)] of the function; fills in fn.labels and fn.has_bctr."""
         body = []
         a = fn.entry
         while a < fn.end:
@@ -610,6 +613,38 @@ class Translator:
                 s = f'unimpl(c, 0x{a:x}, 0x{w:08x});'
             body.append((a, s))
             a += 4
+        return body
+
+    def falls_into(self, fn):
+        """The function control continues in when the last instruction doesn't leave (made when a split put an entry mid-way)."""
+        last = self.img.u32(fn.end - 4)
+        leaves = last is not None and (
+            ((last >> 26) == 18 and not last & 1) or
+            ((last >> 26) == 19 and bits(last, 21, 30) in (16, 528) and bits(last, 6, 10) & 0x14 == 0x14 and not last & 1))
+        return fn.end if not leaves and fn.end in self.entries else None
+
+    def analyse(self, fns, pointed):
+        """The first pass with registers in locals: every body, then what each function needs and leaves."""
+        P = self.program; P.special = set(self.hooks) | set(self.pre_hooks) | set(self.gate_hooks) | set(self.native_hooks)
+        for fn in fns:
+            if fn.entry in self.hooks: continue
+            body = self.statements(fn); P.add(fn.entry, body, fn.labels, self.tables, self.falls_into(fn))
+        if os.environ.get('MNR_PPU_DUMP'):   # for looking into the analysis on its own
+            import pickle; pickle.dump((P.f, P.special, pointed), open(os.environ['MNR_PPU_DUMP'], 'wb')); sys.exit()
+        P.solve()
+        odd = [f for f in fns if f.entry in pointed and f.entry in P.f and P.f[f.entry].need & ppu_regs.ALL & ~ppu_regs.ARGS & ~ppu_regs.CRNV]
+        print(f'  registers in locals: {len(P.f)} functions, '
+              f'{sum(bool(g.out & ~ppu_regs.RET) for g in P.f.values())} with more than the usual results; {len(odd)} functions called through pointers need more than arguments:',
+              ', '.join(f'{f.entry:x} ({ppu_regs.names(P.f[f.entry].need & ppu_regs.ALL & ~ppu_regs.ARGS & ~ppu_regs.CRNV)})' for f in odd[:12]))
+
+    def translate(self, fn):
+        if fn.entry in self.hooks:
+            h = self.hooks[fn.entry]
+            return (f'void {h}(ctx_t *c);\n'
+                    f'void f_{fn.entry:08x}(ctx_t *c) {{ /* {fn.name}: replaced by host {h} (hooks.txt) */\n'
+                    f'  FN_ENTER(0x{fn.entry:x});\n  {h}(c);\n}}')
+        P = self.program; body = self.statements(fn) if not P else None
+        if P: body, first, fall = P.emit(fn.entry, self.regs == 'poison')
         native = self.native_hooks.get(fn.entry)
         name = f'f_{fn.entry:08x}_orig' if native else f'f_{fn.entry:08x}'
         lines = [f'void {name}(ctx_t *restrict c) {{ /* {fn.name} */', f'  FN_ENTER(0x{fn.entry:x});']
@@ -617,33 +652,34 @@ class Translator:
             b = f'b_{fn.entry:08x}'
             lines = [f'static void {b}(ctx_t *restrict c, uint8_t *restrict gm);',
                      f'void {name}(ctx_t *restrict c) {{ {b}(c, guest_mem); }}',
-                     f'static void {b}(ctx_t *restrict c, uint8_t *restrict gm) {{ /* {fn.name} */',
-                     f'  GM_CAPTURE(); FN_ENTER(0x{fn.entry:x});']
+                     f'static void {b}(ctx_t *restrict {"C" if P else "c"}, uint8_t *restrict gm) {{ /* {fn.name} */',
+                     '  ctx_t own_, *const c = &own_;' if P else '',
+                     '  GM_CAPTURE();' + ('' if P else f' FN_ENTER(0x{fn.entry:x});')]
+            if P: lines[1] = f'void {name}(ctx_t *restrict c) {{ FN_ENTER(0x{fn.entry:x}); {b}(c, guest_mem); }}'
+            else: del lines[3]
         if native:   # the host version (which may call the original to check itself)
             lines = [f'void {native}(ctx_t *c);', f'void {name}(ctx_t *restrict c);',
                      f'void f_{fn.entry:08x}(ctx_t *c) {{ /* {fn.name}: native {native} (hooks.txt) */ {native}(c); }}'] + lines
         if fn.entry in self.pre_hooks:
             h = self.pre_hooks[fn.entry]
             lines.insert(0, f'void {h}(ctx_t *c);')
-            lines.append(f'  {h}(c);   /* pre-hook (hooks.txt) */')
+            lines.append(f'  {h}({"C" if P else "c"});   /* pre-hook (hooks.txt) */')
         if fn.entry in self.gate_hooks:
             h = self.gate_hooks[fn.entry]
             lines.insert(0, f'int {h}(ctx_t *c);')
-            lines.append(f'  if ({h}(c)) return;   /* gate hook (hooks.txt) */')
+            lines.append(f'  if ({h}({"C" if P else "c"})) return;   /* gate hook (hooks.txt) */')
+        if P: lines.append('  ' + first)
         for addr, s in body:
-            if fn.has_bctr or addr in fn.labels:
+            if (s is None and addr in P.f[fn.entry].labels) if P else (fn.has_bctr or addr in fn.labels):
                 lines.append(f'L_{addr:08x}:;')
-            lines.append(f'  {s}')
+            if s is not None: lines.append(f'  {s}')
         # Falling off the end: if the last instruction doesn't unconditionally leave, control
         # continues into the next function (created when a split put an entry mid-way).
-        last = self.img.u32(fn.end - 4)
-        leaves = last is not None and (
-            ((last >> 26) == 18 and not last & 1) or
-            ((last >> 26) == 19 and bits(last, 21, 30) in (16, 528) and bits(last, 6, 10) & 0x14 == 0x14 and not last & 1))
-        if not leaves and fn.end in self.entries:
-            lines.append(f'  f_{fn.end:08x}(c);')
+        nxt = self.falls_into(fn)
+        if P: lines.append('  ' + fall)
+        if nxt: lines.append(f'  f_{nxt:08x}({"C" if P else "c"});')
         lines.append('  return;')
-        if fn.has_bctr:
+        if fn.has_bctr and not P:
             lines.append(' jump_ctr: ' + ('GM_BARRIER(); ' if self.gm else '') + 'switch ((uint32_t)c->ctr) {')
             lines.extend(f'  case 0x{addr:x}: goto L_{addr:08x};' for addr, _ in body)
             lines.append(f'  default: dispatch(c, (uint32_t)c->ctr, 0x{fn.entry:x}); return; }}')
@@ -685,6 +721,7 @@ def main():
     # table start. Their targets become entries: once the function is split
     # (by the bl targets above), a case can land in a later piece, which the bctr then reaches through dispatch()
     # (e.g. 0x9A3E88 in the PlayerConnect code, only run online).
+    tables = {}
     for pc in range(TEXT_LO, TEXT_HI, 4):
         if img.u32(pc) != 0x4E800420:
             continue
@@ -695,7 +732,7 @@ def main():
                 break
             targets.append((base + v) & 0xFFFFFFFF)
         if len(targets) >= 2:
-            extra.update(t for t in targets if TEXT_LO <= t < TEXT_HI)
+            tables[pc] = sorted({t for t in targets if TEXT_LO <= t < TEXT_HI}); extra.update(tables[pc])
     names = dict(ghidra)
     for a in extra - set(ghidra):
         names[a] = f'sub_{a:08x}'
@@ -793,9 +830,14 @@ def main():
 
     write_if_changed('decls.h', '#pragma once\n#include "runtime.h"\n' +
                      ''.join(f'void f_{a:08x}(ctx_t *c);\n' for a in order))
-    write_if_changed('gm.h', GM_H)
+    write_if_changed('gm.h', GM_H + (ppu_regs.HELPERS if tr.program else ''))
     per_file = 600
     names_out = set()
+    if tr.program:
+        # code addresses in the data segment and the entry point: what the game can call through pointers
+        tr.tables = tables; ppu_regs.TOC[:] = toc_value, img.u32, tr.regs == 'poison'
+        pointed = set(extra) - {t for cs in calls.values() for t in cs}
+        tr.analyse([Fn(a, end_of[a], names[a]) for a in order], pointed)
     for i in range(0, len(order), per_file):
         name = f'recomp_{i // per_file:03d}.c'
         names_out.add(name)
@@ -807,6 +849,7 @@ def main():
     write_if_changed('fn_table.c', '#include "decls.h"\n\nconst fn_entry_t fn_table[] = {\n' +
                      ''.join(f'  {{0x{a:x}, f_{a:08x}}},\n' for a in order) +
                      f'}};\nconst unsigned fn_table_count = {len(order)};\n')
+    if tr.program: print('  functions, registers saved before calls, reloaded after:', *tr.program.stat)
     print(f'{len(names_out)} source files; changed: {written or "none"}; {len(tr.hooks)} hooks')
     print(f'{len(order)} functions recompiled ({sum(1 for a in order if lo <= a < hi)} in range, '
           f'{len(order) - sum(1 for a in order if lo <= a < hi)} pulled in by calls)')

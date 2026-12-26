@@ -1429,6 +1429,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     VkShaderModule ps = get_ps(fp_addr, fp_prog, nfp, ctl, dims, &nconst);
     if (!vs || !ps) { if (rsxc_sh_skip) { PLAT_ATOMIC_INC(&rsx_gpu_sh_skipped); return 1; }
         if (!vs) rsx_gpu_skip_vs++; else rsx_gpu_skip_ps++; droplog(!vs ? "no VS" : "no PS", prim, nelems, 0); return 1; }
+    if (!elems) elems = rsx_ix_elems();
     int tp; uint32_t count = rsxc_to_list(prim, elems, nelems, &tp);
     const uint32_t *tri_idx = rsxc_idx;
     if (!count) { droplog("no elements", prim, nelems, 0); return 1; }

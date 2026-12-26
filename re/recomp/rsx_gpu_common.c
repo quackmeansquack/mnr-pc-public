@@ -492,6 +492,7 @@ void rsxc_state(rsxc_state_t *st, uint32_t fmt0) {
 
 /* ------------------------------------------------------------------ primitives */
 uint32_t *rsxc_idx; static uint32_t idx_cap;
+rsxc_ix_t *rsxc_ix_slot(uint64_t key) { static rsxc_ix_t t[16384]; return &t[key & 16383]; }
 uint32_t rsxc_to_list(unsigned prim, const uint32_t *e, uint32_t n, int *topo) {
     uint32_t need = n * 3 + 6;
     if (need > idx_cap) { idx_cap = need * 2; rsxc_idx = realloc(rsxc_idx, idx_cap * 4); }

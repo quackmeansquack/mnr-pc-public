@@ -50,6 +50,13 @@ int rsx_gpu_init(void *window);
  * index buffer, unbased), all other state from rsx_reg(0, ..) (REG) as rsx.c holds it now. Returns 1 = handled (drawn,
  * or deliberately dropped), 0 = no backend (the caller does nothing else). Must not keep elems after returning. */
 int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems);
+/* elems NULL: the draw's indices are one run of guest memory that nothing has read yet (rsx_render.c). rsx_ix_key names the run by
+ * its contents, so a backend that still has the same run on the card doesn't have to read, convert and copy it again (nearly all
+ * of a race's indices are the same every frame); rsx_ix_elems reads it (nelems of them). */
+uint64_t rsx_ix_key(unsigned prim);
+const uint32_t *rsx_ix_elems(void);
+typedef struct { uint64_t key, pos, off; uint32_t count, lo, hi; int tp; } rsxc_ix_t;   /* a run on the card: pos = the backend's mark of when, off = where */
+rsxc_ix_t *rsxc_ix_slot(uint64_t key);
 
 /* CLEAR_SURFACE: mask bit 0 depth, 1 stencil, 4..7 R G B A (per channel), into the bound surfaces with the clip/scissor
  * rectangle (rsxc_targets). Values from REG 0x1D90 (colour, A8R8G8B8) and 0x1D8C (depth/stencil). 1 = handled. */

@@ -666,6 +666,10 @@ static int profiler_thread(void *p) {
     DWORD last = plat_tick_ms32();
     const char *only = getenv("MNR_PROFILE_THREAD");   /* sample only threads whose name contains this */
     int unwind = getenv("MNR_PROFILE_UNWIND") != NULL; /* attribute out-of-exe samples to their caller in mnr.exe */
+    /* a thread stopped while it holds the loader lock (the graphics driver being loaded) would hang the module lookup
+     * below, and with it the game: sampling starts with the race. MNR_PROFILE_BOOT=1: at once */
+    if (!getenv("MNR_PROFILE_BOOT")) while (!race_began) plat_sleep_ms(50);
+    last = plat_tick_ms32();
     for (;;) {
         plat_sleep_ms(1);
         for (long t = 0; t < treg_count && t < 128; t++) {
@@ -1393,6 +1397,21 @@ static void gcm_cp_report(void) {
 /* MNR_FRAMELOG=<file> (debug, Windows): one line for each frame of a race: time, frame time, draws, what the command processor
  * did with it (ms: working, idle, waiting for SPU jobs, for a semaphore, pacing + present) and each guest thread's CPU time
  * (ms, from its cycle counter: thread times are too coarse for one frame) */
+/* MNR_AB=<what>[,<s>] (benchmarks): switches one option on and off every <s> seconds (2) during a race and ends each line of
+ * MNR_FRAMELOG with A (off) or B (on). Both sides see the same race, so small differences show that whole races hide.
+ * native: spu_native.h; ixcache: indices kept on the card; vmirror: vertices kept on the card */
+static int ab_side;
+static int ab_opt = -1; static double ab_secs = 2;
+static void ab_flip(void) {
+    if (ab_opt < 0) {
+        static const char *const name[] = {"", "native", "ixcache", "vmirror"}; const char *e = getenv("MNR_AB"); ab_opt = 0;
+        if (e) { size_t l = strcspn(e, ","); for (int i = 1; i < 4; i++) if (strlen(name[i]) == l && !strncmp(e, name[i], l)) ab_opt = i; if (e[l]) ab_secs = atof(e + l + 1); }
+    }
+    if (ab_opt <= 0) return;
+    int on = (int)(plat_seconds() / ab_secs) & 1, was = ab_side != 0; if (on == was) return;
+    ab_side = on;
+    extern int spu_native_on, rsx_ix_on, rsx_vm_on; *(ab_opt == 1 ? &spu_native_on : ab_opt == 2 ? &rsx_ix_on : &rsx_vm_on) = on;
+}
 static double fl_idle, fl_spu, fl_sem, fl_flip; static long fl_draws; static int fl_on = -1;
 #define FL_ADD(v, a, b) do { if (fl_on > 0) (v) += (double)((b) - (a)); } while (0)
 static void framelog_flip(void) {
@@ -1414,8 +1433,9 @@ static void framelog_flip(void) {
             double v = cy[i] && c > cy[i] ? (double)(c - cy[i]) / permsc : 0; cy[i] = c;
             if (v >= 0.05) fprintf(f, " %d:%.2f", i, v);
         }
-        fprintf(f, "\n");
+        fprintf(f, ab_opt > 0 ? ab_side ? " B\n" : " A\n" : "\n");
     } else qs = q;
+    ab_flip();
     q0 = q; tsc0 = tsc; fl_idle = fl_spu = fl_sem = fl_flip = 0; fl_draws = 0;
 #endif
 }

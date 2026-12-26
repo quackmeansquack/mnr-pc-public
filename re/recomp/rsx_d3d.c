@@ -206,7 +206,7 @@ static ID3D11PixelShader *get_ps(uint32_t fp_addr, const fp_insn_t *prog, int n,
 
 /* ------------------------------------------------------------------ buffers */
 static ID3D11Buffer *cb_vpc, *cb_draw, *cb_fpc, *cb_fpd;
-static ID3D11Buffer *vbuf, *ebuf; static uint32_t vbuf_size, ebuf_size, vbuf_pos, ebuf_pos;
+static ID3D11Buffer *vbuf, *ebuf; static uint32_t vbuf_size, ebuf_size, ebuf_pos;
 static int ds_valid;   /* the draw path's cached pipeline bindings (shaders, buffers, textures) are what the context has */
 static ID3D11ShaderResourceView *vbuf_srv;
 
@@ -233,39 +233,113 @@ static uint32_t ring_put(ID3D11Buffer *b, uint32_t *pos, uint32_t size, const vo
     *pos = off + n;
     return off;
 }
-/* the same, for a caller that fills the space itself: returns where to write (unmap with ring_unmap), NULL on failure */
-static uint32_t vbuf_lap;   /* +1 whenever the vertex ring's contents are discarded (vertex cache entries die) */
-static uint8_t *ring_map(ID3D11Buffer *b, uint32_t *pos, uint32_t size, uint32_t n, uint32_t align, uint32_t *off_out) {
-    uint32_t off = (*pos + align - 1) / align * align;
-    D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
-    if (off + n > size) { off = 0; mode = D3D11_MAP_WRITE_DISCARD; vbuf_lap++; }
-    D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)b, 0, mode, 0, &m))) return NULL;
-    *pos = off + n; *off_out = off;
-    return (uint8_t *)m.pData + off;
+/* ---- vertex bytes (one raw buffer, never discarded). First part: a mirror of the console's video memory, byte for byte,
+ * brought up to date a 4 KB page at a time; big tracks draw ~150 MB of vertices a frame, nearly all of it never changing,
+ * and a ring that keeps what was drawn before was full, and started again, every six frames. Second part: a ring for data
+ * in main memory and data written lately. The card may still be reading a frame or more behind, so both know the frame
+ * that used a piece last (vb_frame) and the last one the card has finished (vb_done). */
+#define VB_LOCAL (160u << 20)   /* mirrored: the top of video memory, where the game keeps its vertices (416-462 MB; a raw view holds 512 MB in all) */
+#define VB_BASE  (0xC0000000u + RSX_LOCAL_BYTES - VB_LOCAL)
+#define VB_SEG  (8u << 20)
+#define VB_NSEGMAX 64
+int rsx_vm_on = 1;   /* the mirror in use (MNR_VMIRROR=0, MNR_AB=vmirror) */
+static uint32_t vb_mirror, vb_rsize;   /* bytes of the mirror (0: none) and of the ring behind it */
+static uint64_t vb_abs, vb_claim;      /* the ring's position and the end of what it may write to, counted on without wrapping */
+static uint32_t vb_frame = 1, vb_done, vb_seg_used[VB_NSEGMAX];
+static struct { uint32_t gen, used; } *vb_page;   /* per mirrored page: write generation it holds + 1 (0: nothing yet), last frame that drew from it */
+static ID3D11Query *vb_q[16], *vb_qnow;
+static uint8_t *vb_shadow; static long vb_checked, vb_wrong;   /* MNR_VMVERIFY=1: what the mirror holds, compared with the console's memory at every use */
+static void vb_poll(void) {   /* which frames has the card finished? */
+    while (vb_done + 1 < vb_frame) {
+        uint32_t f = vb_done + 1; BOOL d = 0;
+        if (f + 16 >= vb_frame && vb_q[f & 15] && ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)vb_q[f & 15], &d, sizeof d, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_FALSE) break;
+        vb_done = f;
+    }
 }
-static void ring_unmap(ID3D11Buffer *b) { ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)b, 0); }
-static double vst_put, vst_why[4]; static uint32_t vst_lap;   /* MNR_VSTAT: bytes copied into the ring; why: another run or none in the slot, ring wrapped, written, written lately */
-typedef struct { uint32_t addr, size, off, lap; uint64_t gen, sample; } vc_t;
+static void vb_wait(uint32_t f) {   /* until the card is done with frame f */
+    if (f <= vb_done) return;
+    vb_poll(); if (f <= vb_done) return;
+    ID3D11Query **q = &vb_q[f & 15]; BOOL d = 0;
+    if (f >= vb_frame) {   /* this very frame: everything sent so far */
+        D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0}; q = &vb_qnow;
+        if (!*q && FAILED(ID3D11Device_CreateQuery(dev, &qd, q))) { *q = NULL; return; }
+        ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)*q);
+    }
+    if ((f >= vb_frame || f + 16 >= vb_frame) && *q) while (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)*q, &d, sizeof d, 0) == S_FALSE) SwitchToThread();
+    if (f < vb_frame) vb_done = f;
+}
+static void vb_frame_end(void) {   /* once per present */
+    ID3D11Query **q = &vb_q[vb_frame & 15];
+    if (vb_frame > 16) vb_wait(vb_frame - 16);
+    if (!*q) { D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0}; if (FAILED(ID3D11Device_CreateQuery(dev, &qd, q))) *q = NULL; }
+    if (*q) ID3D11DeviceContext_End(ctx, (ID3D11Asynchronous *)*q);
+    vb_frame++; vb_poll();
+}
+static void vb_use(uint64_t at, uint32_t n) { for (uint64_t a = at / VB_SEG; a <= (at + n - 1) / VB_SEG; a++) vb_seg_used[a % (vb_rsize / VB_SEG)] = vb_frame; }
+static uint64_t vb_alloc(uint32_t n) {   /* room for n bytes in the ring: its position (offset in the buffer: vb_off) */
+    uint64_t at = (vb_abs + 15) & ~15ull;
+    if (at % vb_rsize + n > vb_rsize) at += vb_rsize - at % vb_rsize;
+    while (vb_claim < at + n) { uint32_t *u = &vb_seg_used[vb_claim / VB_SEG % (vb_rsize / VB_SEG)]; if (*u) vb_wait(*u); *u = 0; vb_claim += VB_SEG; }
+    vb_abs = at + n; return at;
+}
+static uint32_t vb_off(uint64_t at) { return vb_mirror + (uint32_t)(at % vb_rsize); }
+static double vst_bin[16], vst_busy; static double vst_put, vst_mir, vst_mirput, vst_why[4]; static uint64_t vst_abs;   /* MNR_VSTAT: bytes copied; why: another run or none in the slot, overwritten in the ring, written, written lately */
+typedef struct { uint32_t addr, size; uint64_t at, gen, sample; } vc_t;
 static vc_t vcache[16384];
 static unsigned vc_slot(uint32_t addr, uint32_t size) { return ((addr >> 4) ^ (addr >> 17) ^ size * 2654435761u) & 16383; }
-static void ensure_vbuf(uint32_t size) {
-    if (size <= vbuf_size / 2) return;
-    if (vbuf) { ID3D11ShaderResourceView_Release(vbuf_srv); ID3D11Buffer_Release(vbuf); }
-    /* 256 MB: the vertex cache keeps unchanged vertex data in the ring until it wraps (a race draws ~35 MB a frame,
-     * ~30 MB of it unchanged), so a bigger ring means fewer re-uploads; 64 MB if the driver won't give that much */
-    vbuf_size = size * 2 < (256u << 20) ? (256u << 20) : (size * 2 + 0xFFFFF) & ~0xFFFFFu; vbuf_pos = 0; vbuf_lap++;
-    D3D11_BUFFER_DESC d = {vbuf_size, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
-    if (FAILED(ID3D11Device_CreateBuffer(dev, &d, NULL, &vbuf)) && size * 2 < (64u << 20)) { vbuf_size = d.ByteWidth = 64u << 20; ID3D11Device_CreateBuffer(dev, &d, NULL, &vbuf); }
+static int make_vbuf(uint32_t n) {
+    D3D11_BUFFER_DESC d = {n, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0};
     D3D11_SHADER_RESOURCE_VIEW_DESC v = {0};
     v.Format = DXGI_FORMAT_R32_TYPELESS; v.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
-    v.BufferEx.FirstElement = 0; v.BufferEx.NumElements = vbuf_size / 4; v.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
-    ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)vbuf, &v, &vbuf_srv);
+    v.BufferEx.FirstElement = 0; v.BufferEx.NumElements = n / 4; v.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+    if (FAILED(ID3D11Device_CreateBuffer(dev, &d, NULL, &vbuf))) { vbuf = NULL; return 0; }
+    if (FAILED(ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)vbuf, &v, &vbuf_srv))) { ID3D11Buffer_Release(vbuf); vbuf = NULL; vbuf_srv = NULL; return 0; }
+    vbuf_size = n; return 1;
 }
+static void ensure_vbuf(uint32_t size) {
+    if (vbuf && size <= vb_rsize / 2) return;
+    if (vbuf) { ID3D11ShaderResourceView_Release(vbuf_srv); ID3D11Buffer_Release(vbuf); vbuf = NULL; vbuf_srv = NULL; }
+    static int want = -1; if (want < 0) { const char *e = getenv("MNR_VMIRROR"); want = !(e && *e == '0'); }
+    uint32_t ring = size <= (64u << 20) ? 256u << 20 : (size * 4 + VB_SEG - 1) / VB_SEG * VB_SEG;   /* (a view holds 512 MB at most) */
+    if (ring > VB_NSEGMAX * VB_SEG) ring = VB_NSEGMAX * VB_SEG;
+    vb_mirror = want && ring <= (512u << 20) - VB_LOCAL ? VB_LOCAL : 0;
+    if (vb_mirror && !vb_page) { vb_page = calloc(VB_LOCAL >> 12, sizeof *vb_page); if (!vb_page) vb_mirror = 0; }
+    if (vb_mirror && !vb_shadow && getenv("MNR_VMVERIFY")) vb_shadow = malloc(VB_LOCAL);
+    if (vb_mirror && !make_vbuf(vb_mirror + ring)) vb_mirror = 0;   /* a card with little memory: the ring alone */
+    while (!vbuf && !make_vbuf(ring) && ring / 2 >= size * 2 && ring > (32u << 20)) ring /= 2;
+    vb_rsize = ring; vb_abs = vb_claim = 0; memset(vb_seg_used, 0, sizeof vb_seg_used); memset(vcache, 0, sizeof vcache);
+    if (vb_page) memset(vb_page, 0, (VB_LOCAL >> 12) * sizeof *vb_page);
+    printf("[d3d] vertex buffer: %u MB ring%s\n", ring >> 20, vb_mirror ? ", video memory mirrored" : "");
+}
+/* the run [addr, addr + size) of video memory from the mirror: its offset; or -1 when it must be copied into the ring (a page
+ * to bring up to date is still being read by the card). m: the mapped buffer, mapped here when a page is written. */
+static int64_t vb_from_mirror(uint32_t addr, uint32_t size, uint8_t **m) {
+    uint32_t o = addr - VB_BASE, p0 = o >> 12, p1 = (o + size - 1) >> 12, stale = 0;
+    for (uint32_t p = p0; p <= p1; p++) if (vb_page[p].gen != rsx_page_gen((VB_BASE >> 12) + p) + 1) { stale = 1; if (vb_page[p].used > vb_done) { vst_busy += size; return -1; } }
+    if (stale) {
+        if (!*m) { D3D11_MAPPED_SUBRESOURCE r; if (FAILED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf, 0, D3D11_MAP_WRITE_NO_OVERWRITE, 0, &r))) return -1; *m = r.pData; }
+        for (uint32_t p = p0; p <= p1; p++) {
+            uint32_t g = rsx_page_gen((VB_BASE >> 12) + p) + 1; if (vb_page[p].gen == g) continue;
+            memcpy(*m + ((size_t)p << 12), gp(VB_BASE + (p << 12)), 4096); vb_page[p].gen = g;
+            if (vb_shadow) memcpy(vb_shadow + ((size_t)p << 12), gp(VB_BASE + (p << 12)), 4096); vst_mirput += 4096;
+        }
+    }
+    for (uint32_t p = p0; p <= p1; p++) vb_page[p].used = vb_frame;
+    if (vb_shadow) {
+        vb_checked++;
+        if (memcmp(vb_shadow + o, gp(addr), size) && vb_wrong++ < 40) {
+            uint32_t i = 0; while (vb_shadow[o + i] == *gp(addr + i)) i++;
+            printf("[vmverify] flip %ld: 0x%08x + %u of %u differs (page generation %u)\n", rsx_flips, addr, i, size, rsx_page_gen((addr + i) >> 12));
+        }
+        if (vb_checked % 200000 == 0) printf("[vmverify] %ld uses checked, %ld differed\n", vb_checked, vb_wrong);
+    }
+    vst_mir += size; return o;
+}
+static uint64_t ebuf_lap = 1; static long ixs_hit, ixs_miss, ixs_read;
 static void ensure_ebuf(uint32_t count) {
     if (count * 4 <= ebuf_size / 2) return;
     if (ebuf) ID3D11Buffer_Release(ebuf);
-    ebuf_size = count * 8 < (32u << 20) ? (32u << 20) : (count * 8 + 0xFFFFF) & ~0xFFFFFu; ebuf_pos = 0;
+    ebuf_size = count * 8 < (32u << 20) ? (32u << 20) : (count * 8 + 0xFFFFF) & ~0xFFFFFu; ebuf_pos = 0; ebuf_lap++;
     D3D11_BUFFER_DESC d = {ebuf_size, D3D11_USAGE_DYNAMIC, D3D11_BIND_INDEX_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0};
     ID3D11Device_CreateBuffer(dev, &d, NULL, &ebuf);
     ds_valid = 0;   /* (bound with the draw path's other buffers) */
@@ -1386,12 +1460,13 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         if (!vs) rsx_gpu_skip_vs++; else rsx_gpu_skip_ps++; droplog(!vs ? "no VS" : "no PS", prim, nelems, 0); return 1; }
 
     /* elements -> list; index range for vertex upload */
-    int tp; uint32_t count = rsxc_to_list(prim, elems, nelems, &tp);
+    int tp; uint32_t count, lo = 0xFFFFFFFF, hi = 0; const uint32_t *tri_idx = NULL;
+    uint64_t ikey = elems ? 0 : rsx_ix_key(prim); rsxc_ix_t *ix = ikey ? rsxc_ix_slot(ikey) : NULL;
+    int ixhit = ix && ix->key == ikey && ix->pos == ebuf_lap;   /* (the ring's contents go when it wraps) */
+    if (ixhit) { count = ix->count; lo = ix->lo; hi = ix->hi; tp = ix->tp; ixs_hit++; }
+    else { if (ix) { ixs_miss++; elems = rsx_ix_elems(); } else ixs_read++; count = rsxc_to_list(prim, elems, nelems, &tp); tri_idx = rsxc_idx; rsxc_idx_range(tri_idx, count, &lo, &hi); }
     D3D11_PRIMITIVE_TOPOLOGY topo = topo_d3d[tp];
-    const uint32_t *tri_idx = rsxc_idx;
     if (!count) { droplog("no elements", prim, nelems, 0); return 1; }
-    uint32_t lo = 0xFFFFFFFF, hi = 0;
-    rsxc_idx_range(tri_idx, count, &lo, &hi);
     if (hi - lo > 4u << 20) { droplog("index range", prim, nelems, hi - lo); return 1; }
 
     draw_cb_t dc; rsxc_vtx_t vl;
@@ -1420,7 +1495,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
         printf("[zq]   attr0 fmt 0x%08x at 0x%08x:", f, span[0].addr);
         for (uint32_t v = lo; v <= hi && v < lo + 4; v++) { printf(" ("); for (int k = 0; k < 4; k++) printf("%g ", u2f(ld_u32(span[0].addr + (v - lo) * stride + 4 * k))); printf(")"); }
         printf("  VP c[0..3] row0 (%g %g %g %g)\n", u2f(rsx_vpc[0][0]), u2f(rsx_vpc[0][1]), u2f(rsx_vpc[0][2]), u2f(rsx_vpc[0][3])); } }
-    ensure_vbuf(total + 16);
+    ensure_vbuf(total + 16); if (!vbuf) return 1;
     {   /* MNR_VSTAT=1 (debug): per 300 flips, vertex bytes copied: all, from RSX local memory, unchanged for 2+ scans */
         static int on = -1; if (on < 0) on = getenv("MNR_VSTAT") != NULL;
         if (on) {
@@ -1432,8 +1507,9 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
             if (rsx_flips - f0 >= 300) { double n = (double)(rsx_flips - f0);
                 printf("[vstat] per frame: %ld draws, %.1f MB vertex data, %.1f MB from local memory, %.1f MB unchanged 2+ scans (%.1f MB of it local)\n",
                        (long)(draws / n), all / n / 1e6, loc / n / 1e6, stable / n / 1e6, stable_loc / n / 1e6);
-                printf("[vstat]   copied %.2f MB a frame (not cached %.2f, ring wrapped %.2f, changed %.2f, changed lately %.2f), %u wraps\n", vst_put / n / 1e6, vst_why[0] / n / 1e6, vst_why[1] / n / 1e6, vst_why[2] / n / 1e6, vst_why[3] / n / 1e6, vbuf_lap - vst_lap);
-                vst_put = 0; memset(vst_why, 0, sizeof vst_why); vst_lap = vbuf_lap;
+                printf("[vstat]   copied %.2f MB a frame (not cached %.2f, ring wrapped %.2f, changed %.2f, changed lately %.2f), %.1f wraps; %.1f MB from the mirror, %.2f MB of pages updated, %.2f MB still being read; by 32 MB of video memory:", vst_put / n / 1e6, vst_why[0] / n / 1e6, vst_why[1] / n / 1e6, vst_why[2] / n / 1e6, vst_why[3] / n / 1e6, (double)(vb_abs - vst_abs) / vb_rsize, vst_mir / n / 1e6, vst_mirput / n / 1e6, vst_busy / n / 1e6);
+                for (int i = 0; i < 16; i++) printf(" %.1f", vst_bin[i] / n / 1e6); printf("\n"); memset(vst_bin, 0, sizeof vst_bin); vst_busy = 0;
+                vst_put = vst_mir = vst_mirput = 0; memset(vst_why, 0, sizeof vst_why); vst_abs = vb_abs;
                 all = loc = stable = stable_loc = 0; draws = 0; f0 = rsx_flips; }
         }
     }
@@ -1445,35 +1521,47 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     uint32_t gabs[16], gnew[16], newtotal = 0; uint64_t gg[16], gs[16]; int need[16];
     {   static int off = -1, main_off; if (off < 0) { const char *e = getenv("MNR_NO_VCACHE"); off = e && *e != '2'; main_off = e != NULL; }   /* =2: only for main memory */
         uint64_t old = off || wrote_back ? UINT64_MAX : rsx_ww_gen_after(rsx_ww_scans() - 3);
+        uint8_t *m = NULL;
         for (int k = 0; k < ngrp; k++) {
             need[k] = 1; gg[k] = UINT64_MAX;
-            if (old != UINT64_MAX && (grp[k].addr >= 0xC0000000u || (grp[k].size >= 1024 && !main_off))) {   /* (small runs in main memory: copied) */
-                uint64_t g = rsx_range_gen_vtx(grp[k].addr, grp[k].size, &gs[k]); vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)];
-                if (e->addr == grp[k].addr && e->size == grp[k].size && e->lap == vbuf_lap && e->gen == g && e->sample == gs[k] && g < old) { gabs[k] = e->off; need[k] = 0; }
-                else vst_why[e->addr != grp[k].addr || e->size != grp[k].size ? 0 : e->lap != vbuf_lap ? 1 : e->gen != g || e->sample != gs[k] ? 2 : 3] += grp[k].size;
+            int local = grp[k].addr >= 0xC0000000u; if (local) vst_bin[(grp[k].addr - 0xC0000000u) >> 25 & 15] += grp[k].size;
+            if (old != UINT64_MAX && grp[k].size && (local || (grp[k].size >= 1024 && !main_off))) {   /* (small runs in main memory: copied) */
+                uint64_t g = rsx_range_gen_vtx(grp[k].addr, grp[k].size, &gs[k]);
+                if (g < old && local && vb_mirror && rsx_vm_on && grp[k].addr >= VB_BASE && (uint64_t)grp[k].addr + grp[k].size <= (uint64_t)VB_BASE + VB_LOCAL) {
+                    int64_t o = vb_from_mirror(grp[k].addr, grp[k].size, &m);
+                    if (o >= 0) { gabs[k] = (uint32_t)o; need[k] = 0; continue; }
+                }
+                vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)];
+                int same = e->addr == grp[k].addr && e->size == grp[k].size, kept = same && e->at + vb_rsize >= vb_claim + 2ull * total + VB_SEG;   /* (nor overwritten by what this draw adds) */
+                if (kept && e->gen == g && e->sample == gs[k] && g < old) { gabs[k] = vb_off(e->at); vb_use(e->at, grp[k].size); need[k] = 0; }
+                else vst_why[!same ? 0 : !kept ? 1 : e->gen != g || e->sample != gs[k] ? 2 : 3] += grp[k].size;
                 gg[k] = g;
             }
             if (need[k]) { gnew[k] = newtotal; newtotal += (grp[k].size + 3) & ~3u; }
         }
-        uint32_t at = (vbuf_pos + 15) & ~15u;
-        if (newtotal && at + newtotal + 4 > vbuf_size) {   /* this upload wraps the ring: what it reuses goes too */
-            newtotal = 0; for (int k = 0; k < ngrp; k++) { need[k] = 1; gnew[k] = newtotal; newtotal += (grp[k].size + 3) & ~3u; }
-        }
         vst_put += newtotal;
         if (newtotal) {
-            uint32_t voff = 0; uint8_t *dst = ring_map(vbuf, &vbuf_pos, vbuf_size, newtotal + 4, 16, &voff);
-            if (dst) {
-                for (int k = 0; k < ngrp; k++) if (need[k]) {
-                    memcpy(dst + gnew[k], gp(grp[k].addr), grp[k].size); gabs[k] = voff + gnew[k];
-                    if (gg[k] != UINT64_MAX) { vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)]; e->addr = grp[k].addr; e->size = grp[k].size; e->lap = vbuf_lap; e->gen = gg[k]; e->sample = gs[k]; e->off = gabs[k]; }
-                }
-                ring_unmap(vbuf);
-            } else for (int k = 0; k < ngrp; k++) if (need[k]) gabs[k] = 0;
+            uint64_t at = vb_alloc(newtotal + 4);
+            if (!m) { D3D11_MAPPED_SUBRESOURCE r; if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)vbuf, 0, D3D11_MAP_WRITE_NO_OVERWRITE, 0, &r))) m = r.pData; }
+            for (int k = 0; k < ngrp; k++) if (need[k]) {
+                if (!m) { gabs[k] = 0; continue; }
+                gabs[k] = vb_off(at + gnew[k]); memcpy(m + gabs[k], gp(grp[k].addr), grp[k].size);
+                if (gg[k] != UINT64_MAX) { vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)]; e->addr = grp[k].addr; e->size = grp[k].size; e->gen = gg[k]; e->sample = gs[k]; e->at = at + gnew[k]; }
+            }
+            vb_use(at, newtotal + 4);
         }
+        if (m) ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)vbuf, 0);
     }
     for (int a = 0; a < 16; a++) if (dc.afmt[a][3]) dc.abase[a][0] += (int32_t)(gabs[gidx[a]] - grp[gidx[a]].off);
-    ensure_ebuf(count);
-    uint32_t eoff = ring_put(ebuf, &ebuf_pos, ebuf_size, tri_idx, count * 4, 4);
+    uint32_t eoff;
+    if (ixhit) eoff = (uint32_t)ix->off;
+    else {
+        ensure_ebuf(count);
+        uint32_t was = ebuf_pos; eoff = ring_put(ebuf, &ebuf_pos, ebuf_size, tri_idx, count * 4, 4); if (ebuf_pos <= was) ebuf_lap++;
+        if (ix) *ix = (rsxc_ix_t){ikey, ebuf_lap, eoff, count, lo, hi, tp};
+    }
+    { static int on = -1; static long f0; if (on < 0) on = getenv("MNR_VSTAT") != NULL; if (on && rsx_flips - f0 >= 300) { double n = (double)(rsx_flips - f0); f0 = rsx_flips;
+        printf("[ixcache] per frame: %.0f draws reused their indices, %.0f sent, %.0f not one run; %llu laps\n", ixs_hit / n, ixs_miss / n, ixs_read / n, (unsigned long long)ebuf_lap); ixs_hit = ixs_miss = ixs_read = 0; } }
 
     for (int k = 0; k < 4; k++) {
         dc.vscale[k] = u2f(REG(0x0A30 + 4 * k)) * (k == 0 ? rt.aax : k == 1 ? rt.aay : 1);
@@ -2543,7 +2631,7 @@ void rsx_gpu_present(uint32_t buffer) {
     {   LARGE_INTEGER f, a, b; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&a);
         IDXGISwapChain_Present(swap, 0, 0);
         QueryPerformanceCounter(&b); rsx_gpu_present_ms += (double)(b.QuadPart - a.QuadPart) * 1000.0 / f.QuadPart; }
-    gpu_timing_flip(); gpu_stats_flip();
+    vb_frame_end(); gpu_timing_flip(); gpu_stats_flip();
     if (rsxc_dynres()) {   /* (rsx_gpu_common.c) */
         static ID3D11Query *q[4]; static unsigned k; BOOL done = TRUE; int late = 0;
         if (!q[0]) { D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0}; for (int i = 0; i < 4; i++) if (FAILED(ID3D11Device_CreateQuery(dev, &qd, &q[i]))) q[i] = NULL; }
