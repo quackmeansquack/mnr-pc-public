@@ -242,7 +242,7 @@ static uint32_t ring_put(ID3D11Buffer *b, uint32_t *pos, uint32_t size, const vo
 #define VB_BASE  (0xC0000000u + RSX_LOCAL_BYTES - VB_LOCAL)
 #define VB_SEG  (8u << 20)
 #define VB_NSEGMAX 64
-int rsx_vm_on = 1;   /* the mirror in use (MNR_VMIRROR=0, MNR_AB=vmirror) */
+extern int rsx_vm_on;   /* the mirror in use (MNR_VMIRROR=0, MNR_AB=vmirror) */
 static uint32_t vb_mirror, vb_rsize;   /* bytes of the mirror (0: none) and of the ring behind it */
 static uint64_t vb_abs, vb_claim;      /* the ring's position and the end of what it may write to, counted on without wrapping */
 static uint32_t vb_frame = 1, vb_done, vb_seg_used[VB_NSEGMAX];

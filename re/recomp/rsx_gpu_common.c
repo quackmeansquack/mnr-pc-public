@@ -492,6 +492,7 @@ void rsxc_state(rsxc_state_t *st, uint32_t fmt0) {
 
 /* ------------------------------------------------------------------ primitives */
 uint32_t *rsxc_idx; static uint32_t idx_cap;
+int rsx_vm_on = 1;   /* Direct3D's vertex mirror (rsx_d3d.c); here because host.c's MNR_AB names it on every system */
 rsxc_ix_t *rsxc_ix_slot(uint64_t key) { static rsxc_ix_t t[16384]; return &t[key & 16383]; }
 uint32_t rsxc_to_list(unsigned prim, const uint32_t *e, uint32_t n, int *topo) {
     uint32_t need = n * 3 + 6;
