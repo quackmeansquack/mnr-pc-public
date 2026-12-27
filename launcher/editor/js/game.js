@@ -22,10 +22,10 @@ export class Game {
     for (const p of this.parts) { this.byId.set(p.id, p); this.byName.set(p.name, p); }
     this.byChunk = new Map(this.parts.map(p => [hashU(p.name + '_CHUNK'), p])); this.byChunk.set(GATE.id, { name: GATE.name, a: { Model: GATE.name } });
     this.pieces = new Pieces(this.parts); this.themes = [1, 2, 3, 4, 5, 6, 7].filter(t => have.has('THEME0' + t));
-    say('Reading the ground brushes'); const [perm, temp] = await Promise.all([...['PERM', 'TEMP'].map(k => get(`/game/GLOBAL-KART/TEXTUREPACK.${k}.BIN`).catch(() => new Uint8Array())), this.pack('GLOBAL'), this.bin('GLOBAL')]);
-    const g = this.packs.get('GLOBAL').now, b = this.bins.get('GLOBAL').now;
+    say('Reading the ground brushes'); const [perm, temp] = await Promise.all([...['PERM', 'TEMP'].map(k => get(`/game/GLOBAL-KART/TEXTUREPACK.${k}.BIN`).catch(() => new Uint8Array())), this.pack('GLOBAL'), this.bin('GLOBAL'), have.has('THEME05') && this.pack('THEME05')]);
+    const g = this.packs.get('GLOBAL').now, b = this.bins.get('GLOBAL').now, wall = this.packs.get('THEME05')?.now; // (the ground under the Great Wall is the one shape that isn't shared)
     const noise = splitPack(perm, temp), mask = b.index.get(hashU('TERRAINBLEND')); // (the noise pictures of the brushes are with the karts' textures)
-    this.brushes = new Brushes(this.parts, n => readModel(g, hashU(n)), (n, k) => { const u = hashU(n), t = b.index.get(u), o = t ? null : noise.get(u); return t || o ? channel(t || o, t ? b.data : temp, k) : null; }, mask && channel(mask, b.data));
+    this.brushes = new Brushes(this.parts, n => readModel(g, hashU(n)) || wall && readModel(wall, hashU(n)), (n, k) => { const u = hashU(n), t = b.index.get(u), o = t ? null : noise.get(u); return t || o ? channel(t || o, t ? b.data : temp, k) : null; }, mask && channel(mask, b.data));
     say('Sorting the props'); await this.lists(); return this;
   }
   text(k, d) { return this.texts.get(k.toLowerCase()) ?? d; }
