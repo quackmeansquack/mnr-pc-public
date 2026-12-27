@@ -37,7 +37,7 @@ export class Scene {
   // ---- props ----
   props(name, list, y, o = {}) {
     const by = new Map(); for (const p of list) { const k = p.kind || this.g.kind(p.type); if (k) (by.get(k) || by.set(k, []).get(k)).push(p); } const seen = new Set();
-    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m) return this.gl.put(key, [], null); const a = new Float32Array(12 * l.length); l.forEach((p, j) => matrix(a, 12 * j, p, y ? y(p) : p.y, k.group ? q : null)); this.gl.put(key, m.meshes, a, o); });
+    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m) return this.gl.put(key, [], null); const a = new Float32Array(12 * l.length); l.forEach((p, j) => matrix(a, 12 * j, p, y ? y(p) : p.y, k.group ? q : null)); this.gl.put(key, m.meshes, a, /TriggerVolume/.test(k.part.name) ? { ...o, ghost: true, al: .3, shadow: false } : o); }); // (invisible regions are see-through here)
     for (const k of this.gl.sets.keys()) if (k.startsWith(name) && !seen.has(k)) this.gl.put(k, [], null);
   }
   // ---- road ----
