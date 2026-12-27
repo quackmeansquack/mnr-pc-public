@@ -78,7 +78,7 @@ export class Game {
   def(k) { return { name: k.part.name, id: k.id, pieces: k.pieces, values: k.settings.map(s => [s.key, s.def]) }; }
 }
 /** Trees and some others keep only a simple block for collisions under their own name, and what you see under a second one. */
-const solid = x => !/collision/i.test(x.material);
+const solid = x => x.textures.length > 1 || x.textures.length > 0 && !/collision/i.test(x.material); // (collision shapes have no pictures, or one)
 /** A flat stretch of road, 20 m long, for the painted ones. */
 function strip() { const X = 10, Y = 10, n = (X + 1) * (Y + 1), pos = new Float32Array(3 * n), normal = new Float32Array(3 * n), uv = new Float32Array(2 * n), index = []; for (let j = 0, k = 0; j <= Y; j++) for (let i = 0; i <= X; i++, k++) { pos.set([(i / X - .5) * 25, j / Y * 20, .02], 3 * k); normal[3 * k + 2] = 1; uv.set([i / X, j / Y], 2 * k); if (i < X && j < Y) index.push(k, k + 1, k + X + 1, k + 1, k + X + 2, k + X + 1); } return { pos, normal, uv, color: new Uint8Array(4 * n).fill(200), index: new Uint32Array(index) }; }
 const cap = s => s[0] + s.slice(1).toLowerCase().replace('colony', ' Colony').replace('world', ' World').replace('yard', 'yard');

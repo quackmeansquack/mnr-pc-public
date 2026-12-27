@@ -24,7 +24,7 @@ export class Scene {
   /** A model on the card, or null while it is still being read. */
   model(name, pack) {
     const k = pack + '|' + name; let m = this.models.get(k); if (m !== undefined) return m.meshes ? m : null; m = {}; this.models.set(k, m);
-    m.p = this.run(async () => { const q = await this.g.model(name, pack); if (!q) { m.none = true; return m; } const list = []; for (const x of q.meshes) { if (/shadow|collision/i.test(x.material) || !x.index.length) continue; const c = x.textures.find(t => t.slot === COLOUR), t = await this.texture(c && c.id, q.pack); list.push(this.gl.mesh(x, t && t.t, t ? t.cut : 0)); } m.min = q.min; m.max = q.max; m.raw = q; m.meshes = list; this.changed('model'); return m; }).catch(e => { m.none = true; console.warn(name, e); return m; });
+    m.p = this.run(async () => { const q = await this.g.model(name, pack); if (!q) { m.none = true; return m; } const list = []; for (const x of q.meshes) { if (/shadow/i.test(x.material) || /collision/i.test(x.material) && x.textures.length < 2 || !x.index.length) continue; const c = x.textures.find(t => t.slot === COLOUR), t = await this.texture(c && c.id, q.pack); list.push(this.gl.mesh(x, t && t.t, t ? t.cut : 0)); } m.min = q.min; m.max = q.max; m.raw = q; m.meshes = list; this.changed('model'); return m; }).catch(e => { m.none = true; console.warn(name, e); return m; });
     return null;
   }
   /** Size of a prop in its own axes, for picking and for the outline. */
@@ -60,11 +60,11 @@ export class Scene {
   }
   // ---- sky and ground of a theme ----
   async theme(t, size = 1024) {
-    const scale = size / 1024; if (this.pano?.length && this.themeNow === t && this.panoScale !== scale) this.gl.still('pano', this.pano, { shadow: false, dim: .5, scale }); this.panoScale = scale;
+    const scale = size / 1024; if (this.pano?.length && this.themeNow === t && this.panoScale !== scale) this.gl.still('pano', this.pano, { shadow: false, cull: true, dim: .5, scale }); this.panoScale = scale;
     if (this.themeNow === t) return; this.themeNow = t; this.pano = null; const pack = this.g.packOf(t), id = n => hashU(n), first = async l => { for (const n of l) { const x = await this.texture(id(n), pack); if (x) return x; } return null; };
     this.gl.put('pano', [], null); const m = await this.g.model('PanoramaTheme' + t, pack).catch(() => null) || await this.g.model('PANORAMATHEME' + t, pack).catch(() => null), l = []; if (m) for (const x of m.meshes) { const c = x.textures.find(q => q.slot === COLOUR), q = await this.texture(c && c.id, m.pack); l.push(this.gl.mesh(x, q && q.t, q ? q.cut : 0)); }
     const base = await this.g.texture(id('TRN_ColB_T' + t + '_Default'), pack), cliff = await first([`TRN_Cliffs_Thm_${t}_D`, `TRN_CLIFFS_THM${t}_D`]), detail = await this.g.texture(id(`TRN_THEME${t}_DETAILMAP`), pack);
-    if (this.themeNow !== t) return; this.pano = l; if (l.length) this.gl.still('pano', l, { shadow: false, dim: .5, scale: this.panoScale }); this.look = { base: base ? average(base) : null, cliff: cliff && cliff.t, detail: detail && this.gl.texture(detail) }; this.changed('theme');
+    if (this.themeNow !== t) return; this.pano = l; if (l.length) this.gl.still('pano', l, { shadow: false, cull: true, dim: .5, scale: this.panoScale }); this.look = { base: base ? average(base) : null, cliff: cliff && cliff.t, detail: detail && this.gl.texture(detail) }; this.changed('theme');
   }
   // ---- painting ----
   async stamp(id) {
