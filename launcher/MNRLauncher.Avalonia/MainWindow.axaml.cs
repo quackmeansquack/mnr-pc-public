@@ -135,7 +135,16 @@ public partial class MainWindow : Window
 #else
         if (Paths.Installed) NavPlay.IsChecked = true; else NavUpdate.IsChecked = true;   // nothing installed yet: start at the installer
 #endif
-        Closing += (_, _) => { try { Settings.Save(); } catch (Exception) { } };
+        Closing += async (_, e) =>
+        {
+            if (editor?.InUse == true && !closeAnyway && !e.IsProgrammatic)
+            {   // the track editor's window works through the launcher
+                e.Cancel = true;
+                if (!await Dialogs.Confirm("The track editor is still open, and it can't save a track once the launcher is closed.\n\nClose the launcher anyway?", "Track editor", DialogIcon.Warning)) return;
+                closeAnyway = true; Close(); return;
+            }
+            try { Settings.Save(); } catch (Exception) { }
+        };
         if (!shotMode) Opened += async (_, _) =>
         {
 #if PUBLIC_EDITION
@@ -143,6 +152,30 @@ public partial class MainWindow : Window
 #endif
             await CheckForUpdatesQuietly();
         };
+    }
+
+    static TrackEditor? editor;
+    bool closeAnyway;
+    /// <summary>Opens the 3D track editor in a window of its own, on one of the player's tracks or on its start screen.</summary>
+    public static async Task OpenTrackEditor(string? track = null)
+    {
+        if (!Paths.Installed) { await Dialogs.Message("The track editor builds with the parts in your copy of the game. Finish Setup first.", "Track editor", DialogIcon.Information); return; }
+        try
+        {
+            editor ??= new TrackEditor(() => Settings)
+            {
+                Play = () => Dispatcher.UIThread.InvokeAsync<string?>(() =>
+                {
+                    if (GameRunner.Problem() is { } p) return p;
+                    if (Current is not { } w) return "Start the game from the launcher.";
+                    w.Navigate(NavPage.Play);
+                    if (w.MadePage(NavPage.Play) is PlayPage page) page.PlayFromEditor();
+                    return null;
+                }).GetTask(),
+            };
+            await Task.Run(() => editor.Open(track));
+        }
+        catch (Exception ex) { await Dialogs.Message(ex.Message, "The track editor couldn't be opened", DialogIcon.Error); }
     }
 
 #if PUBLIC_EDITION

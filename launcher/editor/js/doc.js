@@ -1,0 +1,156 @@
+// The open track as the editor sees it, and back. x and z lie flat, y is up (the game's x, -y and z), turns are in degrees.
+import * as K from './track.js';
+import { layPieces, layLanes, Pieces } from './road.js';
+import { Ground, Brushes, bend } from './ground.js';
+import { hashU, view } from './pack.js';
+
+export const RAD = Math.PI / 180, STEP = K.STEP;
+const { hypot, abs, max, min, round, sin, cos, atan2, PI } = Math, clamp = (v, a, b) => v < a ? a : v > b ? b : v, mod = (a, b) => (a % b + b) % b;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+export const SURFACE = { road: 1, look: 1, left: 'H', right: 'H', bridge: 0, tunnel: false };
+
+// ---- from a track file ----
+export function fromTrack(t, pieces, info = {}) {
+  const D = { name: info.name || t.road.name || 'Track', about: info.about || '', tags: info.tags || [], id: info.id || 0, size: abs(t.world.min[0]) > 600 ? 2048 : 1024, closed: true, pts: [], pic: null };
+  D.world = { ...t.world }; D.theme = t.road.theme; D.themes = t.world.themes.slice();
+  const L = t.road.lanes, n = L[0].length - 1;
+  for (let i = 0; i < n; i++) {
+    const c = L[0][i], a = L[0][mod(i - 1, n)], b = L[0][(i + 1) % n], dx = b[0] - a[0], dy = b[1] - a[1], m = hypot(dx, dy) || 1, tx = dx / m, ty = dy / m;
+    const off = L.map(l => { const q = [l[i][0] - c[0], l[i][1] - c[1], l[i][2] - c[2]]; return [q[0] * tx + q[1] * ty, q[0] * ty - q[1] * tx, q[2]]; });
+    const w = hypot(off[1][1] - off[2][1], off[1][2] - off[2][2]), bank = -atan2(off[1][2] - off[2][2], off[1][1] - off[2][1]) / RAD;
+    D.pts.push({ x: c[0], z: -c[1], h: c[2], w, b: bank, raw: { off, w, b: bank, at: c, lanes: L.map(l => l[i]) } });
+  }
+  const by = new Map(); for (const q of t.road.pieces) { const i = round(q.at / STEP); if (q.path || i >= n) continue; (by.get(i) || by.set(i, []).get(i)).push(q); }
+  for (let i = 0; i < n; i++) {
+    const s = { theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'H', right: 'H' }, l = by.get(i) || [];
+    for (const q of l) { const p = pieces.byId.get(q.part); if (!p) continue; const ty = p.types.join(); s.theme = p.theme;
+      if (/TUNNEL/.test(ty)) { s.tunnel = true; s.bridge = p.style; } else if (/BRIDGE/.test(ty)) s.bridge = p.style; else if (/OUTER|INNER|WALLRIDE/.test(ty)) s[q.flags & 1 ? 'right' : 'left'] = p.fence || 'H'; else s.style = p.style; }
+    D.pts[i].s = s; D.pts[i].pieces = l;
+  }
+  for (let i = 0; i < n; i++) D.pts[i].key = segKey(D.pts, i);
+  D.paths = t.road.pieces.filter(q => q.path || round(q.at / STEP) >= n); D.alts = t.alts; D.count = n;
+  D.stored = t.strokes; const order = new Map(t.strokeList.map((u, i) => [u, i])); D.strokes = t.strokes.slice().sort((a, b) => (order.get(a.uid) ?? 1e9) - (order.get(b.uid) ?? 1e9));
+  D.props = t.props.map(p => ({ r: p, uid: p.uid, type: p.type, x: p.pos[0], y: p.pos[2], z: -p.pos[1], rot: p.turn / RAD, tx: p.tilt[0] / RAD, tz: p.tilt[1] / RAD, s: p.size, flags: p.flags, snap: p.snap, values: p.values, links: p.links, owner: p.owner, on: '' }));
+  D.t = t; return D;
+}
+const segKey = (P, i) => { const n = P.length, f = q => { const s = q.s; return [s.theme, s.style, s.bridge, s.tunnel ? 1 : 0, s.left, s.right].join(); }; return f(P[mod(i - 1, n)]) + ';' + f(P[i]) + ';' + f(P[(i + 1) % n]) + (i ? '' : ';start'); };
+
+export function newDoc(name, theme, size) {
+  const t = K.blankTrack(name, theme, size / 2);
+  return { name, about: '', tags: [], id: 0, size, closed: false, pts: [], pic: null, world: { ...t.world }, theme, themes: [theme], paths: [], alts: [], count: 0, strokes: [], stored: [], props: [], t };
+}
+export const newSeg = D => ({ theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'A', right: 'A' });
+
+// ---- lanes ----
+/** The game's five lanes for the road as it is now (closed, first point repeated). */
+export function lanes(D) {
+  const P = D.pts, n = P.length, L = [[], [], [], [], []];
+  const nodes = P.map(p => ({ p: [p.x, -p.z, p.h], width: p.w, bank: -p.b * RAD })), plain = layLanes(nodes).lanes;
+  for (let i = 0; i <= n; i++) {
+    const k = i % n, p = P[k], r = p.raw; let same = false;
+    if (r) { const q = P[mod(k - 1, n)], u = P[(k + 1) % n], ok = a => a.raw && Object.is(a.x, a.raw.at[0]) && Object.is(-a.z, a.raw.at[1] === 0 ? -a.z : a.raw.at[1]) && a.h === a.raw.at[2]; same = ok(q) && ok(p) && ok(u) && p.w === r.w && p.b === r.b && q.raw.i === r.i - 1 && u.raw.i === r.i + 1; if (n === D.count && ok(q) && ok(p) && ok(u) && p.w === r.w && p.b === r.b) same = true; }
+    if (same) { for (let l = 0; l < 5; l++) L[l].push(r.lanes[l]); continue; }
+    if (!r) { for (let l = 0; l < 5; l++) L[l].push(plain[l][k]); continue; }
+    const a = P[mod(k - 1, n)], b = P[(k + 1) % n], dx = b.x - a.x, dy = -(b.z - a.z), m = hypot(dx, dy) || 1, tx = dx / m, ty = dy / m, f = p.w / (r.w || 1), t = -(p.b - r.b) * RAD, c = cos(t), s = sin(t);
+    for (let l = 0; l < 5; l++) { const o = r.off[l], R = (o[1] * c - o[2] * s) * f, U = (o[1] * s + o[2] * c) * f, F = o[0] * f; L[l].push([p.x + tx * F + ty * R, -p.z + ty * F - tx * R, p.h + U]); }
+  }
+  return L;
+}
+
+// ---- worked out from the points: samples along the road, for drawing, driving and measuring ----
+export function compute(D) {
+  const P = D.pts, n = P.length, S = [], pi = [], segs = n < 2 ? 0 : D.closed ? n : n - 1; let La = null, Ta = null;
+  if (n > 1) { if (D.closed) { La = lanes(D); Ta = La.map(K.tangents); } else { const e = (a, b) => ({ ...a, raw: null, x: 2 * a.x - b.x, z: 2 * a.z - b.z, h: a.h }), Q = [e(P[0], P[1]), ...P, e(P[n - 1], P[n - 2])], L = lanes({ ...D, pts: Q }), T = L.map(K.tangents); La = L.map(l => l.slice(1, n + 1)); Ta = T.map(l => l.slice(1, n + 1)); } }
+  const at = (l, i, t, d) => { const j = i + 1, a = La[l][i], b = La[l][j], u = Ta[l][i], v = Ta[l][j], t2 = t * t, t3 = t2 * t; return d ? [0, 1, 2].map(k => (6 * t2 - 6 * t) * (a[k] - b[k]) + (3 * t2 - 4 * t + 1) * u[k] + (3 * t2 - 2 * t) * v[k]) : [0, 1, 2].map(k => (2 * t3 - 3 * t2 + 1) * a[k] + (t3 - 2 * t2 + t) * u[k] + (3 * t2 - 2 * t3) * b[k] + (t3 - t2) * v[k]); };
+  for (let i = 0; i < segs; i++) { const l = hypot(La[0][i + 1][0] - La[0][i][0], La[0][i + 1][1] - La[0][i][1]), m = max(2, round(l / 5)); pi[i] = S.length;
+    for (let q = 0; q < m; q++) S.push(sample(i, q / m)); }
+  function sample(i, t) { const c = at(0, i, t), r = at(1, i, t), l = at(2, i, t), d = at(0, i, t, 1), m = hypot(d[0], d[1]) || 1, w = hypot(r[0] - l[0], r[1] - l[1], r[2] - l[2]);
+    return { seg: i, t, x: c[0], z: -c[1], h: c[2], w, b: -atan2(r[2] - l[2], hypot(r[0] - l[0], r[1] - l[1])) / RAD, tx: d[0] / m, tz: -d[1] / m, g: d[2] / m }; }
+  if (n && !D.closed) { pi[n - 1] = S.length; S.push(n > 1 ? { ...sample(n - 2, 1), seg: n - 2 } : { seg: 0, t: 0, x: P[0].x, z: P[0].z, h: P[0].h, w: P[0].w, b: P[0].b, tx: 1, tz: 0, g: 0 }); }
+  const M = S.length, wrap = i => D.closed ? mod(i, M) : clamp(i, 0, M - 1); let L = 0;
+  for (let i = 0; i < M; i++) { S[i].i = i; S[i].s = L; const b = S[wrap(i + 1)]; S[i].d = i < M - 1 || D.closed ? hypot(b.x - S[i].x, b.z - S[i].z) : 0; L += S[i].d; }
+  let time = 0; for (let i = 0; i < M; i++) { const a = S[wrap(i - 2)], b = S[wrap(i + 2)]; let da = atan2(b.tz, b.tx) - atan2(a.tz, a.tx); da = mod(da + PI, 2 * PI) - PI; S[i].k = da / (a.d + S[wrap(i - 1)].d + S[i].d + S[wrap(i + 1)].d || 1); }
+  for (let i = 0; i < M; i++) { let k = 0; for (let j = -2; j < 3; j++) k += S[wrap(i + j)].k; S[i].ks = k / 5; time += S[i].d / min(33, Math.sqrt(17 / (abs(S[i].ks) + 1e-4))); }
+  return { S, M, L, time, pi, ps: pi.map(i => S[i] ? S[i].s : 0), wrap, lanes: La, tangents: Ta, segs, d: D };
+}
+export function nearRoad(g, x, z) { let b = null, q = 1e18; for (const s of g.S) { const e = (s.x - x) ** 2 + (s.z - z) ** 2; if (e < q) { q = e; b = s; } } if (!b) return null; return { s: b, dist: Math.sqrt(q), off: -(x - b.x) * b.tz + (z - b.z) * b.tx }; }
+export const roadY = (s, off) => s.h - off * Math.tan(s.b * RAD);
+export function atS(g, s) { if (!g.M) return null; s = mod(s, g.L || 1); let a = 0, b = g.M - 1; while (a < b) { const m = a + b + 1 >> 1; g.S[m].s <= s ? a = m : b = m - 1; } return g.S[a]; }
+export const heading = s => atan2(s.tz, -s.tx) / RAD - 90;
+
+// ---- pieces ----
+/** One list of the game's road pieces per point. */
+export function pieces(D, g, P, warn) {
+  const n = D.pts.length; if (n < 2) return []; const T = g.tangents[0], curve = i => { const a = T[i], b = T[(i + 1) % T.length], c = a[0] * b[1] - a[1] * b[0]; return abs(c) > 60 ? c : 0; };
+  const out = Array.from({ length: n }, () => []); let laid = null;
+  for (let i = 0; i < g.segs; i++) { const p = D.pts[i]; if (p.pieces && p.key === segKey(D.pts, i)) { out[i] = p.pieces; continue; }
+    if (!laid) { laid = Array.from({ length: n }, () => []); for (const q of layPieces(P, D.pts.map(p => p.s), curve, warn)) laid[round(q.at / STEP)].push(q); } out[i] = laid[i]; }
+  return out;
+}
+
+// ---- ground ----
+export class Land {
+  constructor(D, brushes) { this.half = D.size / 2; this.br = brushes; this.g = new Ground(this.half, D.size > 1500 ? 4 : 2); this.marks = [{ n: 0, H: new Float32Array(this.g.H.length) }]; this.seq = []; this.base = new Float32Array(this.g.H.length); }
+  /** Brings the ground up to date. Strokes that were there before are not worked out again. */
+  strokes(list) {
+    let k = 0; while (k < this.seq.length && k < list.length && this.seq[k] === list[k]) k++;
+    if (k === this.seq.length && k === list.length) return false;
+    const H = this.g.H; if (k === this.seq.length) H.set(this.base); else { while (this.marks.at(-1).n > k) this.marks.pop(); H.set(this.marks.at(-1).H); k = this.marks.at(-1).n; }
+    for (; k < list.length; k++) { if (k - this.marks.at(-1).n >= 400 || k === list.length - 1 && k - this.marks.at(-1).n > 60) { if (this.marks.length > 14) this.marks.splice(1, 1); this.marks.push({ n: k, H: H.slice() }); } this.one(list[k]); }
+    this.base.set(H); this.seq = list.slice(); return true;
+  }
+  one(s) { const b = this.br.get(s.brush); if (b) this.g.stroke(b, s); }
+  /** A stroke that is still being drawn. */
+  live(b, dab, s) { this.g.H.set(this.base); this.g.dab(b, dab[0], dab[1], dab[2], s.size, s.turn, s.mode); this.base.set(this.g.H); }
+  road(D, g, list, P) {
+    this.g.H.set(this.base); if (g.segs) list.forEach((l, i) => { if (i < g.segs) for (const q of l) { const p = P.byId.get(q.part), b = p && this.br.of(p.id); if (b) this.g.mesh(bend(b.pos, g.lanes, g.tangents, i, undefined, !!(q.flags & 1)), b.index, b.blend); } });
+  }
+  at(x, z) { return this.g.at(x, -z); }
+}
+
+// ---- road editing ----
+const mix = (a, b, t) => a + (b - a) * t;
+/** Keeps the points about 20 m apart: long gaps get a point, crowded ones lose one. Returns where `keep` ended up. */
+export function respace(D, g, keep = -1) {
+  const P = D.pts, out = []; let k = -1; const n = P.length, segs = D.closed ? n : n - 1;
+  for (let i = 0; i < n; i++) {
+    const p = P[i], prev = out.at(-1); const close = prev && hypot(p.x - prev.x, p.z - prev.z) < 9 && i !== keep && i !== 0 && !(i === n - 1 && !D.closed); if (close && out.length > 2) continue;
+    if (i === keep) k = out.length; out.push(p); if (i >= segs) continue;
+    const q = P[(i + 1) % n], l = hypot(q.x - p.x, q.z - p.z), m = l > 34 ? round(l / 21) : 1;
+    for (let j = 1; j < m; j++) { const t = j / m, a = P[D.closed ? mod(i - 1, n) : max(0, i - 1)], b = P[D.closed ? (i + 2) % n : min(n - 1, i + 2)], c = f => cr(a[f], p[f], q[f], b[f], t); out.push({ x: c('x'), z: c('z'), h: c('h'), w: mix(p.w, q.w, t), b: mix(p.b, q.b, t), s: { ...p.s } }); }
+  }
+  D.pts = out; return k;
+}
+const cr = (a, b, c, d, t) => { const u = (c - a) / 2, v = (d - b) / 2, t2 = t * t, t3 = t2 * t; return (2 * t3 - 3 * t2 + 1) * b + (t3 - 2 * t2 + t) * u + (3 * t2 - 2 * t3) * c + (t3 - t2) * v; };
+/** Moves one point and, fading out over `reach` metres of road, its neighbours. what: 'x','z','h','w' or 'b'. */
+export function nudge(D, g, i, what, dv, reach, base) {
+  const s0 = g.ps[i], P = D.pts; for (let j = 0; j < P.length; j++) { let e = abs(g.ps[j] - s0); if (D.closed) e = min(e, g.L - e); const f = j === i ? 1 : reach > 0 ? smooth(1 - e / (reach + .01)) : 0; const v0 = base ? base[j][what] : P[j][what]; if (!f) { if (base) P[j][what] = v0; continue; }
+    const v = v0 + dv * f; P[j][what] = what === 'w' ? clamp(v, 8, 60) : what === 'b' ? clamp(v, -80, 80) : what === 'h' ? clamp(v, -48, 148) : clamp(v, -D.size / 2, D.size / 2); }
+}
+/** A drawn line as road points about 20 m apart. */
+export function fromLine(raw, closed, step = STEP) {
+  let q = resample(raw, 6, closed); for (let p = 0; p < 6; p++) q = q.map((a, j) => { if (!closed && (!j || j === q.length - 1)) return a; const u = q[mod(j - 1, q.length)], v = q[(j + 1) % q.length]; return { x: (u.x + a.x * 2 + v.x) / 4, z: (u.z + a.z * 2 + v.z) / 4 }; }); return resample(q, step, closed);
+}
+function resample(r, step, closed) {
+  const l = closed ? [...r, r[0]] : r, acc = [0]; for (let i = 1; i < l.length; i++) acc.push(acc[i - 1] + hypot(l[i].x - l[i - 1].x, l[i].z - l[i - 1].z)); const len = acc.at(-1), n = max(1, round(len / step)), o = []; let i = 0;
+  for (let k = 0; k <= n - (closed ? 1 : 0); k++) { const s = len * k / n; while (i < l.length - 2 && acc[i + 1] < s) i++; const t = clamp((s - acc[i]) / (acc[i + 1] - acc[i] || 1), 0, 1); o.push({ x: mix(l[i].x, l[i + 1].x, t), z: mix(l[i].z, l[i + 1].z, t) }); } return o;
+}
+
+// ---- props ----
+export function makeProp(D, def, o) { const id = K.ids(D.t), r = K.makeProp(def, () => { let u; do u = id(); while (D.props.some(p => p.uid === u)); return u; }); return { r, uid: r.uid, type: r.type, x: 0, y: 0, z: 0, rot: 0, tx: 0, tz: 0, s: 1, flags: r.flags, snap: r.snap, values: r.values, links: r.links, owner: r.owner, on: 'ground', ...o }; }
+export function copyProp(D, p) { const r = K.copyProp(p.r, K.ids(D.t)); return { ...p, r, uid: r.uid, values: { ...p.values }, owner: r.owner, links: p.links.map(l => ({ ...l, to: l.to === p.owner ? r.owner : l.to })) }; }
+export const newStroke = (D, brush, o) => ({ changed: true, ...K.strokeName(K.ids(D.t)), brush, pos: [0, 0, 0], size: 1, turn: 0, tilt: [0, 0], mode: 0, power: 0, dabs: [], ...o });
+
+// ---- back to a track file ----
+export function toTrack(D, g, P, warn) {
+  const t = D.t, r = t.road, L = g.lanes, T = g.tangents, n = D.pts.length; if (!D.closed || n < 3) throw new Error('The loop has to be closed first.');
+  const same = L[0].length === r.lanes[0].length && L.every((l, i) => l.every((p, j) => p === r.lanes[i][j] || p.every((v, k) => Math.fround(v) === Math.fround(r.lanes[i][j][k]))));
+  const list = pieces(D, g, P, warn), flat = []; list.forEach((l, i) => l.forEach(q => flat.push(q.at === i * STEP ? q : { ...q, at: i * STEP })));
+  const old = r.pieces.filter(q => !q.path && round(q.at / STEP) < D.count), samePieces = old.length === flat.length && old.every((q, i) => q === flat[i] || q.part === flat[i].part && q.at === flat[i].at && q.flags === flat[i].flags) || (n === D.count && list.every((l, i) => l === D.pts[i].pieces));
+  let road = r; if (!same || !samePieces || D.theme !== r.theme) road = { ...r, theme: D.theme, lanes: L, tangents: T, pieces: samePieces ? r.pieces : [...flat, ...D.paths], changed: true };
+  const props = D.props.map(p => { const f = (now, was) => abs(now - was) < 1e-4 ? was : now, q = p.r; Object.assign(q, { pos: [f(p.x, q.pos[0]), f(-p.z, q.pos[1]), f(p.y, q.pos[2])], size: f(p.s, q.size), turn: f(p.rot * RAD, q.turn), tilt: [f(p.tx * RAD, q.tilt[0]), f(p.tz * RAD, q.tilt[1])], flags: p.flags, snap: p.snap, values: { ...p.values }, links: p.links.map(l => ({ ...l })) }); return q; });
+  const world = { ...D.world, themes: D.themes.slice(), raw: t.world.raw, min: D.size > 1500 === abs(t.world.min[0]) > 600 ? t.world.min : [-D.size / 2, -D.size / 2, t.world.min[2]] };
+  const now = new Set(D.strokes), was = new Set(D.stored); // stored in the file's own order, new ones last
+  return { ...t, road, alts: D.alts, props, strokes: [...D.stored.filter(s => now.has(s)), ...D.strokes.filter(s => !was.has(s))], world };
+}
+export { Pieces, Brushes, clamp, mod, smooth, mix, hashU };

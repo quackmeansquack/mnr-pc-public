@@ -23,7 +23,7 @@ def runtime_files():
 
 # the launcher's source projects (under launcher/): the shared Core, the Avalonia
 # launcher (Windows and Linux), Core's tests, the command-line setup tool, and the Linux package's files (.desktop, icon...)
-LAUNCHER_DIRS = ['MNRLauncher.Core', 'MNRLauncher.Avalonia', 'MNRLauncher.Core.Tests', 'MNRSetupCli', 'linux']
+LAUNCHER_DIRS = ['MNRLauncher.Core', 'MNRLauncher.Avalonia', 'MNRLauncher.Core.Tests', 'MNRSetupCli', 'linux', 'editor']
 SKIP_DIRS = ('bin', 'obj', '.vs')   # build output
 SKIP_SUFFIXES = ('.user', '.suo')
 

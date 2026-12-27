@@ -1,0 +1,75 @@
+// Reads the player's own model and texture packs, so the editor can show the real props.
+import { records, half, view } from './pack.js';
+
+const MODEL = 0x6df963b3, BUFFER = 0x7a971479, MATERIAL = 0xf5f8516f, TEXTURE = 0xcdbfa090, PIXELS = 0x5e73cdd7;
+const name = (d, o) => { let s = ''; for (; d[o]; o++) s += String.fromCharCode(d[o]); return s; };
+
+/** Index of a ...MODELPACKSTREAMING.BIN: models, buffers and materials by id. */
+export function modelPack(file) {
+  const p = { models: new Map(), buffers: new Map(), materials: new Map() };
+  for (const { id, data } of records(file)) {
+    const uid = view(data).getUint32(12);
+    if (id === MODEL) p.models.set(uid, data); else if (id === BUFFER) p.buffers.set(uid, data); else if (id === MATERIAL) p.materials.set(uid, data);
+  }
+  return p;
+}
+/** Every texture id a material mentions, first the one it uses as its colour. */
+function textures(d) {
+  const v = view(d), out = [];
+  for (let o = 0x68; o + 16 <= d.length; o += 32) if (v.getUint32(o + 20) === 0x8b43fabf || v.getUint32(o + 20) === 0x3bc715e0) if (v.getUint32(o + 16) !== 0xffffffff) out.push({ slot: v.getUint32(o - 8), id: v.getUint32(o + 16) });
+  return out;
+}
+/** Triangles of one model: { name, min, max, meshes: [{ pos, uv, color, index, textures, material }] } */
+export function readModel(p, uid) {
+  const d = p.models.get(uid); if (!d) return null;
+  const v = view(d), n = v.getUint32(0x80), out = { name: name(d, 0x1c), min: [0x40, 0x44, 0x48].map(o => v.getFloat32(o)), max: [0x50, 0x54, 0x58].map(o => v.getFloat32(o)), meshes: [] };
+  const done = new Map();
+  for (let i = 0; i < n; i++) {
+    const at = 0xc0 + 4 * i, o = at + v.getUint32(at) + 0xc; if (o + 0x70 > d.length) break; // the list holds distances from itself
+    const mat = p.materials.get(v.getUint32(o)), first = v.getUint32(o + 0x68), tris = v.getUint32(o + 0x6c), ib = p.buffers.get(v.getUint32(o + 0x20)); if (!ib) continue;
+    const vb = [0x30, 0x40, 0x50].map(k => p.buffers.get(v.getUint32(o + k))).filter(Boolean), key = vb.map(b => view(b).getUint32(12)).join();
+    if (!done.has(key)) done.set(key, vertices(vb));
+    const s = done.get(key); if (!s) continue;
+    const w = view(ib), count = Math.min(tris * 3, w.getUint32(0x50) - first), index = new Uint32Array(Math.max(0, count)); for (let k = 0; k < count; k++) index[k] = w.getUint16(0xc0 + 2 * (first + k));
+    out.meshes.push({ ...s, index, textures: mat ? textures(mat) : [], material: mat ? name(mat, 0x1c) : '' });
+  }
+  return out;
+}
+// Three streams: position (3 half floats), normal and tangent (11, 11 and 10 bits), and two texture coordinates with a colour.
+function vertices(list) {
+  const s = {}; for (const b of list) s[view(b).getUint32(0x4c)] = b;
+  const P = s[6], C = s[12], T = s[8]; if (!P) return null;
+  const v = view(P), n = v.getUint32(0x50), pos = new Float32Array(n * 3), normal = new Float32Array(n * 3), uv = new Float32Array(n * 2), color = new Uint8Array(n * 4).fill(255);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) pos[3 * i + k] = half(v.getUint16(0xc0 + 6 * i + 2 * k));
+  if (T) { const w = view(T); for (let i = 0; i < n; i++) { const x = w.getUint32(0xc0 + 8 * i); normal[3 * i] = (x << 21 >> 21) / 1023; normal[3 * i + 1] = (x << 10 >> 21) / 1023; normal[3 * i + 2] = (x >> 22) / 511; } }
+  if (C) { const w = view(C); for (let i = 0; i < n; i++) { uv[2 * i] = half(w.getUint16(0xc0 + 12 * i)); uv[2 * i + 1] = half(w.getUint16(0xc0 + 12 * i + 2)); color.set(C.subarray(0xc0 + 12 * i + 8, 0xc0 + 12 * i + 12), 4 * i); } }
+  return { pos, normal, uv, color };
+}
+/** Index of a ...TEXTUREPACK.PERM.BIN: id -> { name, w, h, mips, dxt, at, size }, without keeping the pack itself. */
+export function texturePack(idx, bin) {
+  const i = view(idx), b = view(bin), n = i.getUint32(0x54), pixels = new Map(), heads = [];
+  for (let k = 0; k < n; k++) {
+    const o = i.getUint32(0x58 + 20 * k + 12); if (o + 0x100 > bin.length) continue; const t = b.getUint32(o);
+    if (t === PIXELS) pixels.set(b.getUint32(o + 0x8c), { at: o + 0x100, size: b.getUint32(o + 4) - 0xf0 });
+    else if (t === TEXTURE) heads.push({ id: b.getUint32(o + 0x1c), name: name(bin, o + 0x2c), w: b.getUint16(o + 0x5c), h: b.getUint16(o + 0x5e), mips: bin[o + 0x60], data: b.getUint32(o + 0x74), len: b.getUint32(o + 0x7c) });
+  }
+  const out = new Map();
+  for (const h of heads) { const p = pixels.get(h.data); if (!p) continue; const one = h.w * h.h / 2, dxt = p.size >= one * 2 ? (h.w * h.h * 4 <= p.size ? 0 : 5) : 1; out.set(h.id, { name: h.name, w: h.w, h: h.h, mips: h.mips, dxt, ...p }); }
+  return out;
+}
+/** Unpacks one DXT1 or DXT5 picture to RGBA. `src` starts at the first block. */
+export function unpackDxt(src, w, h, dxt) {
+  const out = new Uint8Array(w * h * 4), c = new Uint8Array(16), al = new Uint8Array(8); let p = 0;
+  for (let y = 0; y < h; y += 4) for (let x = 0; x < w; x += 4) {
+    let bits = null;
+    if (dxt === 5) {
+      const a = al[0] = src[p], b = al[1] = src[p + 1]; if (a > b) for (let i = 1; i < 7; i++) al[i + 1] = ((7 - i) * a + i * b) / 7; else { for (let i = 1; i < 5; i++) al[i + 1] = ((5 - i) * a + i * b) / 5; al[6] = 0; al[7] = 255; }
+      bits = [src[p + 2] | src[p + 3] << 8 | src[p + 4] << 16, src[p + 5] | src[p + 6] << 8 | src[p + 7] << 16]; p += 8;
+    }
+    const a = src[p] | src[p + 1] << 8, b = src[p + 2] | src[p + 3] << 8; let q = (src[p + 4] | src[p + 5] << 8 | src[p + 6] << 16 | src[p + 7] << 24) >>> 0; p += 8;
+    for (const [v, o] of [[a, 0], [b, 4]]) { c[o] = (v >> 11) * 255 / 31; c[o + 1] = (v >> 5 & 63) * 255 / 63; c[o + 2] = (v & 31) * 255 / 31; c[o + 3] = 255; }
+    const four = a > b || dxt === 5; for (let k = 0; k < 3; k++) { c[8 + k] = four ? (2 * c[k] + c[4 + k]) / 3 : (c[k] + c[4 + k]) / 2; c[12 + k] = four ? (c[k] + 2 * c[4 + k]) / 3 : 0; } c[11] = 255; c[15] = four ? 255 : 0;
+    for (let j = 0; j < 4; j++) for (let i = 0; i < 4; i++, q >>>= 2) if (x + i < w && y + j < h) { const o = ((y + j) * w + x + i) * 4, s = (q & 3) * 4; out[o] = c[s]; out[o + 1] = c[s + 1]; out[o + 2] = c[s + 2]; out[o + 3] = bits ? al[bits[j >> 1] >> 3 * (4 * (j & 1) + i) & 7] : c[s + 3]; }
+  }
+  return out;
+}

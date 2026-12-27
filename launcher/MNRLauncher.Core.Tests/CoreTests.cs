@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using MNRLauncher.Core;
 using MNRLauncher.Core.Platform;
@@ -91,6 +92,7 @@ sealed class CoreTests(string tmp)
             DiscordPresenceTests(); Reset();
             DiscordJoinTests(); Reset();
             OnlinePlayersTests(); Reset();
+            TrackEditorTests(); Reset();
         }
         finally { Platform.Use(real); }
     }
@@ -1406,6 +1408,81 @@ sealed class CoreTests(string tmp)
         Eq(down == null ? "" : OnlinePlayers.Describe(down), "The server is down right now.", "online: server down");
         Eq(OnlinePlayers.Url(new Settings { ServerAddress = "mnr.quackcraft.net" }), "https://mnr.quackcraft.net/api/online", "online: url");
         Eq(OnlinePlayers.Url(new Settings { ServerAddress = "10.0.0.5" }), null, "online: other servers have no list");
+    }
+
+    /// <summary>A track and an info file that belong together (both checksums right): what the track editor saves.</summary>
+    static (byte[] trk, byte[] cmd) OwnTrack(uint id, string name, byte filler)
+    {
+        var trk = new byte[0x80]; Encoding.ASCII.GetBytes("QCMP").CopyTo(trk, 0); trk[0x60] = filler;
+        var n = Encoding.UTF8.GetBytes(name); var cmd = new byte[0xB8 + n.Length + 1 + 3 & ~3];
+        void Put(int o, ulong v, int bytes) { for (int i = 0; i < bytes; i++) cmd[o + i] = (byte)(v >> 8 * (bytes - 1 - i)); }
+        Put(0, 0xBFDB1ACD, 4); Put(0x60, id, 4); Put(0x84, 1, 4); Put(0x98, 0xB8 - 0x98, 4); n.CopyTo(cmd, 0xB8);
+        Put(0x50, CreationDownload.Crc64(trk), 8); Put(0x58, CreationDownload.CmdCheck(cmd), 8);
+        return (trk, cmd);
+    }
+
+    /// <summary>The 3D track editor's server: who it answers, what of the game it hands out, and how it saves a track.</summary>
+    void TrackEditorTests()
+    {
+        var update = Path.Combine(Paths.InstalledUsrdir, "DATA"); var disc = Path.Combine(Paths.GameData, "USRDIR", "DATA");
+        Write(Path.Combine(update, "WORLD", "TRACKSTUDIO", "THEME01", "MODELS.BIN"), "0123456789");
+        Write(Path.Combine(disc, "WORLD", "TRACKSTUDIO", "GLOBAL", "MODELS.BIN"), "disc");
+        Write(Path.Combine(update, "SECRET.BIN"), "no"); Write(Path.Combine(update, "GLOBAL-KART", "OTHER.BIN"), "no");
+        var s = new Settings();
+        using var ed = new TrackEditor(() => s);
+        using var web = new HttpClient(new HttpClientHandler { UseCookies = true, AllowAutoRedirect = true });
+        using var stranger = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        var at = $"http://127.0.0.1:{ed.Port}";
+        int Code(HttpClient c, string path, Action<HttpRequestMessage>? more = null, HttpMethod? how = null) { var q = new HttpRequestMessage(how ?? HttpMethod.Get, at + path); more?.Invoke(q); using var r = c.Send(q); return (int)r.StatusCode; }
+        string Text(string path) => web.GetStringAsync(at + path).GetAwaiter().GetResult();
+        (int code, JsonElement body) Post(string path, object o) { using var r = web.PostAsync(at + path, new StringContent(JsonSerializer.Serialize(o), Encoding.UTF8, "application/json")).GetAwaiter().GetResult(); return ((int)r.StatusCode, JsonDocument.Parse(r.Content.ReadAsStringAsync().GetAwaiter().GetResult()).RootElement); }
+
+        Eq(Code(stranger, "/"), 403, "editor: no key, no page");
+        Eq(Code(stranger, "/?t=" + new string('0', 48)), 403, "editor: a wrong key");
+        Eq(Code(stranger, "/api/tracks"), 403, "editor: no key, no list");
+        Check(web.GetStringAsync(ed.Url).GetAwaiter().GetResult().Contains("<html", StringComparison.OrdinalIgnoreCase), "editor: the key opens the page");
+        Eq(Code(web, "/js/app.js"), 200, "editor: the cookie is enough from then on");
+        Eq(Code(web, "/fonts/ModNationTitle.ttf"), 200, "editor: the launcher's fonts");
+        Eq(Code(web, "/api/tracks", q => q.Headers.Add("Origin", "https://example.com")), 403, "editor: another site");
+        Eq(Code(web, "/api/tracks", q => q.Headers.Host = "example.com"), 403, "editor: another host name");
+
+        Eq(Text("/game/WORLD/TRACKSTUDIO/THEME01/MODELS.BIN"), "0123456789", "editor: a model pack of the update");
+        Eq(Text("/game/WORLD/TRACKSTUDIO/GLOBAL/MODELS.BIN"), "disc", "editor: a model pack of the disc");
+        using (var q = new HttpRequestMessage(HttpMethod.Get, at + "/game/WORLD/TRACKSTUDIO/THEME01/MODELS.BIN"))
+        {
+            q.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(3, 5); using var r = web.Send(q);
+            Eq(((int)r.StatusCode, r.Content.ReadAsStringAsync().GetAwaiter().GetResult()), (206, "345"), "editor: a part of a pack");
+        }
+        foreach (var bad in new[] { "SECRET.BIN", "GLOBAL-KART/OTHER.BIN", "WORLD/TRACKSTUDIO/..%2f..%2fSECRET.BIN", "WORLD/TRACKSTUDIO/..%5c..%5cSECRET.BIN", "WORLD/TRACKSTUDIO//THEME01/MODELS.BIN" })
+            Eq(Code(web, "/game/" + bad), 404, "editor: not handed out: " + bad);
+
+        var mine = Path.Combine(Paths.CreationsData, "LOCAL", "TRACK");
+        object Req((byte[] trk, byte[] cmd) t, uint? id) => new { id, trk = Convert.ToBase64String(t.trk), cmd = Convert.ToBase64String(t.cmd) };
+        Eq(JsonDocument.Parse(Text("/api/nextid")).RootElement.GetProperty("id").GetUInt32(), 5000u, "editor: the first id");
+        var a = OwnTrack(5000, "My Track", 1);
+        Eq(Post("/api/save", Req(a, null)).code, 200, "editor: a track saved");
+        Eq(Names(mine), new[] { "00001388_MYTRACK.CMD", "00001388_MYTRACK.TRK" }, "editor: its files, named as the game names them");
+        Eq(JsonDocument.Parse(Text("/api/nextid")).RootElement.GetProperty("id").GetUInt32(), 5001u, "editor: the next id");
+        Eq(Post("/api/save", Req(OwnTrack(5000, "Other", 2), null)).code, 500, "editor: another track doesn't replace it");
+        Eq(Post("/api/save", Req((a.trk, OwnTrack(5000, "My Track", 9).cmd), 5000)).code, 500, "editor: wrong checksums refused");
+        Eq(Post("/api/save", Req(OwnTrack(4999, "Low", 1), null)).code, 500, "editor: an id that isn't the player's own refused");
+        Eq(Names(mine).Length, 2, "editor: nothing written by the refused ones");
+        Eq(Post("/api/save", Req(OwnTrack(5000, "New Name", 3), 5000)).code, 200, "editor: saved again under a new name");
+        Eq(Names(mine), new[] { "00001388_NEWNAME.CMD", "00001388_NEWNAME.TRK" }, "editor: the old files are gone");
+        var kept = Path.Combine(Paths.LauncherData, "track-editor", "versions", "00001388");
+        Check(Directory.GetFiles(kept, "*.TRK") is [var one] && File.ReadAllBytes(one).AsSpan().SequenceEqual(a.trk), "editor: the replaced version is kept");
+        Eq(Encoding.UTF8.GetString(web.GetByteArrayAsync(at + "/api/track/mine/5000/trk").GetAwaiter().GetResult(), 0, 4), "QCMP", "editor: the track read back");
+
+        Eq(Code(web, "/api/store/draft-1", q => q.Content = new StringContent("{\"name\":\"Half done\"}"), HttpMethod.Put), 200, "editor: a draft kept");
+        Check(Text("/api/store").Contains("Half done"), "editor: drafts listed by name");
+        Eq(Code(web, "/api/store/..%2fsettings"), 404, "editor: a draft's key can't leave its folder");
+        Check(ed.InUse, "editor: in use while a window talks to it");
+        Post("/api/bye", new { });
+        Check(!ed.InUse, "editor: not in use after the window closed");
+
+        int port = ed.Port; var url = ed.Url; ed.Dispose();
+        using var again = new TrackEditor(() => s);
+        Eq((again.Port, again.Url), (port, url), "editor: an open window finds it again after a restart");
     }
 
     /// <summary>RPCN's key: known, remembered, refused when it changes (a TLS server on this PC with certificates made here).</summary>

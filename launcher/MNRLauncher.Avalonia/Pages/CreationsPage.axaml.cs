@@ -19,6 +19,22 @@ public partial class CreationsPage : UserControl, IRefresh
         Empty.IsVisible = list.Count == 0;
     }
 
+    /// <summary>Opens the 3D track editor on its start screen.</summary>
+    async void Editor_Click(object? sender, RoutedEventArgs e) => await MainWindow.OpenTrackEditor();
+
+    /// <summary>Opens the selected track in the editor: one's own to change it, a downloaded one as a copy.</summary>
+    async void Edit_Click(object? sender, RoutedEventArgs e) { if (TrackKey() is { } t) await MainWindow.OpenTrackEditor(t); }
+
+    void List_SelectionChanged(object? sender, SelectionChangedEventArgs e) => EditButton.IsEnabled = TrackKey() != null;
+
+    /// <summary>The selected track as the editor names it ("mine-5001"), or null when no editable track is selected.</summary>
+    string? TrackKey()
+    {
+        if (List.SelectedItem is not Creation { Kind: "Track" } c || c.Source is not ("Mine" or "Downloaded")) return null;
+        var file = c.Files.Select(Path.GetFileName).FirstOrDefault(f => f!.EndsWith(".TRK", StringComparison.OrdinalIgnoreCase));
+        return file is { Length: > 9 } && uint.TryParse(file[..8], System.Globalization.NumberStyles.HexNumber, null, out var id) ? $"{(c.Source == "Mine" ? "mine" : "downloaded")}-{id}" : null;
+    }
+
     /// <summary>Exports the selected creation to an .mnrcreation file via a save dialog.</summary>
     async void Export_Click(object? sender, RoutedEventArgs e)
     {

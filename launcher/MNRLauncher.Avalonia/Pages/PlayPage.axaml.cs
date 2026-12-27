@@ -206,6 +206,12 @@ public partial class PlayPage : UserControl, IRefresh
         Status.Text = $"Joining {npid} from Discord: the game joins them once you're online in the Modspot.";
     }
 
+    /// <summary>Starts the game for the track editor's "Test in the game".</summary>
+    public void PlayFromEditor()
+    {
+        if (!GameRunner.IsRunning && PlayButton.IsEnabled) Play_Click(null, new RoutedEventArgs());
+    }
+
     static bool earlyHooked;
     /// <summary>Registers the early-exit callback once. Shows a dialog if the game crashes right after starting.</summary>
     void HookEarlyExit()

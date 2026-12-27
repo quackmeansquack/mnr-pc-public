@@ -15,17 +15,20 @@
             <TextBlock Text="My creations" Classes="h1"/>
             <TextBlock Classes="sub" Text="Your characters, karts and tracks as the game saves them. Export one as a .mnrcreation file to share it; importing one puts it where the game finds it."/>
             <StackPanel Orientation="Horizontal" Margin="0,14,0,14">
+                <Button Content="Track editor" Classes="primary" Click="Editor_Click"
+                        ToolTip.Tip="Build and change tracks in 3D, with every part Track Studio has"/>
                 <Button Content="Import .mnrcreation…" Click="Import_Click"/>
                 <Button Content="Open creations folder" Click="OpenFolder_Click"/>
                 <Button Content="Check my creations" Click="Check_Click"/>
             </StackPanel>
         </StackPanel>
         <StackPanel DockPanel.Dock="Right" Width="150" Margin="16,0,0,0" Classes="side">
+            <Button x:Name="EditButton" Content="Edit track" Click="Edit_Click" IsEnabled="False"/>
             <Button Content="Export…" Click="Export_Click"/>
             <Button Content="Show files" Click="Show_Click"/>
         </StackPanel>
         <Grid>
-            <ListBox x:Name="List">
+            <ListBox x:Name="List" SelectionChanged="List_SelectionChanged">
                 <ListBox.ItemTemplate>
                     <DataTemplate x:DataType="core:Creation">
                         <DockPanel>
