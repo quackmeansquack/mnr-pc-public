@@ -4025,10 +4025,10 @@ static void race_setup_ai_find(uint32_t self) {
         if (ld_u32(w + 188) == self + 0x178 && ld_u32(w + 192) == 0x013801F8u && ld_u32(w + 196) == 3) { rs_ai_self = self; rs_ai_widget = w; return; }
     }
 }
-static void shuffle_off_poll(ctx_t *c, uint32_t screen);
+static void shuffle_off_poll(ctx_t *c, uint32_t screen); static void speed_row_poll(uint32_t screen);
 void prehook_race_setup_update(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
-    shuffle_off_poll(c, self);
+    shuffle_off_poll(c, self); speed_row_poll(self);
     if (!self || self != rs_ai_self || !rs_ai_widget) return;
     uint32_t ring = self + 752, guard = 0, w = 0;   /* (still in this screen's list) */
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) if (n - 4 == rs_ai_widget) { w = rs_ai_widget; break; }
@@ -4090,10 +4090,166 @@ static uint32_t toggle_row(ctx_t *t, uint32_t tag, uint32_t caption, uint32_t va
     st_u32(w + 12, 0x4385ACCDu); st_u32(w + 16, 0x428C0000u);
     return w;
 }
+static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint32_t name, char *out, size_t outn);
+/* ------------------------------------------------------------------ A fourth speed class */
+/* The single-player race setup's Speed row (value screen+388, 0 Fast .. 2 Fastest, labels 0x13801E4) gets a fourth choice.
+ * About 40 places in the game read the race's speed (race setup +0x2BC), and the one that turns it into the karts' physics
+ * theme (0x322290: 0, 1, 2 = ThemeOne, Two, Three) takes any other number for the slowest. So the game goes on seeing
+ * Fastest: the row shows a word of our own (sc_val), the screen gets the lower of it and 2, and when a kart is given
+ * ThemeThree (0x5DC4C0: kart, theme number at kart+556) in such a race it gets number 20 instead, ThemeTwenty, a name the game
+ * can build but has no table for. The table is made in the KartState Lua just before the theme is built (0x5DBB30 ->
+ * BuildTunedTheme): a copy of ThemeThree with a higher topSpeed (38 there) and the engine torque to reach it.
+ * Not in Time Trial, Hot Lap and Score Attack: their best times and scores are kept. Not online: every player needs it.
+ * MNR_SPEED_CLASS=0 leaves the row alone, =<top speed> changes it; MNR_SPEED_CLASS_SET=<name>=<number>;... sets other numbers
+ * of the theme (VehiclePhysicsParameters, or DriftV2Parameters with "drift." before the name) for tuning. */
+static uint32_t sc_val, sc_widget, sc_screen;   /* guest u32: the row's value; the row and its screen (the UI thread only) */
+static volatile int sc_armed;                   /* the race setup with the row was the last one shown, and the row is at the new class */
+static double sc_top(void) {
+    static double v = -1;
+    if (v < 0) { const char *e = getenv("MNR_SPEED_CLASS"); v = e ? atof(e) : 45; if (v > 90) v = 90; if (v < 0) v = 0; }
+    return v;
+}
+static void speed_row(uint32_t screen) {   /* the race setup's list has just been built */
+    static uint32_t labels;
+    sc_armed = 0; sc_widget = 0;
+    if (sc_top() <= 0) return;
+    uint32_t ring = screen + 752, guard = 0, w = 0; int offline = 0;
+    for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
+        if (ld_u32(n - 4 + 188) == screen + 388 && ld_u32(n - 4 + 192) == 0x013801E4u && ld_u32(n - 4 + 200) == 2) w = n - 4;
+        if (ld_u32(n - 4 + 188) == screen + 0x178 && ld_u32(n - 4 + 192) == 0x013801F8u) offline = 1;   /* the AI racers row */
+    }
+    if (!w || !offline) return;
+    if (!labels) {
+        uint32_t l = gmalloc(4 * 4);
+        for (uint32_t i = 0; i < 3; i++) st_u32(l + 4 * i, ld_u32(0x013801E4u + 4 * i));
+        st_u32(l + 12, gstrdup("Extreme", 7));
+        sc_val = gmalloc(4); st_u32(sc_val, 0); labels = l;
+    }
+    if (ld_u32(sc_val) != 3 || ld_u32(screen + 388) != 2) st_u32(sc_val, ld_u32(screen + 388));   /* (kept between race setups) */
+    st_u32(w + 188, sc_val); st_u32(w + 192, labels); st_u32(w + 200, 3);
+    sc_widget = w; sc_screen = screen;
+    static int nlog; if (nlog++ < 4) printf("[speed] race setup 0x%08x: a fourth speed class (current %u)\n", screen, ld_u32(sc_val));
+}
+static void speed_row_poll(uint32_t screen) {   /* before each update of the race setup screen */
+    if (!sc_widget || screen != sc_screen) return;
+    uint32_t type = ld_u32(screen + 392), top = type == 3 || type == 4 || type == 6 ? 2 : 3, v = ld_u32(sc_val);
+    if (ld_u32(sc_widget + 188) != sc_val) return;
+    if (ld_u32(sc_widget + 200) != top) st_u32(sc_widget + 200, top);
+    if (v > top) st_u32(sc_val, v = top);
+    st_u32(screen + 388, v > 2 ? 2 : v);
+    if (sc_armed != (v == 3)) { sc_armed = v == 3; static int nlog; if (nlog++ < 12) printf("[speed] the fourth speed class is %s\n", sc_armed ? "on" : "off"); }
+}
+static uint32_t race_setup_now(ctx_t *c);
+void prehook_kart_theme_set(ctx_t *c) {   /* 0x5DC4C0 (kart, theme number) */
+    if (!sc_armed || game_online || ARG32(1) != 3) return;
+    ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    uint32_t s = race_setup_now(c); *c = sv;
+    if (!s || ld_u32(s + 0x2BC) != 2 || ld_u8(s + 0x2F7) || ld_u8(s + 0x2EF)) return;   /* (career, split screen) */
+    c->r[4] = 20;
+}
+static volatile int sc_player;   /* a kart of a player on this PC runs the fourth class now */
+void prehook_kart_theme_load(ctx_t *c) {   /* 0x5DBB30 (kart, ...): builds the kart's theme in the KartState Lua */
+    { uint32_t k = ld_u32(ARG32(0) + 340); if (k >= 0x10000 && ld_u32(k + 80) == 1) sc_player = ld_u32(ARG32(0) + 556) == 20; }
+    if (ld_u32(ARG32(0) + 556) != 20) return;
+    ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    uint32_t st = rs_call(c, 0x001FE2C4u, 0x0143ABA4u, 0x00DCC370u), L = st >= 0x10000 ? ld_u32(st + 24) : 0;
+    if (L) {
+        static uint32_t src, name; static int len;
+        if (!src) {
+            char x[2048]; int n = snprintf(x, sizeof x, "if VehicleThemes.ThemeTwenty ~= nil then return 'there' end "
+                "local t = karttuning_deepcopy(VehicleThemes.ThemeThree) local p = t.VehiclePhysicsParameters "
+                "t.DriftV2Parameters = t.DriftV2Parameters or {} local d = t.DriftV2Parameters "
+                "p.maxEngineTorque = p.maxEngineTorque * %g / p.topSpeed p.topSpeed = %g ", sc_top(), sc_top());
+            for (const char *q = getenv("MNR_SPEED_CLASS_SET"); q && *q; ) {   /* letters and digits = a number only: nothing else reaches Lua */
+                char k[40]; double v; int used = 0, dr = !strncmp(q, "drift.", 6); if (dr) q += 6;
+                if (sscanf(q, "%39[A-Za-z0-9_]=%lf%n", k, &v, &used) == 2 && n < (int)sizeof x - 160) n += snprintf(x + n, sizeof x - n, "%s.%s = %g ", dr ? "d" : "p", k, v);
+                q += used; while (*q && *q != ';') q++; while (*q == ';') q++;
+            }
+            n += snprintf(x + n, sizeof x - n, "VehicleThemes.ThemeTwenty = t return 'made, top speed ' .. p.topSpeed .. ', torque ' .. p.maxEngineTorque");
+            name = gstrdup("=mnr_speed", 10); len = n; PLAT_FENCE(); src = gstrdup(x, (size_t)n);
+        }
+        char r[96] = ""; int rc = lua_run_chunk(c, L, src, (uint32_t)len, name, r, sizeof r);
+        if (rc || strcmp(r, "there")) printf("[speed] ThemeTwenty: %s\n", rc ? "failed" : r);
+        if (rc) { st_u32((uint32_t)sv.r[3] + 556, 3); }   /* (the fastest of the game's own) */
+    }
+    *c = sv;
+}
+/* Braking in a drift (every race, every speed; suggested on Discord, as in Mario Kart 8 and Road Trip). The game ends a drift as soon as the
+ * kart is not on the gas (0x526050: gas and brake are one number, state +648, -1 gas .. +1 brake, both held = 0). Here a held
+ * brake keeps it: the kart follows a speed that falls steadily (db_rate) to a part of the drift's own (db_keep) and stays
+ * there, on the brake or the gas as needed (sliding alone slows a kart more than its brakes do; without the gas it stopped),
+ * the drift's push (targets at drift +148 / +152) comes down with it, and the stick reaches further: tighter into the turn,
+ * wider out of it.
+ * Kart state = kart + 220: +552 velocity, +604 drifting, +640 steering, +648 gas/brake. Input = kart + 1240.
+ * MNR_DRIFT_BRAKE=0 off, =2 only in the fourth speed class; MNR_DRIFT_BRAKE_SET=<brake 0-1>,<turning rate with the stick
+ * into the turn>,<centred>,<away from it>,<turning force>,<speed kept 0-1>,<speed lost per second>. */
+static struct { volatile uint32_t kart; volatile int held; volatile float top, goal; } db_pad[4];   /* top: the speed the drift holds without the brake; goal: with it, now */
+static float db_brake = 0.25f, db_in = 165, db_mid = 45, db_out = -40, db_force = 10000, db_keep = 0.6f, db_rate = 12;
+static int db_mode(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("MNR_DRIFT_BRAKE_SET"); if (e) sscanf(e, "%f,%f,%f,%f,%f,%f,%f", &db_brake, &db_in, &db_mid, &db_out, &db_force, &db_keep, &db_rate);
+        e = getenv("MNR_DRIFT_BRAKE"); v = e ? atoi(e) : 1;
+    }
+    return v;
+}
+static int db_on(uint32_t kart) {   /* this kart: a player's, drifting, with the brake held */
+    if (!db_mode() || (db_mode() == 2 && !sc_player) || game_online || !ld_u8(kart + 220 + 604)) return 0;
+    for (int i = 0; i < 4; i++) if (db_pad[i].kart == kart) return db_pad[i].held;
+    return 0;
+}
+static float kart_speed(uint32_t s) {
+    float x = ld_f32(s + 552), y = ld_f32(s + 556), z = ld_f32(s + 560); return sqrtf(x * x + y * y + z * z);
+}
+void prehook_kart_pad(ctx_t *c) {   /* 0x5F3FF8 (the player's controller): the pad's actions become the kart's input */
+    uint32_t p = ARG32(0), k = ld_u32(p + 92), a = ld_u32(p + 284);
+    if (k < 0x10000 || a < 0x10000) return;
+    uint32_t port = ld_u32(a + 4); if (port > 3) return;
+    uint32_t brake = ld_u32(0x01492EC4u + 4 * port);   /* (the gas is at 0x01492E84) */
+    db_pad[port].held = brake >= 0x10000 && ld_u8(brake + 72) != 0; db_pad[port].kart = k;
+    if (!ld_u8(k + 220 + 604)) db_pad[port].top = 0;
+    if (!db_pad[port].top || !db_pad[port].held) db_pad[port].goal = 0;
+}
+void prehook_kart_step(ctx_t *c) {   /* 0x80AC40 (vehicle, input, dt) */
+    uint32_t in = ARG32(1);
+    if (in < 0x10000 || !db_on(in - 1240)) return;
+    float v = kart_speed(in - 1240 + 220), dt = (float)c->f[1].d, want = db_brake;
+    if (!(dt > 0 && dt < 0.1f)) dt = 1 / 60.f;
+    for (int i = 0; i < 4; i++) if (db_pad[i].kart == in - 1240 && db_pad[i].top > 0) {
+        float low = fmaxf(db_pad[i].top * db_keep, 10);   /* (the game ends a drift below 8) */
+        float g = db_pad[i].goal > 0 ? db_pad[i].goal - db_rate * dt : v; if (g < low) g = low;
+        db_pad[i].goal = g; want = fminf(fmaxf((v - g) * 0.4f, -1), db_brake);
+    }
+    st_f32(in + 4, want);   /* (with the gas let go the game would brake fully: the same either way) */
+}
+void f_00526050_orig(ctx_t *restrict c); void f_00526558_orig(ctx_t *restrict c);
+void hook_drift_state(ctx_t *c) {   /* 0x526050 (drift, input): starts and ends the drift */
+    uint32_t o = ld_u32(ARG32(0) + 8), s = o >= 0x10000 ? ld_u32(o + 1160) : 0;
+    if (s < 0x10000 || !db_on(s - 220) || ld_f32(s + 648) < 0) { f_00526050_orig(c); return; }
+    float was = ld_f32(s + 648);
+    st_f32(s + 648, -0.01f); f_00526050_orig(c); st_f32(s + 648, was);
+    static int nlog; if (nlog++ < 6) printf("[speed] braking in a drift: %s\n", ld_u8(s + 604) ? "it goes on" : "it ended");
+}
+void hook_drift_forces(ctx_t *c) {   /* 0x526558 (drift, step): its turn and push */
+    uint32_t d = ARG32(0), o = ld_u32(d + 8), s = o >= 0x10000 ? ld_u32(o + 1160) : 0;
+    if (s < 0x10000 || !db_on(s - 220)) { f_00526558_orig(c); return; }
+    float goal = 0;
+    for (int i = 0; i < 4; i++) if (db_pad[i].kart == s - 220) { db_pad[i].top = fmaxf(ld_f32(d + 148), ld_f32(d + 152)); goal = db_pad[i].goal; }
+    /* +140 stick into the turn, blended with +84 (centred) by the game; +76 away from it, one fixed rate: blended here */
+    static const uint32_t at[6] = {140, 84, 76, 116, 148, 152}; uint32_t was[6];
+    for (int i = 0; i < 6; i++) was[i] = ld_u32(d + at[i]);
+    for (uint32_t k = 148; k <= 152; k += 4) if (goal > 0 && ld_f32(d + k) > goal) st_f32(d + k, goal);
+    float steer = fabsf(ld_f32(s + 640)); if (!(steer < 1)) steer = 1;
+    st_f32(d + 140, db_in); st_f32(d + 84, db_mid); st_f32(d + 76, db_mid + (db_out - db_mid) * steer); st_f32(d + 116, db_force);
+    f_00526558_orig(c);
+    for (int i = 0; i < 6; i++) st_u32(d + at[i], was[i]);
+}
 static void studio_size_row(ctx_t *c);
 void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateList's call, and Theme Select's */
     if ((uint32_t)c->lr == 0x7AB1F0u) { studio_size_row(c); return; }
-    if ((uint32_t)c->lr != 0x7155D0u || !shuffle_on()) return;
+    if ((uint32_t)c->lr != 0x7155D0u) return;
+    speed_row(ARG32(0) - 736);
+    if (!shuffle_on()) return;
     uint32_t screen = ARG32(0) - 736, ring = screen + 752, guard = 0;
     int online = 0, offline = 0;
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
@@ -4581,7 +4737,7 @@ static void pcst_log(ctx_t *c, const char *f) {
         if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
-                 || !strncmp(s, "EnterShopCentral", 16)) { game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; }
+                 || !strncmp(s, "EnterShopCentral", 16)) { game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; sc_armed = 0; }
     } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) game_online = 1;
     if (!pcst_on()) return;
     #define PCST_ARG(k) ((uint32_t)c->r[3 + (k)] ? (const char *)gp((uint32_t)c->r[3 + (k)]) : "")

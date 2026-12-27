@@ -90,6 +90,10 @@ skinning); `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.py) na
 | `MNR_HEADLESS` | =1: no window (hidden test runs) |
 | `MNR_EXTRA_MODES` | =0: race setup offers only the game's own Pure and Action |
 | `MNR_SHUFFLE` | =0: no Track Shuffle row in Race Settings |
+| `MNR_SPEED_CLASS` | =0: no fourth speed class in Race Settings; =<number>: its top speed (default 45; Fastest is 38) |
+| `MNR_SPEED_CLASS_SET` | =<name>=<number>;...: other numbers of its karts, for tuning (`drift.` before a drift parameter) |
+| `MNR_DRIFT_BRAKE` | braking in a drift, on at every speed (not online yet): =0 off, =2 only in the fourth speed class |
+| `MNR_DRIFT_BRAKE_SET` | =<brake 0-1>,<stick into the turn>,<centred>,<away from it>,<turning force>,<speed kept 0-1>,<speed lost per second>: how hard it brakes, how fast the kart turns while it does, and the part of the drift's speed a held brake settles at (default 0.25,165,45,-40,10000,0.6,12) |
 | `MNR_SHUFFLE_SERVER` | =<address>: a different server for Track Shuffle |
 | `MNR_FREECAM` | =0: the free camera (F6) off |
 | `MNR_HOTLAP_GHOSTS` | =0: no ghosts in offline Hot Lap races |
