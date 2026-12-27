@@ -57,6 +57,12 @@ export function texturePack(idx, bin) {
   for (const h of heads) { const p = pixels.get(h.data); if (!p) continue; const one = h.w * h.h / 2, dxt = p.size >= one * 2 ? (h.w * h.h * 4 <= p.size ? 0 : 5) : 1; out.set(h.id, { name: h.name, w: h.w, h: h.h, mips: h.mips, dxt, ...p }); }
   return out;
 }
+/** Index of a ...TEXTUREPACK.BIN in two parts, the heads and one block with every picture: id -> { name, w, h, mips, dxt, at, size }. */
+export function splitPack(perm, temp) {
+  const v = view(perm), out = new Map();
+  for (let o = 0; o + 0x100 <= perm.length; o += 16 + v.getUint32(o + 4)) { if (v.getUint32(o) !== TEXTURE) continue; const w = v.getUint16(o + 0x5c), h = v.getUint16(o + 0x5e), size = v.getUint32(o + 0x7c), at = v.getUint32(o + 0x78) + v.getUint32(o + 0x80); if (at + size <= temp.length) out.set(v.getUint32(o + 0x1c), { name: name(perm, o + 0x2c), w, h, mips: perm[o + 0x60], dxt: size >= w * h ? 5 : 1, at, size }); }
+  return out;
+}
 /** Unpacks one DXT1 or DXT5 picture to RGBA. `src` starts at the first block. */
 export function unpackDxt(src, w, h, dxt) {
   const out = new Uint8Array(w * h * 4), c = new Uint8Array(16), al = new Uint8Array(8); let p = 0;

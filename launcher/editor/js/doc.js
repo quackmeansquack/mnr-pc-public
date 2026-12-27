@@ -1,7 +1,7 @@
 // The open track as the editor sees it, and back. x and z lie flat, y is up (the game's x, -y and z), turns are in degrees.
 import * as K from './track.js';
 import { layPieces, layLanes, Pieces } from './road.js';
-import { Ground, Brushes, bend } from './ground.js';
+import { Ground, Brushes, Cuts, bend } from './ground.js';
 import { hashU, view } from './pack.js';
 
 export const RAD = Math.PI / 180, STEP = K.STEP;
@@ -110,7 +110,7 @@ export function placeGate(D, g) {
 
 // ---- ground ----
 export class Land {
-  constructor(D, brushes) { this.half = D.size / 2; this.br = brushes; this.g = new Ground(this.half, D.size > 1500 ? 4 : 2); this.marks = [{ n: 0, H: new Float32Array(this.g.H.length) }]; this.seq = []; this.base = new Float32Array(this.g.H.length); }
+  constructor(D, brushes) { this.half = D.size / 2; this.br = brushes; this.cuts = new Cuts(this.half); this.g = new Ground(this.half, D.size > 1500 ? 4 : 2); this.marks = [{ n: 0, H: this.g.H.slice() }]; this.seq = []; this.base = this.g.H.slice(); this.bare = null; this.pads = []; this.key = ''; }
   /** Brings the ground up to date. Strokes that were there before are not worked out again. */
   strokes(list) {
     let k = 0; while (k < this.seq.length && k < list.length && this.seq[k] === list[k]) k++;
@@ -121,11 +121,25 @@ export class Land {
   }
   one(s) { const b = this.br.get(s.brush); if (b) this.g.stroke(b, s); }
   /** A stroke that is still being drawn. */
-  live(b, dab, s) { this.g.H.set(this.base); this.g.dab(b, dab[0], dab[1], dab[2], s.size, s.turn, s.mode); this.base.set(this.g.H); }
+  live(b, dab, s) { this.g.H.set(this.base); this.g.put(b, s, dab); this.base.set(this.g.H); }
+  /** The ground props level under themselves. pads: [{ b, x, y, z, size, turn }] in the game's axes. Returns whether that changed. */
+  level(pads) { const k = pads.map(p => [p.b.part.id, p.x.toFixed(2), p.y.toFixed(2), p.z.toFixed(2), p.size.toFixed(3), p.turn.toFixed(3)].join()).join(';'); if (k === this.key) return false; this.key = k; this.pads = pads; return true; }
+  /** The road's own ground on top of the strokes: first as it is without the props, then with the places they level. */
   road(D, g, list, P) {
-    this.g.H.set(this.base); if (g.segs) list.forEach((l, i) => { if (i < g.segs) for (const q of l) { const p = P.byId.get(q.part), b = p && this.br.of(p.id); if (b) this.g.mesh(bend(b.pos, g.lanes, g.tangents, i, undefined, !!(q.flags & 1)), b.index, b.blend); } });
+    const H = this.g.H; H.set(this.base); this.lay(g, list, P); if (!this.pads.length) { this.bare = null; return; }
+    (this.bare ||= new Float32Array(H.length)).set(H); H.set(this.base); for (const p of this.pads) this.g.dab(p.b, p.x, p.y, p.z, p.size, p.turn); this.lay(g, list, P);
   }
+  lay(g, list, P) {
+    if (g.segs) list.forEach((l, i) => { if (i < g.segs) for (const q of l) { const p = P.byId.get(q.part); if (p) for (const b of this.br.of(p.id)) this.g.mesh(bend(b.pos, g.lanes, g.tangents, i, undefined, !!(q.flags & 1)), b.index, b.blend, null, null, this.g.masked(b)); } });
+    this.g.soften();
+  }
+  /** The holes tunnels make. Returns the part of their map that changed, or null. */
+  holes(D, g, list, P) { const l = []; if (g.segs) list.forEach((q, i) => { if (i < g.segs) for (const r of q) if (P.byId.has(r.part)) for (const mesh of this.br.cuts(r.part)) l.push({ mesh, i }); }); return this.cuts.set(l, g.lanes || [], g.tangents, g.segs, D.closed); }
   at(x, z) { return this.g.at(x, -z); }
+  /** The height there if no prop had levelled the ground. */
+  under(x, z) { const g = this.g, H = g.H; if (!this.bare) return this.at(x, z); g.H = this.bare; const y = g.at(x, -z); g.H = H; return y; }
+  /** Whether the ground is cut open there. */
+  open(x, z, y = this.at(x, z)) { return this.cuts.open(x, -z, y); }
 }
 
 // ---- road editing ----

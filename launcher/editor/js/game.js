@@ -1,7 +1,7 @@
 // Everything the editor takes from the player's own game: lists, names, models and textures. Nothing of it is part of the editor.
 import { hashU, view } from './pack.js';
 import { readParts, readSlots, readBehaviours, readTexts } from './catalog.js';
-import { modelPack, readModel, texturePack, unpackDxt } from './models.js';
+import { modelPack, readModel, splitPack, texturePack, unpackDxt } from './models.js';
 import { Pieces } from './road.js';
 import { GATE } from './track.js';
 import { Brushes, channel } from './ground.js';
@@ -22,9 +22,10 @@ export class Game {
     for (const p of this.parts) { this.byId.set(p.id, p); this.byName.set(p.name, p); }
     this.byChunk = new Map(this.parts.map(p => [hashU(p.name + '_CHUNK'), p])); this.byChunk.set(GATE.id, { name: GATE.name, a: { Model: GATE.name } });
     this.pieces = new Pieces(this.parts); this.themes = [1, 2, 3, 4, 5, 6, 7].filter(t => have.has('THEME0' + t));
-    say('Reading the ground brushes'); await Promise.all([this.pack('GLOBAL'), this.bin('GLOBAL')]);
+    say('Reading the ground brushes'); const [perm, temp] = await Promise.all([...['PERM', 'TEMP'].map(k => get(`/game/GLOBAL-KART/TEXTUREPACK.${k}.BIN`).catch(() => new Uint8Array())), this.pack('GLOBAL'), this.bin('GLOBAL')]);
     const g = this.packs.get('GLOBAL').now, b = this.bins.get('GLOBAL').now;
-    this.brushes = new Brushes(this.parts, n => readModel(g, hashU(n)), (n, k) => { const t = b.index.get(hashU(n)); return t ? channel(t, b.data, k) : null; });
+    const noise = splitPack(perm, temp), mask = b.index.get(hashU('TERRAINBLEND')); // (the noise pictures of the brushes are with the karts' textures)
+    this.brushes = new Brushes(this.parts, n => readModel(g, hashU(n)), (n, k) => { const u = hashU(n), t = b.index.get(u), o = t ? null : noise.get(u); return t || o ? channel(t || o, t ? b.data : temp, k) : null; }, mask && channel(mask, b.data));
     say('Sorting the props'); await this.lists(); return this;
   }
   text(k, d) { return this.texts.get(k.toLowerCase()) ?? d; }
@@ -37,7 +38,7 @@ export class Game {
     this.props = []; for (const s of ['Prop', 'WorldChunk']) for (const p of of(s)) {
       const c = p.a.Category || 'TECategory_GroupProps', d = cat.get(c); if (bad.test(c) || /^NIS_|^Parts_Pitrow/i.test(p.name) || p.a.Developer || p.a.DeveloperTag || d?.a.Developer || p.a.Hidden || seen.has(p.name)) continue; seen.add(p.name);
       const k = { part: p, id: s === 'Prop' ? hashU(p.name + '_CHUNK') : hashU(p.name), name: this.label(p), theme: Math.floor(p.a.Theme ?? 0), cat: c, catName: this.text(c) || pretty(c.replace('TECategory_', '').replace('DLCProps', 'Props')), kind: d?.a.DefType || 'Scene', group: s === 'WorldChunk' };
-      k.pack = this.packOf(k.theme); if (!k.pack) continue; k.look = this.packName(k.theme); k.pieces = k.group ? groupPieces(p, this.byName) : [{ name: p.name, model: p.a.Model, pin: p.a.Brush }]; if (!k.pieces.length || !k.pieces[0].model) continue;
+      k.pack = this.packOf(k.theme); if (!k.pack) continue; k.look = this.packName(k.theme); k.pieces = k.group ? groupPieces(p, this.byName) : [{ name: p.name, model: p.a.Model, pin: p.a.Brush, pad: p.a.BrushHeightScale }]; if (!k.pieces.length || !k.pieces[0].model) continue;
       k.behaviour = this.behaviours.get((p.a.Model || p.name).toLowerCase()) || this.behaviours.get(p.name.toLowerCase()); k.settings = this.settings(k.behaviour); this.props.push(k);
     }
     this.kinds = new Map(this.props.map(k => [k.id, k]));
@@ -73,7 +74,7 @@ export class Game {
   /** Any prop a track may hold, also ones the menus leave out. */
   kind(id) {
     let k = this.kinds.get(id); if (k !== undefined) return k; const p = this.byChunk.get(id) || this.parts.find(q => hashU(q.name) === id && q.a.NumProps); k = null;
-    if (p) { const theme = Math.floor(p.a.Theme ?? 0), pieces = p.a.NumProps ? groupPieces(p, this.byName) : [{ name: p.name, model: p.a.Model, pin: p.a.Brush }]; if (pieces.length) { k = { part: p, id, name: this.label(p), theme, cat: p.a.Category || '', catName: 'Other', kind: 'Scene', group: !!p.a.NumProps, pack: this.packOf(theme) || 'GLOBAL', look: this.packName(theme), pieces, hidden: true, behaviour: this.behaviours.get((p.a.Model || p.name).toLowerCase()) }; k.settings = this.settings(k.behaviour); } }
+    if (p) { const theme = Math.floor(p.a.Theme ?? 0), pieces = p.a.NumProps ? groupPieces(p, this.byName) : [{ name: p.name, model: p.a.Model, pin: p.a.Brush, pad: p.a.BrushHeightScale }]; if (pieces.length) { k = { part: p, id, name: this.label(p), theme, cat: p.a.Category || '', catName: 'Other', kind: 'Scene', group: !!p.a.NumProps, pack: this.packOf(theme) || 'GLOBAL', look: this.packName(theme), pieces, hidden: true, behaviour: this.behaviours.get((p.a.Model || p.name).toLowerCase()) }; k.settings = this.settings(k.behaviour); } }
     this.kinds.set(id, k); return k;
   }
   def(k) { return { name: k.part.name, id: k.id, pieces: k.pieces, values: k.settings.map(s => [s.key, s.def]) }; }
@@ -86,7 +87,7 @@ const cap = s => s[0] + s.slice(1).toLowerCase().replace('colony', ' Colony').re
 /** The props a ready-made group is built from: name, place, size and turn, four in a row in the file. */
 function groupPieces(p, byName) {
   const out = [], v = Object.values(p.a); let at = v.indexOf(p.a.NumProps) + 1;
-  for (let i = 0; i < p.a.NumProps && at + 3 < v.length; i++, at += 4) { const [n, pos, size, turn] = v.slice(at, at + 4), q = byName.get(n); if (q?.a.Model && Array.isArray(pos)) out.push({ name: n, model: q.a.Model, pin: q.a.Brush, pos, size, turn, theme: Math.floor(q.a.Theme ?? 0) }); }
+  for (let i = 0; i < p.a.NumProps && at + 3 < v.length; i++, at += 4) { const [n, pos, size, turn] = v.slice(at, at + 4), q = byName.get(n); if (q?.a.Model && Array.isArray(pos)) out.push({ name: n, model: q.a.Model, pin: q.a.Brush, pad: q.a.BrushHeightScale, pos, size, turn, theme: Math.floor(q.a.Theme ?? 0) }); }
   return out;
 }
 /** The colour picture of a mesh. */

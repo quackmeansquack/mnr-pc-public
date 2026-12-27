@@ -104,7 +104,7 @@ public sealed class TrackEditor : IDisposable
         _ => Path.Combine(UpdateData, "ROM", "TRACK"),
     };
     /// <summary>What the page may read of the game: the building parts, their models and pictures, the texts and the game's tracks.</summary>
-    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
+    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
 
     /// <summary>A file of the game: the update's, else the disc's (as the game itself looks). Null if it isn't there or isn't the page's business.</summary>
     static string? GameFile(string rel)
