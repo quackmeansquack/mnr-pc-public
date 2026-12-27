@@ -22,7 +22,7 @@ export class Brushes {
     if (p && p.a.HeightModel) {
       const m = this.model(p.a.HeightModel); if (m && m.meshes[0]) {
         const q = m.meshes[0], flat = m.max[2] - m.min[2] < .01, quad = flat && q.pos.length === 12, sh = p.a.HeightShader || '';
-        b = { part: p, pos: q.pos, uv: q.uv, index: q.index, min: m.min, max: m.max, quad, mode: /AdvNoise/.test(sh) ? 'noise' : /Noise/.test(sh) ? 'add' : /Blur/.test(sh) ? 'blur' : 'level', blend: p.a.HeightBlendMode || '', tex: this.picture(p.a.HeightTexture || '', /AdvNoise/.test(sh) ? 1 : 0), noise: /AdvNoise/.test(sh) ? [p.a.NOISEMAP1 || '', p.a.NoiseMap2 || ''] : null, picture: this.picture, mask: this.mask, reach: Math.hypot(Math.max(-m.min[0], m.max[0]), Math.max(-m.min[1], m.max[1])) };
+        b = { part: p, pos: q.pos, uv: q.uv, index: q.index, min: m.min, max: m.max, quad, solid: !flat, mode: /AdvNoise/.test(sh) ? 'noise' : /Noise/.test(sh) ? 'add' : /Blur/.test(sh) ? 'blur' : 'level', blend: p.a.HeightBlendMode || '', tex: this.picture(p.a.HeightTexture || '', /AdvNoise/.test(sh) ? 1 : 0), noise: /AdvNoise/.test(sh) ? [p.a.NOISEMAP1 || '', p.a.NoiseMap2 || ''] : null, picture: this.picture, mask: this.mask, reach: Math.hypot(Math.max(-m.min[0], m.max[0]), Math.max(-m.min[1], m.max[1])) };
         if (b.quad) { // position -> picture coordinates, solved from three corners
           const P = q.pos, U = q.uv, ax = P[3] - P[0], ay = P[4] - P[1], bx = P[6] - P[0], by = P[7] - P[1], d = ax * by - ay * bx, s = k => { const u = U[2 + k] - U[k], v = U[4 + k] - U[k], x = (u * by - v * ay) / d, y = (v * ax - u * bx) / d; return [x, y, U[k] - x * P[0] - y * P[1]]; };
           b.u = s(0); b.v = s(1);
@@ -54,16 +54,20 @@ export class Ground {
   /** One brush stroke of the track. */
   stroke(b, s) { if (b) for (const d of s.dabs) this.put(b, s, d); }
   /** One dab of a stroke. What it holds comes on top of the stroke's strength, or for levelling of the height the stroke is at. */
-  put(b, s, d) { this.dab(b, d[0], d[1], d[2] + (b.mode === 'level' ? s.pos[2] : s.power), s.size, s.turn, s.mode); }
-  dab(b, x, y, value, size, turn = 0, mode = 0) {
+  put(b, s, d) { this.dab(b, d[0], d[1], d[2] + (b.mode === 'level' ? s.pos[2] : s.power), s.size, s.turn, s.mode, s.tilt); }
+  dab(b, x, y, value, size, turn = 0, mode = 0, tilt = null) {
     const { H, w, n, half, cell } = this, R = b.reach * size, x0 = Math.max(0, Math.ceil((x - R + half) / cell)), x1 = Math.min(n, Math.floor((x + R + half) / cell)), y0 = Math.max(0, Math.ceil((y - R + half) / cell)), y1 = Math.min(n, Math.floor((y + R + half) / cell)), c = Math.cos(turn) / size, s = Math.sin(turn) / size;
-    const mask = mode & 1 ? null : this.masked(b), rough = b.mode === 'noise' ? this.noisy(b) : null, round = !b.quad, mx = (b.min[0] + b.max[0]) / 2, my = (b.min[1] + b.max[1]) / 2, r2 = ((b.max[1] - b.min[1]) / 2 * .995) ** 2; /* (the round shape isn't quite in the middle) */ let avg = 0;
+    const mask = mode & 1 ? null : this.masked(b), rough = b.mode === 'noise' ? this.noisy(b) : null, round = !b.quad, mx = (b.min[0] + b.max[0]) / 2, my = (b.min[1] + b.max[1]) / 2, r2 = ((b.max[1] - b.min[1]) / 2 * .995) ** 2; /* (the round shape isn't quite in the middle) */ let avg = 0; const lx = tilt ? -Math.tan(tilt[1]) * size : 0, ly = tilt ? Math.tan(tilt[0]) * size : 0; // (a brush that leans makes a slope)
+    if (b.solid) { // a shape with heights of its own, like a ridge
+      const P = new Float32Array(b.pos.length); for (let k = 0; k < P.length; k += 3) { const p = b.pos[k], q = b.pos[k + 1]; P[k] = x + (p * c - q * s) * size * size; P[k + 1] = y + (p * s + q * c) * size * size; P[k + 2] = Math.min(-LOW * 3, Math.max(DEEP, b.pos[k + 2] * size + value + lx * p + ly * q)); }
+      return this.mesh(P, b.index, b.blend, b.tex, b.uv, mask);
+    }
     if (b.mode === 'blur') { let k = 0; for (let j = y0; j <= y1; j += 2) for (let i = x0; i <= x1; i += 2) { avg += H[j * w + i]; k++; } avg /= k || 1; }
     for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
       const dx = i * cell - half - x, dy = j * cell - half - y, p = dx * c + dy * s, q = dy * c - dx * s; let a;
       if (round) { if ((p - mx) ** 2 + (q - my) ** 2 > r2) continue; a = 1; } else { const u = b.u[0] * p + b.u[1] * q + b.u[2], v = b.v[0] * p + b.v[1] * q + b.v[2]; if (u < 0 || v < 0 || u > 1 || v > 1) continue; a = look(b.tex, u, v); }
       const o = j * w + i; if (mask) a *= mask[o];
-      if (b.mode === 'level') { const z = Math.min(-LOW * 3, Math.max(DEEP, b.pos[2] + value)); if (b.blend === 'Max') H[o] = Math.max(H[o], z); else if (b.blend === 'Min') H[o] = Math.min(H[o], z); else H[o] += (z - H[o]) * a; }
+      if (b.mode === 'level') { const z = Math.min(-LOW * 3, Math.max(DEEP, b.pos[2] * size + value + lx * p + ly * q)); if (b.blend === 'Max') H[o] = Math.max(H[o], z); else if (b.blend === 'Min') H[o] = Math.min(H[o], z); else H[o] += (z - H[o]) * a; }
       else if (b.mode === 'add') H[o] += value * RANGE * a;
       else if (b.mode === 'noise') H[o] += value * RANGE * a * (rough ? rough[o] : .25);
       else H[o] += (avg - H[o]) * a * .5;
@@ -123,7 +127,7 @@ const smooth = t => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t
 
 /**
  * Bends a 20 m long road mesh along one piece of the road.
- * lanes: the five lanes, i: which piece. Points at x = -10..10 are road, up to 14 the shoulder, further out goes straight on.
+ * lanes: the five lanes, i: which piece. Points at x = -10..10 are road, up to 14 the shoulder, further out keeps its size however wide the shoulder is, level.
  */
 export function bend(pos, lanes, tan, i, out = new Float32Array(pos.length), mirror = false) {
   const j = i + 1, C = [0, 1, 2, 3, 4].map(l => [lanes[l][i], lanes[l][j], tan[l][i], tan[l][j]]), p = [[], [], [], [], []];
@@ -131,7 +135,9 @@ export function bend(pos, lanes, tan, i, out = new Float32Array(pos.length), mir
     const x = mirror ? -pos[k] : pos[k], t = pos[k + 1] / 20, z = pos[k + 2], t2 = t * t, t3 = t2 * t, a = 2 * t3 - 3 * t2 + 1, b = 3 * t2 - 2 * t3, c = t3 - 2 * t2 + t, d = t3 - t2;
     const lane = l => { const q = C[l]; for (let n = 0; n < 3; n++) p[l][n] = q[0][n] * a + q[1][n] * b + q[2][n] * c + q[3][n] * d; return p[l]; };
     const m = Math.abs(x), e = lane(x >= 0 ? 1 : 2), u = m <= 10 ? lane(0) : e, v = m <= 10 ? e : lane(x >= 0 ? 3 : 4), f = m <= 10 ? m / 10 : (m - 10) / 4;
-    for (let n = 0; n < 3; n++) out[k + n] = u[n] + (v[n] - u[n]) * f; out[k + 2] += z;
+    if (m <= 14) for (let n = 0; n < 3; n++) out[k + n] = u[n] + (v[n] - u[n]) * f;
+    else { const o = lane(0), X = e[0] - o[0], Y = e[1] - o[1], w = (m - 14) / (Math.hypot(X, Y) || 1); out[k] = v[0] + X * w; out[k + 1] = v[1] + Y * w; out[k + 2] = v[2]; }
+    out[k + 2] += z;
   }
   return out;
 }

@@ -115,7 +115,7 @@ export class Land {
   strokes(list) {
     let k = 0; while (k < this.seq.length && k < list.length && this.seq[k] === list[k]) k++;
     if (k === this.seq.length && k === list.length) return false;
-    const H = this.g.H; if (k === this.seq.length) H.set(this.base); else { while (this.marks.at(-1).n > k) this.marks.pop(); H.set(this.marks.at(-1).H); k = this.marks.at(-1).n; }
+    const H = this.g.H; if (k && k === this.seq.length) H.set(this.base); else { while (this.marks.at(-1).n > k) this.marks.pop(); H.set(this.marks.at(-1).H); k = this.marks.at(-1).n; }
     for (; k < list.length; k++) { if (k - this.marks.at(-1).n >= 400 || k === list.length - 1 && k - this.marks.at(-1).n > 60) { if (this.marks.length > 14) this.marks.splice(1, 1); this.marks.push({ n: k, H: H.slice() }); } this.one(list[k]); }
     this.base.set(H); this.seq = list.slice(); return true;
   }

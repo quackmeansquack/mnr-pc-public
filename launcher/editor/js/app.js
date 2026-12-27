@@ -44,10 +44,10 @@ A.selected = () => A.sel.size ? A.D.props.filter(p => A.sel.has(p.uid)) : [];
 // ---- keeping everything up to date ----
 A.touch = (...w) => { for (const k of w) A.dirty.add(k); A.V?.paint(); };
 /** Height of the ground, or of the road where there is one, under a prop. */
-/** Whether a prop levels the ground it stands on. */
-A.levels = k => !!k && k.pieces.some(q => q.pin && q.pad);
-const pads = () => { const l = [], m = new Float32Array(12); for (const p of A.D.props) { const k = A.game.kind(p.type); if (!A.levels(k)) continue; for (const q of k.pieces) { const b = q.pin && q.pad && A.game.brushes.get(M.hashU(q.pin)); if (!b) continue; matrix(m, 0, p, p.y, k.group ? q : null); l.push({ b, x: m[3], y: -m[11], z: m[7], size: q.pad * Math.hypot(m[0], m[4], m[8]), turn: Math.atan2(-m[8], m[0]) }); } } return l; };
-A.base = p => { const k = A.game.kind(p.type), y = A.V.floor(p.x, p.z, true, A.levels(k)); return k?.part.a.WaterProp ? max(y, A.D.world.water) : y; };
+/** Whether a prop, or a new one of a kind, levels the ground it stands on. */
+A.levels = (k, p) => !!k && k.pieces.some(q => q.pin && q.pad) && (!p?.r || K.pinned(p.r));
+const pads = () => { const l = [], m = new Float32Array(12); for (const p of A.D.props) { const k = A.game.kind(p.type); if (!A.levels(k, p)) continue; for (const q of k.pieces) { const b = q.pin && q.pad && A.game.brushes.get(M.hashU(q.pin)); if (!b) continue; matrix(m, 0, p, p.y, k.group ? q : null); l.push({ b, x: m[3], y: -m[11], z: m[7], size: q.pad * Math.hypot(m[0], m[4], m[8]), turn: Math.atan2(-m[8], m[0]) }); } } return l; };
+A.base = p => { const k = A.game.kind(p.type), y = A.V.floor(p.x, p.z, true, A.levels(k, p)); return k?.part.a.WaterProp ? max(y, A.D.world.water) : y; };
 /** Lays the ground anew if a prop that levels it was moved, added or taken away. */
 A.relevel = () => { if (!A.land.level(pads())) return; A.land.road(A.D, A.g, A.pcs, A.game.pieces); A.padded = true; };
 /** Props stay as high above the ground as they were when it changes. */
@@ -55,7 +55,7 @@ const follow = l => { for (const p of l) { const b = A.base(p); if (p._b !== und
 A.update = () => {
   const d = A.dirty; if (!d.size) return; const D = A.D, quiet = d.has('quiet');
   if (d.has('road') || d.has('ground')) {
-    if (d.has('road') || !A.g) A.g = M.compute(D); A.pcs = M.pieces(D, A.g, A.game.pieces, m => A.warned = m); const height = D.strokes.filter(s => A.game.brushes.get(s.brush)); A.land.strokes(height); A.land.road(D, A.g, A.pcs, A.game.pieces); if (!quiet) follow(D.props.filter(p => A.levels(A.game.kind(p.type)))); A.relevel(); const cut = A.land.holes(D, A.g, A.pcs, A.game.pieces); if (cut) A.gl.cuts(A.land.cuts, cut); A.gl.land(A.land.g.H, A.land.g.w, A.land.half, A.land.g.cell); if (d.has('road')) A.scene.bends(D, A.g, A.pcs); if (d.has('ground')) A.scene.paint(D); A.coverDirty = true;
+    if (d.has('road') || !A.g) A.g = M.compute(D); A.pcs = M.pieces(D, A.g, A.game.pieces, m => A.warned = m); const height = D.strokes.filter(s => A.game.brushes.get(s.brush)); A.land.strokes(height); A.land.road(D, A.g, A.pcs, A.game.pieces); if (!quiet) follow(D.props.filter(p => A.levels(A.game.kind(p.type), p))); A.relevel(); const cut = A.land.holes(D, A.g, A.pcs, A.game.pieces); if (cut) A.gl.cuts(A.land.cuts, cut); A.gl.land(A.land.g.H, A.land.g.w, A.land.half, A.land.g.cell); if (d.has('road')) A.scene.bends(D, A.g, A.pcs); if (d.has('ground')) A.scene.paint(D); A.coverDirty = true;
     A.padded = false; if (!quiet) follow(D.props); else for (const p of D.props) p._b = A.base(p); d.add('props'); A.profDirty = true;
   } else if (d.has('props')) { A.relevel(); if (A.padded) { A.padded = false; A.gl.land(A.land.g.H, A.land.g.w, A.land.half, A.land.g.cell); follow(D.props.filter(p => !A.sel.has(p.uid))); A.coverDirty = true; A.profDirty = true; } }
   if (d.has('props')) { for (const p of D.props) if (p._b === undefined) p._b = A.base(p); const gate = M.placeGate(D, A.g), l = D.props.filter(p => !A.sel.has(p.uid)); if (gate) l.push(gate); A.scene.props('p_', l); A.scene.props('s_', A.selected(), null, { pick: true }); }

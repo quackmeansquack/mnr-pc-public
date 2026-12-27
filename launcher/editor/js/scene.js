@@ -5,7 +5,7 @@ import { unpackDxt } from './models.js';
 import { matrix, makeGL, look } from './gl.js';
 import { clamp } from './doc.js';
 
-const COLOUR = 0xdce06689, GROUP = 6, LOAD = 6;
+const COLOUR = 0xdce06689, GROUP = 6, LOAD = 6, FLASH = 0x19410f73; // (FLASH: a picture that only lights up for a moment, like cameras in the crowd)
 export class Scene {
   constructor(game, gl, changed) { this.g = game; this.gl = gl; this.changed = changed; this.models = new Map(); this.tex = new Map(); this.road = []; this.busy = 0; this.queue = []; this.paintSeq = []; this.stamps = new Map(); }
   // ---- models ----
@@ -24,7 +24,7 @@ export class Scene {
   /** A model on the card, or null while it is still being read. */
   model(name, pack) {
     const k = pack + '|' + name; let m = this.models.get(k); if (m !== undefined) return m.meshes ? m : null; m = {}; this.models.set(k, m);
-    m.p = this.run(async () => { const q = await this.g.model(name, pack); if (!q) { m.none = true; return m; } const list = []; for (const x of q.meshes) { if (/shadow/i.test(x.material) || /collision/i.test(x.material) && x.textures.length < 2 || !x.index.length) continue; const c = x.textures.find(t => t.slot === COLOUR), t = await this.texture(c && c.id, q.pack); list.push(this.gl.mesh(x, t && t.t, t ? t.cut : 0)); } m.min = q.min; m.max = q.max; m.raw = q; m.meshes = list; this.changed('model'); return m; }).catch(e => { m.none = true; console.warn(name, e); return m; });
+    m.p = this.run(async () => { const q = await this.g.model(name, pack); if (!q) { m.none = true; return m; } const list = []; for (const x of q.meshes) { if (/shadow/i.test(x.material) || /collision/i.test(x.material) && x.textures.length < 2 || !x.index.length) continue; const c = x.textures.find(t => t.slot === COLOUR), t = await this.texture(c && c.id, q.pack); if (c && !t && x.textures.some(t => t.slot === FLASH)) continue; list.push(this.gl.mesh(x, t && t.t, t ? t.cut : 0)); } m.min = q.min; m.max = q.max; m.raw = q; m.meshes = list; this.changed('model'); return m; }).catch(e => { m.none = true; console.warn(name, e); return m; });
     return null;
   }
   /** Size of a prop in its own axes, for picking and for the outline. */
@@ -111,7 +111,7 @@ export class Shots {
   async go() { if (this.on || !this.gl) return; this.on = true; while (this.q.length) { const [k, use] = this.q.shift(); try { if (!this.done.has(k.id)) this.done.set(k.id, await this.shot(k)); use(this.done.get(k.id)); } catch (e) { console.warn(k.name, e); } } this.on = false; }
   async shot(k) {
     const b = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]; this.gl.clear(/./); let i = 0; const drop = [];
-    for (const q of k.pieces) { const m = await (k.road ? this.s.g.roadModel(k.road, k.pack) : this.s.g.model(q.model, this.s.packFor(k, q))); if (!m) continue; const l = []; for (const x of m.meshes) { if (/shadow|collision/i.test(x.material)) continue; const c = x.textures.find(t => t.slot === COLOUR); let t = null; if (c) { t = this.t.get(c.id); if (!t) { t = await this.s.load(this.gl, c.id, m.pack) || {}; this.t.set(c.id, t); } } const y = this.gl.mesh(x, t && t.t, /_trans/i.test(x.material) ? -2 : t && t.cut || 0); l.push(y); drop.push(y); }
+    for (const q of k.pieces) { const m = await (k.road ? this.s.g.roadModel(k.road, k.pack) : this.s.g.model(q.model, this.s.packFor(k, q))); if (!m) continue; const l = []; for (const x of m.meshes) { if (/shadow|collision/i.test(x.material)) continue; const c = x.textures.find(t => t.slot === COLOUR); let t = null; if (c) { t = this.t.get(c.id); if (!t) { t = await this.s.load(this.gl, c.id, m.pack) || {}; this.t.set(c.id, t); } if (!t.t && x.textures.some(t => t.slot === FLASH)) continue; } const y = this.gl.mesh(x, t && t.t, /_trans/i.test(x.material) ? -2 : t && t.cut || 0); l.push(y); drop.push(y); }
       const a = new Float32Array(12), p = q.pos || [0, 0, 0], s = q.size || 1; matrix(a, 0, { x: 0, y: 0, z: 0, rot: 0, tx: 0, tz: 0, s: 1 }, 0, k.group ? q : null); this.gl.put('s' + i++, l, a, { shadow: false }); for (let j = 0; j < 3; j++) { b[j] = Math.min(b[j], p[j] + m.min[j] * s); b[j + 3] = Math.max(b[j + 3], p[j] + m.max[j] * s); } }
     if (b[0] > b[3]) return null; const c = [(b[0] + b[3]) / 2, (b[2] + b[5]) / 2, -(b[1] + b[4]) / 2], r = Math.hypot(b[3] - b[0], b[4] - b[1], b[5] - b[2]) / 2 || 1, d = r * 2.55; this.gl.draw({ e: [c[0] + d * .62, c[1] + d * .42, c[2] + d * .72], t: c, fov: .8, near: r * .05, far: r * 20, sr: r * 2 }, { sun: [.35, .8, .5], noLand: true });
     if (this.t.size > 160) { for (const t of this.t.values()) if (t.t) this.gl.gl.deleteTexture(t.t); this.t.clear(); } const o = document.createElement('canvas'); o.width = 168; o.height = 132; o.getContext('2d').drawImage(this.c, 0, 0); drop.forEach(m => this.gl.drop(m)); return o;

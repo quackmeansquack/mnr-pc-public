@@ -163,6 +163,8 @@ export function makeProp(def, id) {
   const u = def.uid || id(), d = blank(180 + 4 * regions.length, ID.prop, u), v = view(d); v.setUint32(128, u); v.setUint32(132, def.id); v.setFloat32(148, 1); v.setUint32(164, def.flags || 0x80001200); v.setUint32(168, 0x11); v.setUint32(176, regions.length); regions.forEach((x, j) => v.setUint32(180 + 4 * j, x));
   parts.push({ id: ID.prop, data: d }); return readProp(parts);
 }
+/** Whether a prop holds on to the ground under it. Only those level it: some of the game's own buildings don't. */
+export const pinned = p => p.parts.some(r => r.id === ID.pin);
 /** A copy of a prop with ids of its own. Connections to other props are kept, connections to itself follow the copy. */
 export function copyProp(p, id) {
   const map = new Map(), parts = p.parts.map(r => ({ id: r.id, data: r.data.slice() })), swap = (v, o) => { const x = v.getUint32(o); if (map.has(x)) v.setUint32(o, map.get(x)); };
