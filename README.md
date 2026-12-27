@@ -160,7 +160,7 @@ Race setup (single player, split screen and online rooms) offers five more race 
     AI on, the server fills the room with thugs and shares them out evenly (8 racer slots with two players: three
     each), and each player's thugs go after that player.
   - **Score Attack:** no weapons; points for drifts, jumps and stunts, plus a bonus each lap.
-- **Extreme**, a fourth speed class above Fastest, is in the Speed row for races against the AI and offline Hot Laps. Not
+- **Extreme**, a fourth speed class above Elite, is in the Speed Class row for races against the AI and offline Hot Laps. Not
   online yet. An Extreme Hot Lap counts on a board of its own, shown on the website and the Discord.
 - **Braking in a drift** slows the kart and tightens the drift, in every speed class, offline and online.
 - **Last Kart Standing** was made from scratch for the PC version. Only its name was left in the game files (its rules
