@@ -116,6 +116,13 @@ namespace GameServer.Controllers.MnrPc
             if (hot == null || hot.TrackId == 0) return;
             using var db = new Database();
             Mirror(db, hot.TrackId);
+            // the Extreme Hot Lap board (HOT_LAP_EXTREME, a fourth speed class of the PC version) is today's track's only: a new day starts it empty
+            var old = db.Scores.Where(s => s.IsMNR && s.SubGroupId == (int)GameType.HOT_LAP_EXTREME - 10 && s.SubKeyId != hot.TrackId).ToList();
+            if (old.Count > 0)
+            {
+                db.Scores.RemoveRange(old); db.SaveChanges();
+                Console.WriteLine($"[mnrpc hotlap] {old.Count} Extreme Hot Lap time(s) of the last day removed");
+            }
             var stray = db.Scores.Where(s => s.IsMNR && s.SubGroupId == 700 && s.SubKeyId != hot.TrackId).ToList();
             if (stray.Count == 0) return;
             foreach (var s in stray)
@@ -617,7 +624,7 @@ namespace GameServer.Controllers.MnrPc
         /// <summary>What this server adds to stock PLGarage (the launcher reads it).</summary>
         [HttpGet]
         [Route("mnrpc/caps")]
-        public IActionResult Caps() => Content("mnrpc catalog 1", "text/plain");
+        public IActionResult Caps() => Content("mnrpc catalog 1 extreme 1", "text/plain");
 
         static bool FromHere(HttpContext ctx) => IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress ?? IPAddress.None);
 

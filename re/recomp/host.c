@@ -4099,7 +4099,8 @@ static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint3
  * ThemeThree (0x5DC4C0: kart, theme number at kart+556) in such a race it gets number 20 instead, ThemeTwenty, a name the game
  * can build but has no table for. The table is made in the KartState Lua just before the theme is built (0x5DBB30 ->
  * BuildTunedTheme): a copy of ThemeThree with a higher topSpeed (38 there) and the engine torque to reach it.
- * Not in Time Trial, Hot Lap and Score Attack: their best times and scores are kept. Not online: every player needs it.
+ * Not in Time Trial and Score Attack: their best times and scores are kept. A Hot Lap has a board of its own for it (see
+ * prehook_race_finished). Not online: every player needs it.
  * MNR_SPEED_CLASS=0 leaves the row alone, =<top speed> changes it; MNR_SPEED_CLASS_SET=<name>=<number>;... sets other numbers
  * of the theme (VehiclePhysicsParameters, or DriftV2Parameters with "drift." before the name) for tuning. */
 static uint32_t sc_val, sc_widget, sc_screen;   /* guest u32: the row's value; the row and its screen (the UI thread only) */
@@ -4132,7 +4133,7 @@ static void speed_row(uint32_t screen) {   /* the race setup's list has just bee
 }
 static void speed_row_poll(uint32_t screen) {   /* before each update of the race setup screen */
     if (!sc_widget || screen != sc_screen) return;
-    uint32_t type = ld_u32(screen + 392), top = type == 3 || type == 4 || type == 6 ? 2 : 3, v = ld_u32(sc_val);
+    uint32_t type = ld_u32(screen + 392), top = type == 3 || type == 6 ? 2 : 3, v = ld_u32(sc_val);
     if (ld_u32(sc_widget + 188) != sc_val) return;
     if (ld_u32(sc_widget + 200) != top) st_u32(sc_widget + 200, top);
     if (v > top) st_u32(sc_val, v = top);
@@ -4140,11 +4141,14 @@ static void speed_row_poll(uint32_t screen) {   /* before each update of the rac
     if (sc_armed != (v == 3)) { sc_armed = v == 3; static int nlog; if (nlog++ < 12) printf("[speed] the fourth speed class is %s\n", sc_armed ? "on" : "off"); }
 }
 static uint32_t race_setup_now(ctx_t *c);
-void prehook_kart_theme_set(ctx_t *c) {   /* 0x5DC4C0 (kart, theme number) */
-    if (!sc_armed || game_online || ARG32(1) != 3) return;
+static int speed_race(ctx_t *c) {   /* the race now is one of the fourth class (not career, split screen, or a Hot Lap booth's: its board, 2) */
+    if (!sc_armed || game_online) return 0;
     ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
     uint32_t s = race_setup_now(c); *c = sv;
-    if (!s || ld_u32(s + 0x2BC) != 2 || ld_u8(s + 0x2F7) || ld_u8(s + 0x2EF)) return;   /* (career, split screen) */
+    return s && ld_u32(s + 0x2BC) == 2 && !ld_u8(s + 0x2F7) && !ld_u8(s + 0x2EF) && ld_u32(s + 0x2C8) != 2;
+}
+void prehook_kart_theme_set(ctx_t *c) {   /* 0x5DC4C0 (kart, theme number) */
+    if (ARG32(1) != 3 || !speed_race(c)) return;
     c->r[4] = 20;
 }
 static volatile int sc_player;   /* a kart of a player on this PC runs the fourth class now */
@@ -4795,8 +4799,23 @@ static uint32_t race_setup_now(ctx_t *c) {
 static void rolling_restore(void);
 static int sa_race;   /* a Score Attack race (its mode setup) */
 static void sa_race_start(ctx_t *c); static void sa_race_end(ctx_t *c);
+/* A Hot Lap in the fourth speed class (Extreme): today's track has a board of its own for it on the server, which the website
+ * and Discord show (the game's own boards have no place for it). Asked once per Hot Lap: mnrpc/caps says whether this server
+ * has one ("extreme"); a server without it would file the lap under a wrong board, so nothing is sent there. The lap goes
+ * out as any Hot Lap's does (prehook_race_finished) with the board's name changed; no ghosts, neither raced nor kept. */
+static volatile int xl_caps;   /* 1 the server has the board, -1 it doesn't, 0 not known */
+static int so_server(char *buf, size_t n);
+static int xl_ask(void *arg) {
+    (void)arg;
+    char srv[64], s[128] = ""; uint8_t *b = NULL; int n = so_server(srv, sizeof srv) ? net_http_get(srv, "/mnrpc/caps", &b) : -1;
+    if (n > 0) { size_t k = (size_t)n < sizeof s - 1 ? (size_t)n : sizeof s - 1; memcpy(s, b, k); s[k] = 0; }
+    free(b);
+    xl_caps = n <= 0 ? 0 : strstr(s, "extreme") ? 1 : -1;
+    printf("[hotlap] Extreme board: %s\n", xl_caps > 0 ? "the server has one" : n > 0 ? "not on this server" : "the server didn't answer");
+    return 0;
+}
 /* Hot Lap ghosts (see mnrHotLapSetup in lks_lua): sets the Lua global mnrHotLapGhosts while the Hot Lap setup runs, true
- * offline (game_online), not split screen, not career. MNR_HOTLAP_GHOSTS=0 turns them off. */
+ * offline (game_online), not split screen, not career, not Extreme. MNR_HOTLAP_GHOSTS=0 turns them off. */
 static uint32_t hl_fin[64]; static int hl_nfin, hl_dnf;   /* Hot Lap: the race components finished this race; AI DNF'd */
 static void hotlap_ghosts_flag(ctx_t *c, uint32_t L, uint32_t name) {
     static const char yes[] = "mnrHotLapGhosts = true", no[] = "mnrHotLapGhosts = false";
@@ -4804,9 +4823,11 @@ static void hotlap_ghosts_flag(ctx_t *c, uint32_t L, uint32_t name) {
     if (off < 0) { const char *e = getenv("MNR_HOTLAP_GHOSTS"); off = e && *e == '0'; }
     if (!ysrc) { nsrc = gstrdup(no, sizeof no - 1); PLAT_FENCE(); ysrc = gstrdup(yes, sizeof yes - 1); }
     uint32_t s = race_setup_now(c);
-    int on = !off && s && !game_online && !ld_u8(s + 0x2EF) && !ld_u8(s + 0x2F7);
-    static int nlog; if (nlog++ < 4) printf("[hotlap] ghosts %s (online %d, split %u, career %u)\n",
-        on ? "on" : "off", game_online, s ? ld_u8(s + 0x2EF) : 0, s ? ld_u8(s + 0x2F7) : 0);
+    int extreme = speed_race(c), on = !off && !extreme && s && !game_online && !ld_u8(s + 0x2EF) && !ld_u8(s + 0x2F7);
+    static int nlog; if (nlog++ < 4) printf("[hotlap] ghosts %s (online %d, split %u, career %u%s)\n",
+        on ? "on" : "off", game_online, s ? ld_u8(s + 0x2EF) : 0, s ? ld_u8(s + 0x2F7) : 0, extreme ? ", Extreme" : "");
+    static uint64_t asked;   /* (once per race: every kart's setup comes here) */
+    if (extreme && xl_caps <= 0 && plat_tick_ms64() - asked > 5000) { asked = plat_tick_ms64(); plat_thread_create(NULL, xl_ask, NULL, 1 << 20, 0); }
     if (on) lua_run_chunk(c, L, ysrc, sizeof yes - 1, name, NULL, 0);
     else lua_run_chunk(c, L, nsrc, sizeof no - 1, name, NULL, 0);
 }
@@ -5282,12 +5303,16 @@ void prehook_race_finished(ctx_t *c) {
         return;
     }
     uint32_t track = ld_u32(setup + 0x2D0);
+    int extreme = sc_player;
+    const char *no = !extreme ? NULL : lks_race != 2 ? "not a Hot Lap" : sc_top() != 45 || getenv("MNR_SPEED_CLASS_SET") || getenv("MNR_DRIFT_BRAKE_SET") ? "its karts are tuned" :
+        xl_caps <= 0 ? "the server has no board for it" : NULL;
+    if (no) { if (why) printf("[hotlap] an Extreme lap is not uploaded: %s\n", no); return; }
     ctx_t sv = *c;
     c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
     uint32_t comp = lks_component(c, ld_u32(me + 20), 0x014F3D10u);
     float lap = comp >= 0x10000 ? ld_f32(comp + 676) : -1.f;
-    static uint32_t last_track; static float last_lap;   /* one upload per race end */
-    if (!(lap > 0.f && lap < 3000.f) || (int32_t)track <= 0 || (track == last_track && lap == last_lap)) {
+    static uint32_t last_track; static float last_lap; static int last_x;   /* one upload per race end */
+    if (!(lap > 0.f && lap < 3000.f) || (int32_t)track <= 0 || (track == last_track && lap == last_lap && extreme == last_x)) {
         if (why) printf("[hotlap] race end not uploaded: lap %.3f, track %u\n", lap, track);
         *c = sv; return;
     }
@@ -5301,7 +5326,7 @@ void prehook_race_finished(ctx_t *c) {
      * record (+28), as UploadLocalGhost reads it: track +12, data +28, size +32, ready +36. It is sent here and marked
      * sent, so the results screen doesn't upload it again as a Time Trial. */
     uint32_t gm_ = ld_u32(0x0137D78Cu), rec = gm_ >= 0x10000 ? ld_u32(gm_ + 28) : 0, gdata = 0, gsize = 0;
-    if (rec >= 0x10000 && ld_u8(rec + 36) && ld_u32(rec + 12) == track) {
+    if (!extreme && rec >= 0x10000 && ld_u8(rec + 36) && ld_u32(rec + 12) == track) {
         gdata = ld_u32(rec + 28); gsize = ld_u32(rec + 32);
         if (gdata < 0x10000 || gsize == 0 || gsize > (4u << 20)) gdata = gsize = 0;
     }
@@ -5310,12 +5335,16 @@ void prehook_race_finished(ctx_t *c) {
     st_u32(sp + 0x78, 0); st_u32(sp + 0x7C, gm_);                      /* its context: the ghost manager */
     c->r[3] = ws; c->r[4] = 0x21; c->r[5] = track; c->r[6] = chr; c->r[7] = kart; c->r[8] = 0;
     c->r[9] = gdata; c->r[10] = gsize; F(1) = lap;
+    /* the board's name, "ONLINE_HOT_SEAT_RACE" (0x21): copied into the request during the call */
+    char *board = (char *)gp(0x00DB16B0u), was[21]; memcpy(was, board, sizeof was);
+    if (extreme) memcpy(board, "HOT_LAP_EXTREME", 16);
     call_guest(c, 0x007E9528u);
+    if (extreme) memcpy(board, was, sizeof was);
     int sent = (int)(uint32_t)c->r[3];
     *c = sv;
     if (sent && gsize) st_u8(rec + 36, 0);
-    last_track = track; last_lap = lap;
-    printf("[hotlap] lap %.3f on track %u (character %u, kart %u, ghost %u bytes): %s\n", lap, track, chr, kart, gsize,
+    last_track = track; last_lap = lap; last_x = extreme;
+    printf("[hotlap] %slap %.3f on track %u (character %u, kart %u, ghost %u bytes): %s\n", extreme ? "Extreme " : "", lap, track, chr, kart, gsize,
            sent ? "sent to the server" : "the request could not be made");
 }
 

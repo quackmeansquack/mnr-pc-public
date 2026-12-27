@@ -22,6 +22,13 @@ Four stock files get small changes. Two so that a single-player Hot Lap's time (
 One so that the ghosts of such a Hot Lap (the Community Hot Laps booth) are found:
   GameServer/Controllers/Player/LeaderBoardController.cs
       a Hot Lap ghost that isn't there is looked up as a Time Trial's, which is how it was stored
+Three so that Hot Laps in the PC version's fourth speed class (Extreme) get a board of their own, for today's track only:
+  GameServer/Models/GameBrowser/GameType.cs
+      HOT_LAP_EXTREME, which the PC version sends when mnrpc/caps says "extreme" (scores: sub group 750)
+  GameServer/GameResources/MNR.single_player_game.create_finish_and_post_stats.xml
+      the same name in the request's list of game types
+  GameServer/Controllers/Common/GamesController.cs
+      such a lap on a track other than today's Hot Lap is refused
 And one so that signing in doesn't fail with a server error:
   GameServer/Implementation/Common/Session.cs
       a new player's id is above every id in use (stock PLGarage counts the players, so after one was deleted the next
@@ -160,6 +167,22 @@ def hotlap_ghosts(game):
           '                data = storage.LoadGhostCarData(GameType.ONLINE_TIME_TRIAL_RACE, Platform.PS3, track_id, player_id);'])])
 
 
+def extreme_board(game):
+    """Extreme Hot Laps: their own game type (see the top)."""
+    change(os.path.join(game, 'Models', 'GameBrowser', 'GameType.cs'), 'HOT_LAP_EXTREME', 'Extreme Hot Laps', [
+        (['        OVERALL_RACE', '    }'],
+         ['        OVERALL_RACE,', '        HOT_LAP_EXTREME = 760   // (MNR PC) a Hot Lap in the PC version\'s fourth speed class', '    }'])])
+    change(os.path.join(game, 'GameResources', 'MNR.single_player_game.create_finish_and_post_stats.xml'), 'HOT_LAP_EXTREME', 'Extreme Hot Laps', [
+        (['options="OVERALL,RACE,BATTLE,BUBBLE_CHASE,'], ['options="OVERALL,HOT_LAP_EXTREME,RACE,BATTLE,BUBBLE_CHASE,'])])
+    change(os.path.join(game, 'Controllers', 'Common', 'GamesController.cs'), 'HOT_LAP_EXTREME', 'Extreme Hot Laps', [
+        (['            if (Track == null || user == null)', '            {', '                var errorResp = new Response<EmptyResponse>',
+          '                {', '                    status = new ResponseStatus { id = -620, message = "No player creation exists for the given ID" },'],
+         ['            if (Track == null || user == null',
+          "                || (game.game_type == GameType.HOT_LAP_EXTREME && (!session.IsMNR || game.track_idx != hotlap?.TrackId)))   // (MNR PC) today's track only",
+          '            {', '                var errorResp = new Response<EmptyResponse>',
+          '                {', '                    status = new ResponseStatus { id = -620, message = "No player creation exists for the given ID" },'])])
+
+
 def login(game):
     """New players' ids and missing or damaged tickets (see the top)."""
     parse = "            byte[] ticketData = Convert.FromBase64String(ticket.Trim('\\n').Trim('\\0'));"
@@ -191,6 +214,7 @@ def main():
     no_ghost_scores(game)
     hotlap_lookup(game)
     hotlap_ghosts(game)
+    extreme_board(game)
     login(game)
     print('Done. Now rebuild PLGarage (see README.md, step 5).')
 
