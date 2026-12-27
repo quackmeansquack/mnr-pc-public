@@ -116,7 +116,7 @@
       <div class="clock"><b class="hotLeft">–</b><span>until a new track (midnight UTC)</span></div>
       <p class="mute small">An official track. One lap, one try, ghosts only: the Hot Lap booth in the Modspot.</p>
     </div>
-    <div class="board"><ul class="rows" id="hotBoard"></ul></div>
+    <div class="board"><div class="hottabs" id="hotTabs" role="tablist"><button role="tab" aria-selected="true" data-b="board">Up to Elite</button><button role="tab" aria-selected="false" data-b="extreme">Extreme</button></div><ul class="rows" id="hotBoard"></ul></div>
   </div>
   <div class="hot comm" id="booth" hidden>
     <div class="img" id="boothImg"></div>
@@ -153,6 +153,9 @@
   <h2>What's new on PC</h2>
   <p class="lead">Everything the PS3 game had, plus a few things it didn't.</p>
   <div class="grid3">
+    <div class="feat card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></div><h3>3D track editor</h3><p>Build tracks on your PC with mouse and keyboard: draw the road, shape the ground, place props, then test it in the game.</p><a class="link go" href="guides.html#editor">How to use it &rarr;</a></div>
+    <div class="feat card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div><h3>Extreme speed class</h3><p>A fourth speed class, faster than Elite, for races against the AI and offline Hot Laps, with a Hot Lap board of its own.</p><a class="link go" href="guides.html#driving">Where to find it &rarr;</a></div>
+    <div class="feat card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20c0-8 4-12 12-12M12 4l4 4-4 4"/></svg></div><h3>Braking in a drift</h3><p>Brake while you drift to slow down and turn tighter. It used to end the drift. Works in every speed class, offline and online.</p><a class="link go" href="guides.html#driving">How it works &rarr;</a></div>
     <div class="feat card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6z"/><path d="M9 12l2 2 4-4"/></svg></div><h3>Five more race modes</h3><p>Last Kart Standing, Thug Race, Score Attack, Time Trial and Hot Lap, in single player, split screen and online rooms.</p><a class="link go" href="guides.html#modes">How they work &rarr;</a></div>
     <div class="feat card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg></div><h3>Track Shuffle</h3><p>A random community track every race, downloaded for you, from a pool you choose.</p><a class="link go" href="guides.html#shuffle">How to use it &rarr;</a></div>
     <div class="feat card"><div class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg></div><h3>Daily Hot Laps</h3><p>A new Hot Lap track every day, and one picked from the community. Set a time and see where you stand.</p><a class="link go" href="#leaderboards">Today's tracks &rarr;</a></div>
@@ -410,6 +413,14 @@ let hotEnds = 0;
 function hotTick() { if (!hotEnds) return; const left = hotEnds - Date.now() / 1000;
   const t = left > 60 ? ago(left) : left > 0 ? 'under a minute' : 'any moment';
   document.querySelectorAll('.hotLeft').forEach(b => b.textContent = t); }
+let hotNow = null, hotKind = 'board';
+$('hotTabs').onclick = e => { const b = e.target.closest('button'); if (!b || !hotNow) return; hotKind = b.dataset.b; hotTimes(); };
+function hotTimes() {   // the Hot Lap's two boards: the game's three speed classes together, and Extreme
+  for (const b of $('hotTabs').children) b.setAttribute('aria-selected', b.dataset.b == hotKind);
+  const l = hotNow[hotKind] || [], ul = $('hotBoard'); ul.replaceChildren();
+  if (!l.length) ul.append(empty(hotKind == 'extreme' ? 'No Extreme times yet. Pick Extreme under Race Settings at the Hot Lap booth.' : 'No times yet. Set the first one!'));
+  l.slice(0, 10).forEach(e => ul.append(timeRow(e)));
+}
 function hotCard(p, track, board) {   // p: 'hot' or 'booth'
   $(p).hidden = !track; if (!track) return;
   const img = $(p + 'Img');
@@ -423,7 +434,7 @@ async function loadHotLap() {
   let h; try { h = await api('/api/hotlap'); } catch { return; }
   $('hots').hidden = !h.track && !h.booth;
   hotEnds = h.ends - (h.now - Date.now() / 1000); hotTick();
-  hotCard('hot', h.track, h.board || []); hotCard('booth', h.booth, h.booth_board || []);
+  hotNow = h; hotCard('hot', h.track, h.board || []); if (h.track) hotTimes(); hotCard('booth', h.booth, h.booth_board || []);
   const hist = (h.history || []).slice(0, 7), host = $('hotHistRows'); host.replaceChildren();
   $('hotHist').hidden = !hist.length;
   for (const d of hist) {
@@ -432,7 +443,9 @@ async function loadHotLap() {
     const cell = (kind, t, who, empty) => { const c = el('div', 'cell'); c.append(el('b', '', t ? `${kind} ${t.name}` : '–'));
       const s = el('span'); if (who) { s.append(`${who.name} · `); s.append(el('em', '', laptime(who.time))); } else s.textContent = empty;
       c.append(s); return c; };
-    row.append(cell('🔥', d.track, d.winner, 'No times'), cell('🎪', d.booth, d.best, 'No laps yet'));
+    const hot = cell('🔥', d.track, d.winner, 'No times');
+    if (d.extreme) { const s = el('span'); s.style.display = 'block'; s.append(`Extreme: ${d.extreme.name} · `, el('em', '', laptime(d.extreme.time))); hot.append(s); }
+    row.append(hot, cell('🎪', d.booth, d.best, 'No laps yet'));
     host.append(row);
   }
 }
