@@ -127,7 +127,7 @@ function offRoad(l) { for (const p of l) { const r = M.nearRoad(A.g, p.x, p.z), 
 // ---- putting it on screen ----
 export function build(a) {
   A = a; $('#tools').innerHTML = TOOLS.map(t => t ? `<button data-tool="${t[0]}" aria-label="${t[3]}">${icon(t[2])}</button>` : '<hr>').join('');
-  A.ui = only => {
+  A.ui = only => { if (A.D) document.title = A.D.name + ' - Track editor';
     if (!A.D) return; if (!only || only === 'opts') options(); if (only) return; menus(); document.querySelectorAll('#tools button').forEach(b => b.classList.toggle('on', b.dataset.tool === A.tool)); if (document.activeElement !== $('#tname')) $('#tname').value = A.D.name;
     $('#bundo').disabled = !A.undo.length; $('#bredo').disabled = !A.redo.length; const v = $('#vseg'); v.innerHTML = [['3d', '3D'], ['top', 'From above']].map(([k, n]) => `<button data-act="${k === '3d' ? 'v3' : 'vtop'}" class="${A.view === k ? 'on' : ''}">${n}</button>`).join('');
     tabs('#tabs1', 'panel1', [['props', 'Properties'], ['history', 'History']]); const bad = A.marks().length, worst = A.marks().some(m => m.lvl === 'bad'); tabs('#tabs2', 'panel2', [['library', 'Library'], ['world', 'World'], ['checks', 'Checks ' + `<span class="badge ${bad ? worst ? 'bad' : '' : 'ok'}">${bad || '✓'}</span>`]]);
