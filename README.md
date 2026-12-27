@@ -125,6 +125,24 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 - **Screens that aren't 16:9:** Settings > Graphics > Screen shape (16:10, 3:2, 21:9, 24:10 or 32:9). The race and the 3D scenes fill
   the whole screen; the menus and HUD keep the console's 16:9 shape in the middle. Off (16:9) by default.
 
+## Track editor
+
+Creations > Installed and mine > **Track editor** opens a 3D editor in a window of its own (drawn by Edge or Chrome,
+or a tab in your usual browser without them; it runs on your PC and sends nothing anywhere). It has what Track Studio
+has, and works more like a picture editor: tools down the left side, their settings along the top, and undo for
+everything.
+
+- Draw the road with points, set its height, width, banking, surface, fences and shoulders, shape and paint the ground,
+  and place, spray or line up props. Auto populate fills in scenery, item pods and boost pads.
+- Sky, sun, haze, water and wind, and the parts of every theme and expansion pack in your copy of the game.
+- Ride goes round the lap in the editor. Test in the game saves the track and starts the game, where it is under
+  Race, Creations, and in Track Studio; share it from there as usual.
+- Lay a picture under the track and draw over it, or open one of your tracks or a downloaded one (as a copy, when its
+  creator allows remixes). Checks lists what would make the game refuse the track.
+- Every save keeps the version before it. The tracks are the game's own files, so Track Studio opens them too.
+
+It reads the models and pictures from your own copy of the game; none come with the launcher.
+
 ## Extra race modes (experimental)
 
 Race setup (single player, split screen and online rooms) offers five more race types than the original game:
@@ -142,6 +160,9 @@ Race setup (single player, split screen and online rooms) offers five more race 
     AI on, the server fills the room with thugs and shares them out evenly (8 racer slots with two players: three
     each), and each player's thugs go after that player.
   - **Score Attack:** no weapons; points for drifts, jumps and stunts, plus a bonus each lap.
+- **Extreme**, a fourth speed class above Fastest, is in the Speed row for races against the AI and offline Hot Laps. Not
+  online yet. An Extreme Hot Lap counts on a board of its own, shown on the website and the Discord.
+- **Braking in a drift** slows the kart and tightens the drift, in every speed class. Not online yet.
 - **Last Kart Standing** was made from scratch for the PC version. Only its name was left in the game files (its rules
   were an empty placeholder). Each time the leader completes a lap, the last karts still racing are knocked out, as
   many as it takes to be down to one kart by the final lap: with 8 karts and 9 laps one a lap, with 12 karts and 3 laps

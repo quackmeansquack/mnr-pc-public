@@ -131,6 +131,16 @@ export function nudge(D, g, i, what, dv, reach, base) {
 export function fromLine(raw, closed, step = STEP) {
   let q = resample(raw, 6, closed); for (let p = 0; p < 6; p++) q = q.map((a, j) => { if (!closed && (!j || j === q.length - 1)) return a; const u = q[mod(j - 1, q.length)], v = q[(j + 1) % q.length]; return { x: (u.x + a.x * 2 + v.x) / 4, z: (u.z + a.z * 2 + v.z) / 4 }; }); return resample(q, step, closed);
 }
+/** Road points about 20 m apart along a smooth curve through the places `a`; each says which place it leads to (k). */
+export function curve(a, closed, step = STEP) {
+  if (a.length < 2) return a.map(p => ({ x: p.x, z: p.z, k: 0 })); const n = a.length, at = i => closed ? a[mod(i, n)] : a[clamp(i, 0, n - 1)], q = [];
+  for (let i = 0; i < (closed ? n : n - 1); i++) { // (centripetal Catmull-Rom: no loops or overshoot where places are close together)
+    const P = [at(i - 1), at(i), at(i + 1), at(i + 2)], t = [0]; for (let j = 0; j < 3; j++) t.push(t[j] + max(.01, Math.sqrt(hypot(P[j + 1].x - P[j].x, P[j + 1].z - P[j].z)))); const d = hypot(P[2].x - P[1].x, P[2].z - P[1].z), m = max(1, round(d / 5));
+    for (let s = 0; s < m; s++) { const u = t[1] + (t[2] - t[1]) * s / m, one = c => { const L = (i, j, A, B) => (A * (t[j] - u) + B * (u - t[i])) / (t[j] - t[i]), v = P.map(p => p[c]), A1 = L(0, 1, v[0], v[1]), A2 = L(1, 2, v[1], v[2]), A3 = L(2, 3, v[2], v[3]); return L(1, 2, L(0, 2, A1, A2), L(1, 3, A2, A3)); }; q.push({ x: one('x'), z: one('z'), k: (i + 1) % n }); }
+  }
+  if (!closed) q.push({ x: a[n - 1].x, z: a[n - 1].z, k: n - 1 }); const l = closed ? [...q, q[0]] : q, acc = [0]; for (let i = 1; i < l.length; i++) acc.push(acc[i - 1] + hypot(l[i].x - l[i - 1].x, l[i].z - l[i - 1].z)); const len = acc.at(-1), c = max(1, round(len / step)), o = []; let i = 0;
+  for (let j = 0; j <= c - (closed ? 1 : 0); j++) { const s = len * j / c; while (i < l.length - 2 && acc[i + 1] < s) i++; const f = clamp((s - acc[i]) / (acc[i + 1] - acc[i] || 1), 0, 1); o.push({ x: mix(l[i].x, l[i + 1].x, f), z: mix(l[i].z, l[i + 1].z, f), k: l[i].k }); } return o;
+}
 function resample(r, step, closed) {
   const l = closed ? [...r, r[0]] : r, acc = [0]; for (let i = 1; i < l.length; i++) acc.push(acc[i - 1] + hypot(l[i].x - l[i - 1].x, l[i].z - l[i - 1].z)); const len = acc.at(-1), n = max(1, round(len / step)), o = []; let i = 0;
   for (let k = 0; k <= n - (closed ? 1 : 0); k++) { const s = len * k / n; while (i < l.length - 2 && acc[i + 1] < s) i++; const t = clamp((s - acc[i]) / (acc[i + 1] - acc[i] || 1), 0, 1); o.push({ x: mix(l[i].x, l[i + 1].x, t), z: mix(l[i].z, l[i + 1].z, t) }); } return o;

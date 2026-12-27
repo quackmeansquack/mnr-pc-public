@@ -64,7 +64,7 @@ export function makeGL(cv) {
       let s = sets.get(name); if (!mats || !mats.length) { if (s) s.n = 0; return; } if (!s) { s = { b: gl.createBuffer() }; sets.set(name, s); }
       gl.bindBuffer(gl.ARRAY_BUFFER, s.b); gl.bufferData(gl.ARRAY_BUFFER, mats, gl.DYNAMIC_DRAW); Object.assign(s, { meshes, n: mats.length / 12, flat: 0, ghost: false, pick: false, shadow: true, dim: 1, ...o });
     },
-    still(name, meshes, o) { this.put(name, meshes, o?.lift ? STILL.map((v, i) => i === 7 ? o.lift : v) : STILL, o); },
+    still(name, meshes, o) { this.put(name, meshes, STILL.map((v, i) => i === 7 ? o?.lift || v : i % 4 < 3 ? v * (o?.scale || 1) : v), o); },
     clear(re) { for (const [k, s] of sets) if (re.test(k)) { gl.deleteBuffer(s.b); sets.delete(k); } },
     land(H, w, half, cell) {
       gl.bindTexture(gl.TEXTURE_2D, hm); if (!land || land.w !== w) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.R32F, w, w, 0, gl.RED, gl.FLOAT, H); const n = w - 1, d = new Uint32Array(n * n * 6); let o = 0; for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) { const a = j * w + i; d[o++] = a; d[o++] = a + 1; d[o++] = a + w; d[o++] = a + 1; d[o++] = a + w + 1; d[o++] = a + w; } idx ||= { a: gl.createVertexArray(), b: gl.createBuffer() }; gl.bindVertexArray(idx.a); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idx.b); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, d, gl.STATIC_DRAW); gl.bindVertexArray(null); idx.n = d.length; } else gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, w, gl.RED, gl.FLOAT, H);

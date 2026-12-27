@@ -59,11 +59,12 @@ export class Scene {
     this.changed('road');
   }
   // ---- sky and ground of a theme ----
-  async theme(t) {
-    if (this.themeNow === t) return; this.themeNow = t; const pack = this.g.packOf(t), id = n => hashU(n), first = async l => { for (const n of l) { const x = await this.texture(id(n), pack); if (x) return x; } return null; };
+  async theme(t, size = 1024) {
+    const scale = size / 1024; if (this.pano?.length && this.themeNow === t && this.panoScale !== scale) this.gl.still('pano', this.pano, { shadow: false, dim: .5, scale }); this.panoScale = scale;
+    if (this.themeNow === t) return; this.themeNow = t; this.pano = null; const pack = this.g.packOf(t), id = n => hashU(n), first = async l => { for (const n of l) { const x = await this.texture(id(n), pack); if (x) return x; } return null; };
     this.gl.put('pano', [], null); const m = await this.g.model('PanoramaTheme' + t, pack).catch(() => null) || await this.g.model('PANORAMATHEME' + t, pack).catch(() => null), l = []; if (m) for (const x of m.meshes) { const c = x.textures.find(q => q.slot === COLOUR), q = await this.texture(c && c.id, m.pack); l.push(this.gl.mesh(x, q && q.t, q ? q.cut : 0)); }
     const base = await this.g.texture(id('TRN_ColB_T' + t + '_Default'), pack), cliff = await first([`TRN_Cliffs_Thm_${t}_D`, `TRN_CLIFFS_THM${t}_D`]), detail = await this.g.texture(id(`TRN_THEME${t}_DETAILMAP`), pack);
-    if (this.themeNow !== t) return; if (l.length) this.gl.still('pano', l, { shadow: false, dim: .5 }); this.look = { base: base ? average(base) : null, cliff: cliff && cliff.t, detail: detail && this.gl.texture(detail) }; this.changed('theme');
+    if (this.themeNow !== t) return; this.pano = l; if (l.length) this.gl.still('pano', l, { shadow: false, dim: .5, scale: this.panoScale }); this.look = { base: base ? average(base) : null, cliff: cliff && cliff.t, detail: detail && this.gl.texture(detail) }; this.changed('theme');
   }
   // ---- painting ----
   async stamp(id) {
