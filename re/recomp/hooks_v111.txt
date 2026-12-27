@@ -105,6 +105,7 @@ a59e0c prehook_game_printf pre
 # A fourth speed class: a kart given the fastest theme gets ThemeTwenty, made before it is built (host.c)
 5dc4c0 prehook_kart_theme_set pre
 5dbb30 prehook_kart_theme_load pre
+481240 prehook_race_settings_copy pre
 # Braking in a drift slows and tightens it (host.c): the pad, the physics step, the drift's state and forces
 5f3ff8 prehook_kart_pad pre
 80ac40 prehook_kart_step pre
@@ -202,3 +203,8 @@ b64e28 prehook_height_field pre
 359d74 prehook_repave_gone pre
 # libgcm's cellGcmFlush: publishes the commands and wakes the RSX command processor (host.c)
 827264 hook_gcm_flush native
+# breadcrumbs over the start line (host.c)
+425b40 hook_crumb_check native
+299a38 hook_crumb_progress native
+# the small block allocator: a free block that was written to (host.c)
+1d64e8 prehook_small_block pre

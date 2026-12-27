@@ -4109,13 +4109,19 @@ static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint3
  * BuildTunedTheme): a copy of ThemeThree with a higher topSpeed (38 there) and the engine torque to reach it.
  * Not in Time Trial and Score Attack: their best times and scores are kept. A Hot Lap has a board of its own for it (see
  * prehook_race_finished). Not online: every player needs it.
+ * Track Studio's Race Settings (the same screen, screen+0x28 = 0, no AI racers row) has a choice of its own, taken with
+ * Select (0x71A124 saves the settings in the profile, where it is Fastest) for the Test Race and the Test Drive.
  * MNR_SPEED_CLASS=0 leaves the row alone, =<top speed> changes it; MNR_SPEED_CLASS_SET=<name>=<number>;... sets other numbers
  * of the theme (VehiclePhysicsParameters, or DriftV2Parameters with "drift." before the name) for tuning. */
 static uint32_t sc_val, sc_widget, sc_screen;   /* guest u32: the row's value; the row and its screen (the UI thread only) */
 static volatile int sc_armed;                   /* the race setup with the row was the last one shown, and the row is at the new class */
+static volatile int sc_studio;                  /* Track Studio's Race Settings are at the new class */
+static volatile int sc_in_studio;               /* in Track Studio's editor, or in a race started from it (from the game's state changes) */
+static int sc_keep;                             /* the other race setups' row was at the new class last */
+#define SC_TOP 65.0   /* the class's top speed (Fastest: 38); 45 until v2026.12.27.0235 */
 static double sc_top(void) {
     static double v = -1;
-    if (v < 0) { const char *e = getenv("MNR_SPEED_CLASS"); v = e ? atof(e) : 45; if (v > 90) v = 90; if (v < 0) v = 0; }
+    if (v < 0) { const char *e = getenv("MNR_SPEED_CLASS"); v = e ? atof(e) : SC_TOP; if (v > 90) v = 90; if (v < 0) v = 0; }
     return v;
 }
 static void speed_row(uint32_t screen) {   /* the race setup's list has just been built */
@@ -4127,17 +4133,19 @@ static void speed_row(uint32_t screen) {   /* the race setup's list has just bee
         if (ld_u32(n - 4 + 188) == screen + 388 && ld_u32(n - 4 + 192) == 0x013801E4u && ld_u32(n - 4 + 200) == 2) w = n - 4;
         if (ld_u32(n - 4 + 188) == screen + 0x178 && ld_u32(n - 4 + 192) == 0x013801F8u) offline = 1;   /* the AI racers row */
     }
-    if (!w || !offline) return;
+    int studio = ld_u32(screen + 0x28) == 0;
+    if (!w || !(offline || studio)) return;
     if (!labels) {
         uint32_t l = gmalloc(4 * 4);
         for (uint32_t i = 0; i < 3; i++) st_u32(l + 4 * i, ld_u32(0x013801E4u + 4 * i));
         st_u32(l + 12, gstrdup("Extreme", 7));
         sc_val = gmalloc(4); st_u32(sc_val, 0); labels = l;
     }
-    if (ld_u32(sc_val) != 3 || ld_u32(screen + 388) != 2) st_u32(sc_val, ld_u32(screen + 388));   /* (kept between race setups) */
+    uint32_t now = ld_u32(screen + 388);
+    st_u32(sc_val, now == 2 && (studio ? sc_studio : sc_keep) ? 3 : now);   /* (kept between race setups) */
     st_u32(w + 188, sc_val); st_u32(w + 192, labels); st_u32(w + 200, 3);
     sc_widget = w; sc_screen = screen;
-    static int nlog; if (nlog++ < 4) printf("[speed] race setup 0x%08x: a fourth speed class (current %u)\n", screen, ld_u32(sc_val));
+    static int nlog; if (nlog++ < 4) printf("[speed] %s 0x%08x: a fourth speed class (current %u)\n", studio ? "Track Studio's race settings" : "race setup", screen, ld_u32(sc_val));
 }
 static void speed_row_poll(uint32_t screen) {   /* before each update of the race setup screen */
     if (!sc_widget || screen != sc_screen) return;
@@ -4146,17 +4154,35 @@ static void speed_row_poll(uint32_t screen) {   /* before each update of the rac
     if (ld_u32(sc_widget + 200) != top) st_u32(sc_widget + 200, top);
     if (v > top) st_u32(sc_val, v = top);
     st_u32(screen + 388, v > 2 ? 2 : v);
+    if (ld_u32(screen + 0x28) == 0) return;   /* (Track Studio's: with Select) */
+    sc_keep = v == 3;
     if (sc_armed != (v == 3)) { sc_armed = v == 3; static int nlog; if (nlog++ < 12) printf("[speed] the fourth speed class is %s\n", sc_armed ? "on" : "off"); }
+}
+void prehook_race_settings_copy(ctx_t *c) {   /* 0x481240 (race setup, settings): from Track Studio's Race Settings, on Select */
+    if ((uint32_t)c->lr != 0x71A128u || !sc_screen || ARG32(1) != sc_screen + 0x2C) return;   /* (the rows may be gone by now) */
+    int on = ld_u32(sc_val) == 3;
+    static int nlog; if (nlog++ < 12) printf("[speed] Track Studio: speed class %u saved as %u\n", ld_u32(sc_val), ld_u32(ARG32(1) + 0x50));
+    int was = sc_studio; sc_studio = on;
+    if (on == was) return;
+    /* The game gives the editor's kart its class when the editor opens and after a Test Race only (0x3A44F0, 0x3D5480: every
+     * kart of the list at 0x14F3FBC): a Test Drive before that kept the old one. */
+    uint32_t list = 0x014F3FBCu, val = ld_u32(sc_val), guard = 0; ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    for (uint32_t n = ld_u32(list + 4); n >= 0x10000 && n != list && guard < 16; n = ld_u32(n + 4), guard++)
+        rs_call(c, 0x005DC4C0u, n - 0x48, on ? 20 : val < 3 ? val + 1 : 3);
+    *c = sv;
 }
 static uint32_t race_setup_now(ctx_t *c);
 static int speed_race(ctx_t *c) {   /* the race now is one of the fourth class (not career, split screen, or a Hot Lap booth's: its board, 2) */
-    if (!sc_armed || game_online) return 0;
+    if (!(sc_in_studio ? sc_studio : sc_armed) || game_online) return 0;
     ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
     uint32_t s = race_setup_now(c); *c = sv;
     return s && ld_u32(s + 0x2BC) == 2 && !ld_u8(s + 0x2F7) && !ld_u8(s + 0x2EF) && ld_u32(s + 0x2C8) != 2;
 }
 void prehook_kart_theme_set(ctx_t *c) {   /* 0x5DC4C0 (kart, theme number) */
-    if (ARG32(1) != 3 || !speed_race(c)) return;
+    uint32_t lr = (uint32_t)c->lr;
+    if (ARG32(1) != 3) return;
+    if (lr == 0x3A44F4u || lr == 0x3D5484u) { if (!sc_studio) return; }   /* Track Studio's Test Drive: from the settings, no race */
+    else if (!speed_race(c)) return;
     c->r[4] = 20;
 }
 static volatile int sc_player;   /* a kart of a player on this PC runs the fourth class now */
@@ -4746,6 +4772,7 @@ static void pcst_log(ctx_t *c, const char *f) {
     if (f[0] != 'G' && f[0] != 'K' && f[0] != '[') return;
     if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
         const char *s = f + 9; if (*s == '_') s++; if (!strncmp(s, "Kart_", 5)) s += 5;
+        if (strstr(s, "TrackEdit")) sc_in_studio = 1; else if (!strncmp(s, "FE", 2) || !strncmp(s, "Enter", 5)) sc_in_studio = 0;
         if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
@@ -5312,7 +5339,7 @@ void prehook_race_finished(ctx_t *c) {
     }
     uint32_t track = ld_u32(setup + 0x2D0);
     int extreme = sc_player;
-    const char *no = !extreme ? NULL : lks_race != 2 ? "not a Hot Lap" : sc_top() != 45 || getenv("MNR_SPEED_CLASS_SET") || getenv("MNR_DRIFT_BRAKE_SET") ? "its karts are tuned" :
+    const char *no = !extreme ? NULL : lks_race != 2 ? "not a Hot Lap" : sc_top() != SC_TOP || getenv("MNR_SPEED_CLASS_SET") || getenv("MNR_DRIFT_BRAKE_SET") ? "its karts are tuned" :
         xl_caps <= 0 ? "the server has no board for it" : NULL;
     if (no) { if (why) printf("[hotlap] an Extreme lap is not uploaded: %s\n", no); return; }
     ctx_t sv = *c;
@@ -7765,6 +7792,43 @@ static const char *lua_global_string(ctx_t *c, uint32_t L, const char *g, char *
     return out;
 }
 
+/* A crash report from Track Studio (2026-12-27, leaving after a save): something had written a 4 over the link of a free block, the
+ * game gave that out as the next block, and stopped. What writes it is not known. A free block's link is 0 or in its own page:
+ * any other ends the page's list there (its other free blocks, 8 KB at most, stay unused), and the log gets what was written. */
+void prehook_small_block(ctx_t *c) {   /* 0x1D64E8(size class, page's last 16 bytes, size, ...) */
+    uint32_t at = ARG32(1), b = ld_u32(at + 8), next;
+    if (b - (at & ~0x1FFFu) >= 0x1FF0u || !(next = ld_u32(b)) || (next - (at & ~0x1FFFu) < 0x1FF0u && !(next & 15))) return;
+    static int said;
+    if (said++ < 8) printf("[heap] free block %08x (%u bytes, thread %08x) had been written to: %08x %08x %08x %08x, before it %08x %08x %08x %08x; its page's other free blocks are left alone\n",
+        b, 16u * (ld_u16(at + 12) + 1), (uint32_t)c->thread_id, next, ld_u32(b + 4), ld_u32(b + 8), ld_u32(b + 12),
+        ld_u32(b - 16), ld_u32(b - 12), ld_u32(b - 8), ld_u32(b - 4));
+    st_u32(b, 0);
+}
+/* In a crash report: is the game's own heap damaged, and what is written there? Its small blocks (16 to 512 bytes) lie in pages
+ * of 8 KB; a free one starts with the address of the next free one, and the page's last 16 bytes have the page after it in
+ * the list (+4), the first free block (+8) and the size (+12). Whatever wrote to a block after it was given back shows there. */
+static void crash_heap_report(void) {
+    const uint32_t heap = 0xEFDCBC, lo = ld_u32(heap + 0x68), hi = ld_u32(heap + 0x6C); int bad = 0, pages = 0;
+    if (lo < 0x30000000u || hi <= lo || hi > 0x40000000u || (lo & 0x1FFF)) return;
+    for (uint32_t i = 0; i < 32 && bad < 6; i++) {
+        uint32_t ring = heap + 0xA0 + 0x80 * i, size = 16 * (i + 1), at = ld_u32(ring + 4);
+        for (int n = 0; n < 4096 && at != ring && bad < 6; n++, pages++) {
+            if (at < lo || at >= hi || (at & 0x1FFF) != 0x1FF0) { fprintf(stderr, "    game heap: %u byte blocks: bad page %08x\n", size, at); bad++; break; }
+            uint32_t page = at & ~0x1FFFu, b = ld_u32(at + 8), before = 0;
+            for (int k = 0; b && k < 512; k++) {
+                if (b < page || b >= at || (b & 15)) {
+                    fprintf(stderr, "    game heap: %u byte blocks, page %08x: free block %d is %08x; before it %08x\n", size, page, k, b, before); bad++;
+                    for (uint32_t a = before ? before - (before - page >= 32 ? 32 : 0) : page, e = a + size + 64; a < e && a < at; a += 16)
+                        fprintf(stderr, "      %08x: %08x %08x %08x %08x\n", a, ld_u32(a), ld_u32(a + 4), ld_u32(a + 8), ld_u32(a + 12));
+                    break;
+                }
+                before = b; b = ld_u32(b);
+            }
+            at = ld_u32(at + 4);
+        }
+    }
+    fprintf(stderr, "    game heap: %d pages of small blocks looked at, %d damaged\n", pages, bad);
+}
 static void log_drain(void);
 static void crash_handler(const plat_fault_t *f) {
     log_drain();
@@ -7820,6 +7884,7 @@ static void crash_handler(const plat_fault_t *f) {
         }
     }
     fprintf(stderr, "\n");
+    crash_heap_report();
     log_drain();   /* the process ends right after this: without the wait, reports stopped mid-line */
 }
 
@@ -8425,6 +8490,35 @@ void prehook_stroke_load(ctx_t *c) {   /* 0x37E668(list, stroke): a stroke has b
     uint32_t s = ARG32(1); int n = 0;
     for (uint32_t p = ld_u32(s + 84); p && p != s + 80 && n < 5000; p = ld_u32(p + 4), n++)
         for (int k = 0; k < 2; k++) { uint32_t h = ld_u16(p + 8 + 2 * k); if ((h & 0x7C00) && (h & 0x7C00) < 0x7800) st_u16(p + 8 + 2 * k, (uint16_t)(h + 0x400)); }
+}
+/* Breadcrumbs: a trail that ends at a lower lap position than it starts was drawn against the race, so the editor turns it
+ * round when it is finished. One that goes forward over the start line ends lower too, and was turned the wrong way: its arrows
+ * then point backwards, and as races link the road at a trail's first arrow to the road at its last, the shortcut doesn't count.
+ * More than half a lap "back" is over the line. */
+void f_00425b40_orig(ctx_t *restrict c);
+void hook_crumb_check(ctx_t *c) {      /* 0x425B40(tool, cursor) -> what is wrong with the trail so far; 0x10: backwards */
+    uint32_t tool = ARG32(0), sp = (uint32_t)c->r[1], track = ld_u32(0xF03D40), trail = ld_u32(tool + 0x178);
+    f_00425b40_orig(c);
+    if (!((uint32_t)c->r[3] & 0x10) || !track || !trail || ld_u32(track + 0x32B0)) return;   /* (+0x32B0: the cursor is on a branch, not on the lap) */
+    float step = ld_f32(0x1479560), lap = (float)((int16_t)ld_u16(track + 0x3100) - 1) * step;
+    float from = ld_f32(trail + 4), to = (ld_f32(sp - 0x130 + 0xCC) + 0.5f) * step;            /* the place on the road it found, still in its frame */
+    if (to >= 0 && to < from && from - to > lap / 2) c->r[3] &= ~(uint64_t)0x10;
+}
+/* A race turns a kart's place on a trail into its share of the lap by going evenly from the trail's start to its end. Over the
+ * start line that ran down from 0.95 to 0.04, and a lap is counted when the share drops from the end to the beginning at once:
+ * whoever drove over the trail got no lap. Up to the line and on from 0, as the road does. */
+void f_00299a38_orig(ctx_t *restrict c);
+void hook_crumb_progress(ctx_t *c) {   /* 0x299A38(place: link, how far) -> 0 to 1 */
+    uint32_t link = ld_u32(ARG32(0)), road, graph, track = ld_u32(0xF03D40);
+    float at = ld_f32(ARG32(0) + 4);
+    f_00299a38_orig(c);
+    if (!link || !track || !(at >= 0) || (ld_u32((road = ld_u32(link + 12)) + 4) & 1)) return;   /* (1: the road itself) */
+    graph = ld_u32(link);
+    float a = ld_f32(ld_u32(graph + 80 * ld_u32(link + 4) + 4)), b = ld_f32(ld_u32(graph + 80 * ld_u32(link + 8) + 4));
+    float lap = (float)((int16_t)ld_u16(track + 0x3100) - 1), from = ld_f32(road + 16), to = ld_f32(road + 20);
+    if (!(a - b > lap / 2) || to == from) return;
+    a += (at - from) / (to - from) * (b + lap - a);
+    c->f[1].d = (a >= lap ? a - lap : a) / lap;
 }
 /* Tools that lay props in a line (0x399F60: brush, cursor's matrix) add one after the other until the last one is near the cursor.
  * If it never gets there (it did not beyond 475 m, when only some of the limits above were scaled), that filled the memory in one
