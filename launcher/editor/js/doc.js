@@ -11,7 +11,7 @@ export const SURFACE = { road: 1, look: 1, left: 'H', right: 'H', bridge: 0, tun
 
 // ---- from a track file ----
 export function fromTrack(t, pieces, info = {}) {
-  const D = { name: info.name || t.road.name || 'Track', about: info.about || '', tags: info.tags || [], id: info.id || 0, size: abs(t.world.min[0]) > 600 ? 2048 : 1024, closed: true, pts: [], pic: null };
+  const D = { name: info.name || t.road.name || 'Track', about: info.about || '', tags: info.tags || [], id: info.id || 0, size: K.isBig(t) ? 2048 : 1024, closed: true, pts: [], pic: null };
   D.world = { ...t.world }; D.theme = t.road.theme; D.themes = t.world.themes.slice();
   const L = t.road.lanes, n = L[0].length - 1;
   for (let i = 0; i < n; i++) {

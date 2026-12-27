@@ -46,7 +46,10 @@ export function write(t) {
   out.push({ id: ID.strokeOrder, data: order(t.strokeOrder, sequence(t.strokeList, t.strokes)) }, { id: ID.world, data: writeWorld(t.world) });
   return join(out);
 }
-export const save = t => pack(write(t), t.head);
+/** The PC version marks a track made for the 2 km map ("MNR2" in a spare word of the file's header). */
+const BIG = 0x4D4E5232, BIG_AT = 0x2C;
+export const isBig = t => view(t.head).getUint32(BIG_AT) === BIG || Math.abs(t.world.min[0]) > 600;
+export const save = t => { const f = pack(write(t), t.head); if (isBig(t)) view(f).setUint32(BIG_AT, BIG); return f; };
 
 const list = d => { const v = view(d), l = []; for (let i = 0, n = v.getUint32(64); i < n; i++) l.push(v.getUint32(68 + 4 * i)); return l; };
 /** The ids of what is left, in the old list's order, with everything new after it. */
