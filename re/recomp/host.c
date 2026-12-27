@@ -4217,12 +4217,12 @@ void prehook_kart_theme_load(ctx_t *c) {   /* 0x5DBB30 (kart, ...): builds the k
  * brake keeps it: the kart follows a speed that falls steadily (db_rate) to a part of the drift's own (db_keep) and stays
  * there, on the brake or the gas as needed (sliding alone slows a kart more than its brakes do; without the gas it stopped),
  * the drift's push (targets at drift +148 / +152) comes down with it, and the stick reaches further: tighter into the turn,
- * wider out of it.
+ * wider out of it (35% more than the game's own 110 into the turn; the game's 65 centred, 30 away and force 5000 change in step).
  * Kart state = kart + 220: +552 velocity, +604 drifting, +640 steering, +648 gas/brake. Input = kart + 1240.
  * MNR_DRIFT_BRAKE=0 off, =2 only in the fourth speed class; MNR_DRIFT_BRAKE_SET=<brake 0-1>,<turning rate with the stick
  * into the turn>,<centred>,<away from it>,<turning force>,<speed kept 0-1>,<speed lost per second>. */
 static struct { volatile uint32_t kart; volatile int held; volatile float top, goal; } db_pad[4];   /* top: the speed the drift holds without the brake; goal: with it, now */
-static float db_brake = 0.25f, db_in = 165, db_mid = 45, db_out = -40, db_force = 10000, db_keep = 0.6f, db_rate = 12;
+static float db_brake = 0.25f, db_in = 148.5f, db_mid = 51, db_out = -19, db_force = 8500, db_keep = 0.6f, db_rate = 12;
 static int db_mode(void) {
     static int v = -1;
     if (v < 0) {
