@@ -1523,17 +1523,25 @@ static void gcm_get_configuration(ctx_t *c) {   /* CellGcmConfig* */
     st_u32(p + 16, 650000000); st_u32(p + 20, 500000000);
     RET(0);
 }
+/* The io offset at which the RSX expects reports in main memory: the game maps a megabyte of its own there
+ * (cellGcmMapEaIoAddress), whenever it gets to it. The pool for track sections used to be mapped across it, so whatever lay
+ * 22 to 23 MB into that pool had no offset any more: on tracks that large, some of the road was not drawn. */
+#define GCM_IO_REPORTS 0x0E000000u
+static uint32_t gcm_free_io(uint32_t size) {   /* the lowest free io range for that many bytes */
+    uint32_t n = (size + 0xFFFFF) >> 20, p = (gcm_io_size + 0xFFFFF) >> 20;
+    for (uint32_t i = p; i < p + n && p + n <= 4096; i++)
+        if (gcm_io_map[i] || i == GCM_IO_REPORTS >> 20) p = i + 1;
+    return p << 20;
+}
 static void gcm_map_main_memory(ctx_t *c) {   /* (ea, size, u32 *offset) */
-    static uint32_t next_io = 0;
-    if (!next_io) next_io = (gcm_io_size + 0xFFFFF) & ~0xFFFFFu;
     /* The studios map their pool again on every visit, at the same place (unmapping does nothing here): the same io address
      * again, or a few dozen visits would use them all up. */
     static struct { uint32_t ea, size, io; } done[64]; static int ndone;
     for (int i = 0; i < ndone; i++) if (done[i].ea == ARG32(0) && done[i].size == ARG32(1)) { gcm_map(ARG32(0), done[i].io, ARG32(1)); st_u32(ARG32(2), done[i].io); RET(0); return; }
-    if (ndone < 64) { done[ndone].ea = ARG32(0); done[ndone].size = ARG32(1); done[ndone++].io = next_io; }
-    gcm_map(ARG32(0), next_io, ARG32(1));
-    st_u32(ARG32(2), next_io);
-    next_io += (ARG32(1) + 0xFFFFF) & ~0xFFFFFu;
+    uint32_t io = gcm_free_io(ARG32(1));
+    if (ndone < 64) { done[ndone].ea = ARG32(0); done[ndone].size = ARG32(1); done[ndone++].io = io; }
+    gcm_map(ARG32(0), io, ARG32(1));
+    st_u32(ARG32(2), io);
     RET(0);
 }
 static void gcm_map_ea_io(ctx_t *c) { gcm_map(ARG32(0), ARG32(1), ARG32(2)); RET(0); }   /* (ea, io, size) */
@@ -1541,7 +1549,7 @@ static void gcm_address_to_offset(ctx_t *c) {   /* (address, u32 *offset) */
     uint32_t a = ARG32(0), off = 0;
     if (a >= RSX_LOCAL) off = a - RSX_LOCAL;
     else {
-        if (!gcm_ea_to_io_checked(a, &off)) { RET(0x80210002); return; }   /* CELL_GCM_ERROR_FAILURE */
+        if (!gcm_ea_to_io_checked(a, &off)) { RET(0x802100FF); return; }   /* CELL_GCM_ERROR_FAILURE (the game compares with it) */
     }
     st_u32(ARG32(1), off);
     RET(0);
