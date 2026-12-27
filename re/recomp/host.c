@@ -4198,7 +4198,7 @@ static int db_mode(void) {
     return v;
 }
 static int db_on(uint32_t kart) {   /* this kart: a player's, drifting, with the brake held */
-    if (!db_mode() || (db_mode() == 2 && !sc_player) || game_online || !ld_u8(kart + 220 + 604)) return 0;
+    if (!db_mode() || (db_mode() == 2 && !sc_player) || !ld_u8(kart + 220 + 604)) return 0;
     for (int i = 0; i < 4; i++) if (db_pad[i].kart == kart) return db_pad[i].held;
     return 0;
 }

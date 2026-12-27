@@ -162,7 +162,7 @@ Race setup (single player, split screen and online rooms) offers five more race 
   - **Score Attack:** no weapons; points for drifts, jumps and stunts, plus a bonus each lap.
 - **Extreme**, a fourth speed class above Fastest, is in the Speed row for races against the AI and offline Hot Laps. Not
   online yet. An Extreme Hot Lap counts on a board of its own, shown on the website and the Discord.
-- **Braking in a drift** slows the kart and tightens the drift, in every speed class. Not online yet.
+- **Braking in a drift** slows the kart and tightens the drift, in every speed class, offline and online.
 - **Last Kart Standing** was made from scratch for the PC version. Only its name was left in the game files (its rules
   were an empty placeholder). Each time the leader completes a lap, the last karts still racing are knocked out, as
   many as it takes to be down to one kart by the final lap: with 8 karts and 9 laps one a lap, with 12 karts and 3 laps
