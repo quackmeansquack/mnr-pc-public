@@ -28,7 +28,7 @@
                             <Border Name="PART_Bar" Width="3" Height="16" CornerRadius="2" HorizontalAlignment="Left" Margin="-12,0,0,0" Background="Transparent"/>
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <PathIcon Data="{TemplateBinding Tag}" Width="18" Height="18" Foreground="{TemplateBinding Foreground}"/>
-                                <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                <ContentPresenter Name="PART_Name" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
                                                   VerticalAlignment="Center" RecognizesAccessKey="True"/>
                             </StackPanel>
                         </Grid>
@@ -82,6 +82,10 @@
     <Style Selector="CheckBox">
         <Setter Property="Margin" Value="0,4"/>
     </Style>
+    <!-- the sidebar; "slim": icons only, while a track is open in the track editor -->
+    <Style Selector="Border.sidebar"><Setter Property="Width" Value="220"/></Style>
+    <Style Selector="Border.sidebar.slim"><Setter Property="Width" Value="58"/></Style>
+    <Style Selector="Border.sidebar.slim RadioButton.nav /template/ ContentPresenter#PART_Name"><Setter Property="IsVisible" Value="False"/></Style>
     <Style Selector="RadioButton:not(.nav)">
         <Setter Property="Margin" Value="0,0,16,0"/>
     </Style>

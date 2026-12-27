@@ -1480,6 +1480,24 @@ sealed class CoreTests(string tmp)
         Post("/api/bye", new { });
         Check(!ed.InUse, "editor: not in use after the window closed");
 
+        Eq(Code(stranger, "/api/clipboard"), 403, "editor: only the editor reads it");
+        using (var q = new HttpRequestMessage(HttpMethod.Get, ed.InsideUrl("mine-5000", true))) { using var r = stranger.Send(q); Eq(r.Headers.Location?.OriginalString, "/?app=1&open=mine-5000", "editor: a track asked for comes before the last one"); }
+        using (var q = new HttpRequestMessage(HttpMethod.Get, ed.InsideUrl(null, true))) { using var r = stranger.Send(q); Eq(r.Headers.Location?.OriginalString, "/?app=1&resume=1", "editor: going on with the last track"); }
+        using (var q = new HttpRequestMessage(HttpMethod.Get, ed.InsideUrl("mine-1%0d%0aX-Bad:%201", false))) { using var r = stranger.Send(q); Eq(r.Headers.Location?.OriginalString, "/?app=1", "editor: only a track's name goes into the address"); }
+        bool? editing = null; ed.Editing += on => editing = on;
+        Post("/api/state", new { editing = true }); Eq(editing, true, "editor: says when a track is open");
+        ed.Clipboard = () => Task.FromResult<string?>("text"); Check(Text("/api/clipboard").Contains("text"), "editor: paste reads the clipboard");
+        TrackEditor.Left Leave(string? says, object? answer, bool wait = true)
+        {
+            bool asked = false;
+            var t = ed.Leave(() => { if (answer != null) _ = Task.Run(() => Post("/api/left", answer)); return Task.FromResult(says); }, () => asked = true, TimeSpan.FromSeconds(wait ? 10 : 0.2));
+            var l = t.GetAwaiter().GetResult(); Eq(asked, says == "ask", "editor: the launcher knows whether the player is asked"); return l;
+        }
+        Eq(Leave("", null), new TrackEditor.Left(true), "editor: nothing loaded, nothing to wait for");
+        Eq(Leave("wait", new { ok = true, resume = true, name = "A" }), new TrackEditor.Left(true, Resume: true, Name: "A"), "editor: left with a track open");
+        Eq(Leave("ask", new { ok = true, stay = true }).Stay, true, "editor: the player stays");
+        Eq(Leave("wait", null, false).Ok, false, "editor: no answer");
+
         int port = ed.Port; var url = ed.Url; ed.Dispose();
         using var again = new TrackEditor(() => s);
         Eq((again.Port, again.Url), (port, url), "editor: an open window finds it again after a restart");

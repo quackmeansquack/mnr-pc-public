@@ -31,7 +31,7 @@
     <InternalsVisibleTo Include="MNRSetupCli" />
   </ItemGroup>
 
-  <!-- the track editor's page (launcher/editor), served to a browser window by Core/TrackEditor.cs -->
+  <!-- the track editor's page (launcher/editor), served to the launcher's window by Core/TrackEditor.cs -->
   <ItemGroup>
     <EditorFile Include="..\editor\**\*" />
     <EmbeddedResource Include="@(EditorFile)" LogicalName="editor/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />

@@ -127,9 +127,8 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 
 ## Track editor
 
-Creations > Installed and mine > **Track editor** opens a 3D editor in a window of its own (drawn by Edge or Chrome,
-or a tab in your usual browser without them; it runs on your PC and sends nothing anywhere). It has what Track Studio
-has, and works more like a picture editor: tools down the left side, their settings along the top, and undo for
+**Track editor** in the launcher's sidebar, under Creations, is a 3D editor (it runs on your PC and sends nothing
+anywhere). It has what Track Studio has, and works more like a picture editor: tools down the left side, their settings along the top, and undo for
 everything.
 
 - Draw the road with points, set its height, width, banking, surface, fences and shoulders, shape and paint the ground,
@@ -142,6 +141,11 @@ everything.
 - Every save keeps the version before it. The tracks are the game's own files, so Track Studio opens them too.
 
 It reads the models and pictures from your own copy of the game; none come with the launcher.
+
+The editor is unloaded when you go to another page of the launcher, and opens where you were when you come back. It asks
+first when a track has changes that aren't saved. It is drawn with what the system has for this: WebView2 on Windows
+(part of Windows 11, and of Windows 10 with Edge), WebKit on macOS, WebKitGTK on Linux (Ubuntu, Debian: `libwebkit2gtk-4.1-0`,
+Fedora: `webkit2gtk4.1`, Arch: `webkit2gtk-4.1`). Without it the editor can still open in the browser.
 
 ## Extra race modes (experimental)
 

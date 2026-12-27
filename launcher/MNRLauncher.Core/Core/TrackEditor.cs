@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 namespace MNRLauncher.Core;
 
 /// <summary>The 3D track editor (launcher/editor: a web page packed into the launcher) and the small web server behind
-/// it. The page runs in a browser window and reads the player's own copy of the game through this server; tracks are
+/// it. The page runs in the launcher's own window (a browser window where the system has no web view) and reads the player's own copy of the game through this server; tracks are
 /// saved where Track Studio keeps its own (USRDIR/1/DATA/LOCAL/TRACK), so the game lists them as the player's tracks.
 ///
 /// The server listens on 127.0.0.1 only. A window gets in with a random key in its first address, kept as a cookie from
@@ -20,6 +20,8 @@ public sealed class TrackEditor : IDisposable
 {
     /// <summary>Starts the game after "Test in the game"; returns what went wrong, or null.</summary>
     public Func<Task<string?>>? Play { get; set; }
+    /// <summary>The text on the clipboard, for Paste in the page's own menu.</summary>
+    public Func<Task<string?>>? Clipboard { get; set; }
 
     readonly TcpListener listener = null!;
     readonly string key;
@@ -59,6 +61,34 @@ public sealed class TrackEditor : IDisposable
     long lastSeen;
     /// <summary>Whether an editor window is open: the page says so now and then, and when it closes (closing the launcher would cut it off).</summary>
     public bool InUse => lastSeen != 0 && Environment.TickCount64 - lastSeen < 75_000;
+
+    /// <summary>The address for the launcher's own window.</summary>
+    /// <param name="track">"mine-5001" or "downloaded-10000005": the track to open; null for the start screen.</param>
+    /// <param name="resume">Go on with what was open when the page was last unloaded (<see cref="Leave"/>).</param>
+    public string InsideUrl(string? track, bool resume) => Url + "&app=1" + (track != null ? "&open=" + track : resume ? "&resume=1" : "");
+    /// <summary>A track was opened or closed on the page (not on the UI thread).</summary>
+    public event Action<bool>? Editing;
+    /// <summary>What came of leaving the page. Stay: the player had changes that aren't saved, was asked, and stays. Resume: there is a track to go on with the next time.</summary>
+    public sealed record Left(bool Ok, bool Stay = false, bool Resume = false, string? Name = null, string? Error = null);
+    TaskCompletionSource<Left>? leaving;
+    /// <summary>Asks the page whether it can go, and waits for its answer.</summary>
+    /// <param name="leave">Runs editor.leave() on the page: "ask" when it asks the player about changes, "wait" when it only
+    /// notes what is open, else nothing is loaded yet.</param>
+    /// <param name="asking">The page asks the player: that takes as long as it takes.</param>
+    public async Task<Left> Leave(Func<Task<string?>> leave, Action? asking, TimeSpan wait)
+    {
+        var t = leaving = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var what = await leave().WaitAsync(wait) ?? "";
+            if (what.Contains("ask")) { asking?.Invoke(); return await t.Task; }
+            return what.Contains("wait") ? await t.Task.WaitAsync(wait) : new Left(true);
+        }
+        catch (TimeoutException) { return new Left(false, Error: "The track editor did not answer."); }
+        finally { leaving = null; }
+    }
+    /// <summary>The page is gone (it stopped): nobody answers any more.</summary>
+    public void Gone() => leaving?.TrySetResult(new Left(true));
     public void Dispose() { stop.Cancel(); listener.Stop(); }
 
     // ---------------------------------------------------------------- the folders
@@ -255,6 +285,15 @@ public sealed class TrackEditor : IDisposable
     }
     string CookieName => "mnr-editor-" + Port;   // (cookies are shared by all ports of an address)
 
+    /// <summary>What stays in the page's address once the key is out of it.</summary>
+    static string PageQuery(Request q)
+    {
+        var l = new List<string>();
+        foreach (var k in new[] { "app", "resume" }) if (q.Query.GetValueOrDefault(k) == "1") l.Add(k + "=1");
+        if (Regex.IsMatch(q.Query.GetValueOrDefault("open") ?? "", @"^(mine|downloaded|game)-\d{1,10}$")) l.Add("open=" + q.Query["open"]);
+        return l.Count == 0 ? "" : "?" + string.Join('&', l);
+    }
+
     async Task Answer(Stream net, Request q)
     {
         if (!Allowed(q)) { await Send(net, 403, "text/plain; charset=utf-8", "Open the track editor from the launcher."u8.ToArray()); return; }
@@ -262,14 +301,21 @@ public sealed class TrackEditor : IDisposable
         var p = q.Path; Match m;
         if (q.Method == "GET" && p == "/" && q.Query.ContainsKey("t"))
         {   // the key moves from the address into a cookie the page's scripts can't read
-            await Send(net, 302, "text/plain", Array.Empty<byte>(), $"Location: /{(Regex.IsMatch(q.Query.GetValueOrDefault("open") ?? "", @"^(mine|downloaded|game)-\d{1,10}$") ? "?open=" + q.Query["open"] : "")}\r\nSet-Cookie: {CookieName}={key}; Path=/; HttpOnly; SameSite=Strict\r\n"); return;
+            await Send(net, 302, "text/plain", Array.Empty<byte>(), $"Location: /{PageQuery(q)}\r\nSet-Cookie: {CookieName}={key}; Path=/; HttpOnly; SameSite=Strict\r\n"); return;
         }
         lastSeen = p == "/api/bye" ? 0 : Environment.TickCount64;
         var s = settings();
         switch (q.Method, p)
         {
             case ("GET", "/api/here") or ("POST", "/api/bye"): await Ok(new { ok = true }); return;
+            case ("POST", "/api/state"): Editing?.Invoke(JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("editing").GetBoolean()); await Ok(new { ok = true }); return;
+            case ("POST", "/api/left"):
+            {
+                var left = JsonSerializer.Deserialize<Left>(q.Body, Json);
+                await Ok(new { ok = true }); if (left != null) leaving?.TrySetResult(left); return;
+            }
             case ("GET", "/api/info"): await Ok(new { player = Accounts.ExportName(s), playerId = PlayerId(), theme = Themes.Get(s.Theme).Name, version = AppInfo.LauncherVersion, remix = s.AllowRemix, packs = Packs() }); return;
+            case ("GET", "/api/clipboard"): await Ok(new { text = Clipboard == null ? null : await Clipboard() }); return;
             case ("GET", "/api/tracks"): await Ok(Tracks()); return;
             case ("GET", "/api/nextid"): await Ok(new { id = NextId() }); return;
             case ("POST", "/api/save"):
@@ -342,7 +388,7 @@ public sealed class TrackEditor : IDisposable
     };
 
     // the page may only talk to this server, and no other page may show it in a frame
-    const string Always = "Cache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n" +
+    const string Always = "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n" +
         "Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'\r\n";
     static byte[] Head(int code, string type, long length, string more) => Encoding.Latin1.GetBytes(
         $"HTTP/1.1 {code} {code switch { 200 => "OK", 206 => "Partial Content", 302 => "Found", 403 => "Forbidden", 404 => "Not Found", 416 => "Range Not Satisfiable", _ => "Error" }}\r\n" +
@@ -371,11 +417,10 @@ public sealed class TrackEditor : IDisposable
         await net.FlushAsync();
     }
 
-    // ---------------------------------------------------------------- the window
+    // ---------------------------------------------------------------- without a web view
 
-    /// <summary>Opens the editor in a window of its own (Edge or Chrome without their toolbars), else in the usual browser.</summary>
-    /// <param name="track">"mine-5001" or "downloaded-10000005": the track to open; null for the start screen.</param>
-    public void Open(string? track = null)
+    /// <summary>For systems without a web view: opens the editor in a window of Edge or Chrome without their toolbars, else in the usual browser.</summary>
+    public void OpenInBrowser(string? track = null)
     {
         var url = Url + (track == null ? "" : "&open=" + track);
         foreach (var (exe, first) in Browsers())

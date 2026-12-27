@@ -26,6 +26,7 @@ PLIST = '''<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleVersion</key><string>@ASM@</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSMicrophoneUsageDescription</key><string>Voice chat in online races.</string>
 </dict></plist>
 '''

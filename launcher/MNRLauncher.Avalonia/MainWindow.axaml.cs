@@ -14,7 +14,7 @@ namespace MNRLauncher;
 // =====================================================================================================================
 // HOW PAGES PLUG INTO THE SHELL  (read this before porting a page; 5.3b-1/2/3)
 //
-// The window is a sidebar (seven RadioButtons: Play, Creations, Mods, Profiles, Settings, Updates, and in the public
+// The window is a sidebar (eight RadioButtons: Play, Creations, Track editor, Mods, Profiles, Settings, Updates, and in the public
 // edition Setup) and one page area. A sidebar entry owns ONE page Control; the page is made the first time the entry is
 // shown and kept (so its state survives navigation), and is refreshed every time it is shown again.
 //
@@ -58,7 +58,7 @@ public interface IUpdatePage { void CheckNow(); }
 public interface IShotPage { Task PrepareForShot(); }
 
 /// <summary>The sidebar entries.</summary>
-public enum NavPage { Play, Creations, Mods, Profiles, Settings, Updates, Setup }
+public enum NavPage { Play, Creations, Editor, Mods, Profiles, Settings, Updates, Setup }
 
 /// <summary>The launcher's main window: sidebar navigation, shared settings, and the update notice. How pages plug in:
 /// see the comment above.</summary>
@@ -70,6 +70,7 @@ public partial class MainWindow : Window
 
     readonly Dictionary<RadioButton, Func<Control>> pages;
     readonly Dictionary<RadioButton, Control> made = new();
+    readonly bool shot;
 
     public MainWindow() : this(false) { }
 
@@ -90,14 +91,14 @@ public partial class MainWindow : Window
         if (GameRunner.IsRunning) return;   // the game joins them once the player is in the Modspot
         Activate();
         Navigate(NavPage.Play);
-        if (MadePage(NavPage.Play) is PlayPage p) p.PlayToJoin(t.Npid);
+        if (AnyPage(NavPage.Play) is PlayPage p) p.PlayToJoin(t.Npid);
     }
 
     /// <param name="shotMode">--shot: no update check (no network), nothing else differs.</param>
     public MainWindow(bool shotMode)
     {
         InitializeComponent();
-        Current = this;
+        Current = this; shot = shotMode;
         // first-run work (WPF MainWindow constructor)
         Paths.EnsureFolders();
         Settings = GraphicsAuto.LoadSettings();   // (a first run starts with the preset for this PC's graphics chip)
@@ -118,7 +119,8 @@ public partial class MainWindow : Window
         Version.Text = $"Launcher {LauncherVersion}\n{Paths.Root}";
 
         pages = BuildPages();
-        if (!shotMode)
+        bool quiet = shotMode || Environment.GetEnvironmentVariable("MNR_LAUNCHER_OFFSCREEN") == "1";   // (tests)
+        if (!quiet)
             try
             {   // the Discord status, and Join pressed on someone's status (also when Discord started the launcher for it)
                 if (DiscordPresence.Start(() => Settings, register: true) is { } dp) dp.JoinRequested += t => Dispatcher.UIThread.Post(() => JoinFromDiscord(t));
@@ -137,15 +139,23 @@ public partial class MainWindow : Window
 #endif
         Closing += async (_, e) =>
         {
-            if (editor?.InUse == true && !closeAnyway && !e.IsProgrammatic)
-            {   // the track editor's window works through the launcher
+            if (!closeAnyway && !e.IsProgrammatic && e.CloseReason != WindowCloseReason.OSShutdown && MadePage(NavPage.Editor) is EditorPage ed)
+            {
                 e.Cancel = true;
-                if (!await Dialogs.Confirm("The track editor is still open, and it can't save a track once the launcher is closed.\n\nClose the launcher anyway?", "Track editor", DialogIcon.Warning)) return;
-                closeAnyway = true; Close(); return;
+                if (closing) return;
+                closing = true;
+                try
+                {
+                    closeAnyway = (!ed.InBrowser || await Dialogs.Confirm("The track editor is still open in the browser, and it can't save a track once the launcher is closed.\n\nClose the launcher anyway?", "Track editor", DialogIcon.Warning))
+                        && !leavingEditor && await LeaveEditor(ed);
+                }
+                finally { closing = false; }
+                if (closeAnyway) Close();
+                return;
             }
             try { Settings.Save(); } catch (Exception) { }
         };
-        if (!shotMode) Opened += async (_, _) =>
+        if (!quiet) Opened += async (_, _) =>
         {
 #if PUBLIC_EDITION
             await RebuildIfOutdated();
@@ -154,29 +164,34 @@ public partial class MainWindow : Window
         };
     }
 
-    static TrackEditor? editor;
-    bool closeAnyway;
-    /// <summary>Opens the 3D track editor in a window of its own, on one of the player's tracks or on its start screen.</summary>
-    public static async Task OpenTrackEditor(string? track = null)
+    bool closeAnyway, closing;
+    string? openTrack;
+    /// <summary>Shows the track editor with one of the player's tracks.</summary>
+    /// <param name="track">"mine-5001" or "downloaded-10000005".</param>
+    public void OpenTrackEditor(string track) { openTrack = track; NavEditor.IsChecked = true; openTrack = null; }
+
+    /// <summary>Another page is wanted, or the window is about to close: the track editor asks about changes that aren't saved.
+    /// False when the player stays.</summary>
+    async Task<bool> LeaveEditor(EditorPage ed)
     {
-        if (!Paths.Installed) { await Dialogs.Message("The track editor builds with the parts in your copy of the game. Finish Setup first.", "Track editor", DialogIcon.Information); return; }
-        try
-        {
-            editor ??= new TrackEditor(() => Settings)
-            {
-                Play = () => Dispatcher.UIThread.InvokeAsync<string?>(() =>
-                {
-                    if (GameRunner.Problem() is { } p) return p;
-                    if (Current is not { } w) return "Start the game from the launcher.";
-                    w.Navigate(NavPage.Play);
-                    if (w.MadePage(NavPage.Play) is PlayPage page) page.PlayFromEditor();
-                    return null;
-                }).GetTask(),
-            };
-            await Task.Run(() => editor.Open(track));
-        }
-        catch (Exception ex) { await Dialogs.Message(ex.Message, "The track editor couldn't be opened", DialogIcon.Error); }
+        TrackEditor.Left left;
+        try { left = await ed.Leave(() => { asking = true; Activate(); NavEditor.IsChecked = true; }); } finally { asking = false; }
+        if (left.Ok) return !left.Stay;
+        NavEditor.IsChecked = true;
+        if (!await Dialogs.Confirm($"The track editor doesn't answer, so changes that aren't saved may be lost.\n{left.Error}\n\nLeave it anyway?", "Track editor", DialogIcon.Warning)) return false;
+        ed.Unload(); return true;
     }
+    bool leavingEditor, asking;
+    RadioButton? wanted;
+
+    void SlimSidebar(bool on)
+    {
+        Side.Classes.Set("slim", on);
+        Brand.IsVisible = Version.IsVisible = !on; NavPlay.Margin = new Thickness(8, on ? 12 : 1, 8, 1);
+        UpdateNotice.IsVisible = update && !on;
+        foreach (var rb in pages.Keys) ToolTip.SetTip(rb, on ? rb.Content : null);
+    }
+    bool update;
 
 #if PUBLIC_EDITION
     /// <summary>At start: an update brought new game source but the game wasn't rebuilt from it; offer the rebuild (Setup page).</summary>
@@ -199,6 +214,12 @@ public partial class MainWindow : Window
         [NavCreations] = () => new TabsPage(
             ("Browse online", () => new BrowsePage()),
             ("Installed and mine", () => new CreationsPage())),
+        [NavEditor] = () =>
+        {
+            var p = new EditorPage(shot);
+            p.Editing += on => SlimSidebar(on && NavEditor.IsChecked == true);
+            return p;
+        },
         // ---- 5.3b-3
         [NavMods] = () => new ModsPage(),
         // ---- 5.3b-3
@@ -246,7 +267,7 @@ public partial class MainWindow : Window
 
     RadioButton Button_(NavPage p) => p switch
     {
-        NavPage.Play => NavPlay, NavPage.Creations => NavCreations, NavPage.Mods => NavMods, NavPage.Profiles => NavProfiles,
+        NavPage.Play => NavPlay, NavPage.Creations => NavCreations, NavPage.Editor => NavEditor, NavPage.Mods => NavMods, NavPage.Profiles => NavProfiles,
         NavPage.Settings => NavSettings, NavPage.Updates => NavUpdate, _ => NavSetup,
     };
 
@@ -255,6 +276,16 @@ public partial class MainWindow : Window
 
     /// <summary>The entry's page if it has been made already (a TabsPage for the entries with tabs), else null.</summary>
     public Control? MadePage(NavPage page) => made.GetValueOrDefault(Button_(page));
+
+    /// <summary>The entry's page, made now if need be (it may not be on the screen yet: the track editor can be asking about changes).</summary>
+    public Control AnyPage(NavPage page)
+    {
+        var rb = Button_(page);
+        if (made.TryGetValue(rb, out var p)) return p;
+        made[rb] = p = pages[rb]();
+        if (p is IRefresh r) r.Refresh();
+        return p;
+    }
 
     /// <summary>(public edition) Setup finished or changed what is installed: the pages that show it re-read the disk.</summary>
     public static void SetupChanged()
@@ -298,7 +329,7 @@ public partial class MainWindow : Window
             var what = game && launcher ? "game and launcher" : launcher ? "launcher" : "game";
             UpdateNotice.Content = "Update available";
             ToolTip.SetTip(UpdateNotice, $"New {what}: release {m.Version}" + (m.Notes.Length > 0 ? "\n" + m.Notes : ""));
-            UpdateNotice.IsVisible = true;
+            update = true; UpdateNotice.IsVisible = !Side.Classes.Contains("slim");
         }
         catch (Exception) { /* offline or GitHub unreachable: the Install & updates page can still check by hand */ }
     }
@@ -311,10 +342,34 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Handles navigation radio button changes: lazily creates page instances, refreshes them, and displays the selected page.</summary>
-    void Nav_Checked(object? sender, RoutedEventArgs e)
+    async void Nav_Checked(object? sender, RoutedEventArgs e)
     {
         if (sender is not RadioButton { IsChecked: true } rb) return;
+        if (EditorPlace.IsVisible && EditorPlace.Content is EditorPage open)
+        {   // the track editor goes only once it says so; until then it stays on the screen
+            if (rb == NavEditor) return;
+            if (asking || closing) { Dispatcher.UIThread.Post(() => { if (EditorPlace.IsVisible) NavEditor.IsChecked = true; }); return; }   // (the question on the screen comes first)
+            wanted = rb;
+            if (leavingEditor) return;
+            leavingEditor = true;
+            bool go; try { go = await LeaveEditor(open); } finally { leavingEditor = false; }
+            if (!go) { NavEditor.IsChecked = true; return; }
+            EditorPlace.IsVisible = false; SlimSidebar(false);
+            if (wanted.IsChecked == true) Show(wanted); else wanted.IsChecked = true;
+            return;
+        }
+        Show(rb);
+    }
+
+    void Show(RadioButton rb)
+    {
         if (!made.TryGetValue(rb, out var page)) made[rb] = page = pages[rb]();
+        if (page is EditorPage ed)
+        {
+            EditorPlace.Content = ed; EditorPlace.IsVisible = true; Page.Content = null;
+            _ = ed.Enter(openTrack);
+            return;
+        }
         if (page is IRefresh r) r.Refresh();   // pages show the current state of the disk each time
         Page.Content = page;
     }

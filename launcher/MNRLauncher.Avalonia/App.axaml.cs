@@ -19,6 +19,10 @@ public partial class App : Application
         {
             var w = new MainWindow(shot != null);
             desktop.MainWindow = w;
+            if (System.Environment.GetEnvironmentVariable("MNR_LAUNCHER_OFFSCREEN") == "1")
+            {   // (tests) the whole launcher, out of sight
+                w.ShowActivated = false; w.WindowStartupLocation = Avalonia.Controls.WindowStartupLocation.Manual; w.Opened += (_, _) => w.Position = new PixelPoint(-30000, -30000);
+            }
             if (shot != null)
             {   // (tests) --shot <folder> [theme]: every page drawn to PNG files, then exit
                 w.ShowActivated = false; w.ShowInTaskbar = false;

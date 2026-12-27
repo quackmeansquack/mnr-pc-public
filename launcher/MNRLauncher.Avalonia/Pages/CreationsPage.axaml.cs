@@ -19,11 +19,8 @@ public partial class CreationsPage : UserControl, IRefresh
         Empty.IsVisible = list.Count == 0;
     }
 
-    /// <summary>Opens the 3D track editor on its start screen.</summary>
-    async void Editor_Click(object? sender, RoutedEventArgs e) => await MainWindow.OpenTrackEditor();
-
     /// <summary>Opens the selected track in the editor: one's own to change it, a downloaded one as a copy.</summary>
-    async void Edit_Click(object? sender, RoutedEventArgs e) { if (TrackKey() is { } t) await MainWindow.OpenTrackEditor(t); }
+    void Edit_Click(object? sender, RoutedEventArgs e) { if (TrackKey() is { } t) MainWindow.Current?.OpenTrackEditor(t); }
 
     void List_SelectionChanged(object? sender, SelectionChangedEventArgs e) => EditButton.IsEnabled = TrackKey() != null;
 
