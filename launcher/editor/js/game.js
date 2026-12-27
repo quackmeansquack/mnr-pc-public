@@ -3,6 +3,7 @@ import { hashU, view } from './pack.js';
 import { readParts, readSlots, readBehaviours, readTexts } from './catalog.js';
 import { modelPack, readModel, texturePack, unpackDxt } from './models.js';
 import { Pieces } from './road.js';
+import { GATE } from './track.js';
 import { Brushes, channel } from './ground.js';
 
 const DIR = 'WORLD/TRACKSTUDIO/', STYLES = ['STUNT', 'CARNIVAL', 'CONSTRUCTION', 'PREHISTORIC', 'MOONCOLONY', 'CHRISTMAS', 'WATERWORLD', 'JUNKYARD', 'GLADIATOR', 'HAUNTED', 'PROGRESSIVE'], SETS = ['WESTERN', 'PIRATE', 'ALIEN', 'MEDIEVAL'];
@@ -19,7 +20,7 @@ export class Game {
     const [file, xml] = await Promise.all([get('/game/GLOBAL-KART/PARTS.BIN'), fetch('/game/LOCALIZATION/ENGLISH.XML').then(r => r.ok ? r.text() : '')]);
     this.parts = readParts(file); this.slots = readSlots(file); this.texts = readTexts(xml); this.byId = new Map(); this.byName = new Map();
     for (const p of this.parts) { this.byId.set(p.id, p); this.byName.set(p.name, p); }
-    this.byChunk = new Map(this.parts.map(p => [hashU(p.name + '_CHUNK'), p]));
+    this.byChunk = new Map(this.parts.map(p => [hashU(p.name + '_CHUNK'), p])); this.byChunk.set(GATE.id, { name: GATE.name, a: { Model: GATE.name } });
     this.pieces = new Pieces(this.parts); this.themes = [1, 2, 3, 4, 5, 6, 7].filter(t => have.has('THEME0' + t));
     say('Reading the ground brushes'); await Promise.all([this.pack('GLOBAL'), this.bin('GLOBAL')]);
     const g = this.packs.get('GLOBAL').now, b = this.bins.get('GLOBAL').now;

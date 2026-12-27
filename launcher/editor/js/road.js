@@ -13,18 +13,20 @@ export class Pieces {
     for (const p of parts) {
       const a = p.a; if (!a.PartType || !a.Area || a.Theme === undefined) continue;
       const theme = Math.floor(a.Theme + 1e-3), style = Math.round((a.Theme - theme) * 10), kind = a.PartType.replace(/\s/g, ''), types = kind.split(',');
-      const q = { id: p.id, name: p.name, theme, style, to: a.Transition ? Math.round(a.Transition) : 0, fence: a.Type || '', types, area: a.Area.trim(), length: a.length || 20 }; this.byId.set(p.id, q);
+      const q = { id: p.id, name: p.name, theme, style, to: a.Transition ? Math.round(a.Transition) : 0, fence: a.Type || '', types, area: a.Area.trim(), length: a.length || 20, support: Object.keys(a).some(k => /^Model/.test(k) && /support/i.test(a[k])) }; this.byId.set(p.id, q);
       for (const t of types) { const k = [theme, t, style, q.to, q.fence].join('|'); (this.index.get(k) || this.index.set(k, []).get(k)).push(q); }
     }
   }
+  /** A bridge piece without the supports under it, for where another road passes below. */
+  plain(q) { return q.support ? this.find(q.theme, 'BRIDGE', q.style, q.to, q.fence).find(x => !x.support) || q : q; }
   find(theme, type, style, to = 0, fence = '') { return this.index.get([theme, type, style, to, fence].join('|')) || []; }
 }
 
 /**
  * segs: one per 20 m piece, { theme, style, bridge: 0 or the bridge/tunnel style, left, right: fence letter ('H' = none) }.
- * curve(i): turn of piece i, positive to the left. Returns the game's list of pieces.
+ * curve(i): turn of piece i, positive to the left. over(i): piece i passes over another road. Returns the game's list of pieces.
  */
-export function layPieces(P, segs, curve, warn = () => {}) {
+export function layPieces(P, segs, curve, warn = () => {}, over = () => false) {
   const n = segs.length, out = [], put = (q, flags, i) => out.push({ flags: 0x40000 | flags, part: q.id, at: i * STEP, path: 0 });
   const pick = (l, i) => l.length ? l[i % l.length] : null;
   for (let i = 0; i < n; i++) {
@@ -32,11 +34,11 @@ export function layPieces(P, segs, curve, warn = () => {}) {
     if (s.bridge) {
       const tunnel = s.tunnel, k = tunnel ? 'TUNNEL' : 'BRIDGE', first = prev.bridge !== s.bridge || prev.theme !== s.theme, last = next.bridge !== s.bridge || next.theme !== s.theme;
       let l = first && !last ? P.find(s.theme, k + '_START', s.bridge, prev.style) : last && !first ? P.find(s.theme, k + '_END', s.bridge, next.style) : [];
-      if (!l.length) l = P.find(s.theme, k, s.bridge); const q = pick(l, i);
+      if (!l.length) l = P.find(s.theme, k, s.bridge); let q = pick(l, i); if (q && q.support && over(i)) q = P.plain(q);
       if (q) { put(q, tunnel ? 0 : 0x80, i); continue; } warn('No bridge or tunnel piece for theme ' + s.theme + ', style ' + s.bridge);
     }
     const to = !next.bridge && next.theme === s.theme && next.style !== s.style ? next.style : 0;
-    let road = P.find(s.theme, 'ROAD', s.style, to)[0] || P.find(s.theme, 'ROAD', s.style)[0]; if (i === 0) road = P.find(s.theme, 'START_LINE', s.style).find(q => q.area === 'CENTRE') || road;
+    let road = P.find(s.theme, 'ROAD', s.style, to)[0] || P.find(s.theme, 'ROAD', s.style)[0];
     if (!road) { warn('No road piece for theme ' + s.theme + ', style ' + s.style); continue; }
     const turn = curve(i);
     const side = (f, inner) => {

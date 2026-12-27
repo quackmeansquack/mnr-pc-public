@@ -51,7 +51,7 @@ A.update = () => {
     if (d.has('road') || !A.g) A.g = M.compute(D); A.pcs = M.pieces(D, A.g, A.game.pieces, m => A.warned = m); const height = D.strokes.filter(s => A.game.brushes.get(s.brush)); A.land.strokes(height); A.land.road(D, A.g, A.pcs, A.game.pieces); A.gl.land(A.land.g.H, A.land.g.w, A.land.half, A.land.g.cell); if (d.has('road')) A.scene.bends(D, A.g, A.pcs); if (d.has('ground')) A.scene.paint(D); A.coverDirty = true;
     if (!quiet) for (const p of D.props) { const b = A.base(p); if (p._b !== undefined && abs(b - p._b) > 1e-4 && !p.free) p.y += b - p._b; p._b = b; } else for (const p of D.props) p._b = A.base(p); d.add('props'); A.profDirty = true;
   }
-  if (d.has('props')) { for (const p of D.props) if (p._b === undefined) p._b = A.base(p); A.scene.props('p_', D.props.filter(p => !A.sel.has(p.uid))); A.scene.props('s_', A.selected(), null, { pick: true }); }
+  if (d.has('props')) { for (const p of D.props) if (p._b === undefined) p._b = A.base(p); const gate = M.placeGate(D, A.g), l = D.props.filter(p => !A.sel.has(p.uid)); if (gate) l.push(gate); A.scene.props('p_', l); A.scene.props('s_', A.selected(), null, { pick: true }); }
   if (d.has('world')) A.scene.theme(D.theme, D.size); if (A.coverDirty || d.has('world') || A.scene.again) { A.scene.again = A.coverDirty = false; A.scene.cover(D, A.g, A.V.floor); } d.clear(); A.navDirty = true;
 };
 A.after = () => { if (A.navDirty) { A.navDirty = false; drawNav(); } else drawNav(true); if (A.set.prof && A.profDirty !== undefined) drawProf(); };

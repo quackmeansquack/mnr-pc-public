@@ -31,7 +31,7 @@ export function fromTrack(t, pieces, info = {}) {
   D.paths = t.road.pieces.filter(q => q.path || round(q.at / STEP) >= n); D.alts = t.alts; D.count = n;
   D.stored = t.strokes; const order = new Map(t.strokeList.map((u, i) => [u, i])); D.strokes = t.strokes.slice().sort((a, b) => (order.get(a.uid) ?? 1e9) - (order.get(b.uid) ?? 1e9));
   D.props = t.props.map(p => ({ r: p, uid: p.uid, type: p.type, x: p.pos[0], y: p.pos[2], z: -p.pos[1], rot: p.turn / RAD, tx: p.tilt[0] / RAD, tz: p.tilt[1] / RAD, s: p.size, flags: p.flags, snap: p.snap, values: p.values, links: p.links, owner: p.owner, on: '' }));
-  D.t = t; return D;
+  D.t = t; takeGate(D); return D;
 }
 const segKey = (P, i) => { const n = P.length, f = q => { const s = q.s; return [s.theme, s.style, s.bridge, s.tunnel ? 1 : 0, s.left, s.right].join(); }; return f(P[mod(i - 1, n)]) + ';' + f(P[i]) + ';' + f(P[(i + 1) % n]) + (i ? '' : ';start'); };
 
@@ -82,10 +82,30 @@ export const heading = s => atan2(s.tz, -s.tx) / RAD - 90;
 /** One list of the game's road pieces per point. */
 export function pieces(D, g, P, warn) {
   const n = D.pts.length; if (n < 2) return []; const T = g.tangents[0], curve = i => { const a = T[i], b = T[(i + 1) % T.length], c = a[0] * b[1] - a[1] * b[0]; return abs(c) > 60 ? c : 0; };
-  const out = Array.from({ length: n }, () => []); let laid = null;
-  for (let i = 0; i < g.segs; i++) { const p = D.pts[i]; if (p.pieces && p.key === segKey(D.pts, i)) { out[i] = p.pieces; continue; }
-    if (!laid) { laid = Array.from({ length: n }, () => []); for (const q of layPieces(P, D.pts.map(p => p.s), curve, warn)) laid[round(q.at / STEP)].push(q); } out[i] = laid[i]; }
+  const out = Array.from({ length: n }, () => []), over = crossings(g); let laid = null;
+  for (let i = 0; i < g.segs; i++) { const p = D.pts[i]; if (p.pieces && p.key === segKey(D.pts, i)) { out[i] = p.pieces; if (D.repair && p.s.bridge && p.pieces.some(q => P.byId.get(q.part)?.support) && over(i)) out[i] = p.pieces.map(q => { const a = P.byId.get(q.part), b = a && P.plain(a); return b && b !== a ? { ...q, part: b.id } : q; }); continue; }
+    if (!laid) { laid = Array.from({ length: n }, () => []); for (const q of layPieces(P, D.pts.map(p => p.s), curve, warn, over)) laid[round(q.at / STEP)].push(q); } out[i] = laid[i]; }
   return out;
+}
+/** Whether a part of the road passes over another part: supports would stand on the road below. */
+function crossings(g) {
+  const by = new Map(); return i => {
+    let r = by.get(i); if (r !== undefined) return r; r = false; const from = g.pi[i], to = i + 1 < g.pi.length ? g.pi[i + 1] : g.M;
+    for (let k = from; k <= to && !r; k++) { const a = g.S[g.wrap(k)]; for (const b of g.S) { const e = abs(b.seg - i); if (min(e, g.segs - e) < 3 && (g.d.closed || e < 3) || a.h - b.h < 3) continue; const w = (a.w + b.w) / 2 + 3, x = a.x - b.x, z = a.z - b.z; if (x * x + z * z < w * w) { r = true; break; } } }
+    by.set(i, r); return r;
+  };
+}
+
+// ---- the start gate ----
+// It stands where the road starts and moves with it, so it is not one of the props to choose. A gate somewhere else stays a prop.
+// Only the first version of this editor saved tracks without one, and it also put bridge supports on roads below: those are taken out again (repair).
+const gateAt = r => { const c = r.lanes[0][0], t = r.tangents[0][0]; return [c[0], c[2], -c[1], atan2(t[1], t[0]) / RAD]; };
+function takeGate(D) { D.repair = !D.props.some(p => p.type === K.GATE.id); const i = D.props.findIndex(p => p.uid === K.GATE.uid), p = D.props[i], a = D.pts[0]; if (p && a && hypot(p.x - a.x, p.y - a.h, p.z - a.z) < 1.5) { D.props.splice(i, 1); D.gate = { ...p, index: i, at: gateAt(D.t.road) }; } }
+/** Brings the gate to the start of the road, or makes one. Returns it, or null while the loop is open. */
+export function placeGate(D, g) {
+  if (!D.closed || D.pts.length < 3 || !g.lanes) return null; if (!D.gate && D.props.some(p => p.type === K.GATE.id)) return null;
+  const at = gateAt(g); if (!D.gate) D.gate = { ...makeProp(D, K.GATE, {}), index: 0 }; const G = D.gate;
+  if (!(G.at && G.at.every((v, i) => abs(v - at[i]) < 1e-3))) { [G.x, G.y, G.z, G.rot] = at; G.tx = G.tz = 0; } G.at = at; return G;
 }
 
 // ---- ground ----
@@ -158,7 +178,8 @@ export function toTrack(D, g, P, warn) {
   const list = pieces(D, g, P, warn), flat = []; list.forEach((l, i) => l.forEach(q => flat.push(q.at === i * STEP ? q : { ...q, at: i * STEP })));
   const old = r.pieces.filter(q => !q.path && round(q.at / STEP) < D.count), samePieces = old.length === flat.length && old.every((q, i) => q === flat[i] || q.part === flat[i].part && q.at === flat[i].at && q.flags === flat[i].flags) || (n === D.count && list.every((l, i) => l === D.pts[i].pieces));
   let road = r; if (!same || !samePieces || D.theme !== r.theme) road = { ...r, theme: D.theme, lanes: L, tangents: T, pieces: samePieces ? r.pieces : [...flat, ...D.paths], changed: true };
-  const props = D.props.map(p => { const f = (now, was) => abs(now - was) < 1e-4 ? was : now, q = p.r; Object.assign(q, { pos: [f(p.x, q.pos[0]), f(-p.z, q.pos[1]), f(p.y, q.pos[2])], size: f(p.s, q.size), turn: f(p.rot * RAD, q.turn), tilt: [f(p.tx * RAD, q.tilt[0]), f(p.tz * RAD, q.tilt[1])], flags: p.flags, snap: p.snap, values: { ...p.values }, links: p.links.map(l => ({ ...l })) }); return q; });
+  const gate = placeGate(D, g) || D.gate, all = D.props.slice(); if (gate) all.splice(min(gate.index, all.length), 0, gate);
+  const props = all.map(p => { const f = (now, was) => abs(now - was) < 1e-4 ? was : now, q = p.r; Object.assign(q, { pos: [f(p.x, q.pos[0]), f(-p.z, q.pos[1]), f(p.y, q.pos[2])], size: f(p.s, q.size), turn: f(p.rot * RAD, q.turn), tilt: [f(p.tx * RAD, q.tilt[0]), f(p.tz * RAD, q.tilt[1])], flags: p.flags, snap: p.snap, values: { ...p.values }, links: p.links.map(l => ({ ...l })) }); return q; });
   const world = { ...D.world, themes: D.themes.slice(), raw: t.world.raw, min: D.size > 1500 === abs(t.world.min[0]) > 600 ? t.world.min : [-D.size / 2, -D.size / 2, t.world.min[2]] };
   const now = new Set(D.strokes), was = new Set(D.stored); // stored in the file's own order, new ones last
   return { ...t, road, alts: D.alts, props, strokes: [...D.stored.filter(s => now.has(s)), ...D.strokes.filter(s => !was.has(s))], world };

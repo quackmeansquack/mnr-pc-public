@@ -142,6 +142,8 @@ export function ids(t) {
   return () => { let u; do u = Math.floor(Math.random() * 0xFFFFFFFF) >>> 0; while (!u || used.has(u)); used.add(u); return u; };
 }
 const degrees = Math.PI / 180;
+/** The gate and the finish line over the start of the road: a prop with an id of its own, the same in every track the game saves. */
+export const GATE = { uid: hashU('StartLine02_Chunk'), id: hashU('PROP_StartLine02_Chunk'), flags: 0x80000400, name: 'PROP_StartLine02', pieces: [{ name: 'PROP_StartLine02', object: 'PROP_StartLine02_Prop', model: 'PROP_StartLine02' }] };
 /**
  * Builds the records of a new prop from the game's own definition.
  * def: { name, id (name with _CHUNK, or the group's own name), group, pieces: [{ name, model, pin, pos, size, turn }], values: [[name, value]] }
@@ -154,11 +156,11 @@ export function makeProp(def, id) {
     let pin = 0; if (q.pin) { const u = pin = id(), t = blank(140, ID.pin, u); v = view(t); v.setUint32(128, u); v.setUint32(132, hashU(q.pin + '_CHUNK')); if (q.pin !== 'Brush_Pinned_Level') v.setFloat32(136, 0.1); parts.push({ id: ID.pin, data: t }); }
     if (model === owner) for (const [n, x] of def.values || []) parts.push({ id: ID.value, data: makeValue(owner, n, x) });
     const s = blank(212, ID.object, object), k = q.size ?? 1, a = (q.turn ?? 0) * degrees, c = Math.cos(a), i = Math.sin(a), at = q.pos || [0, 0, 0]; v = view(s);
-    v.setUint32(128, object); v.setUint32(132, hashU(q.name));
+    v.setUint32(128, object); v.setUint32(132, hashU(q.object || q.name));
     [c * k, i * k, 0, 0, -i * k, c * k, 0, 0, 0, 0, k, 0, at[0], at[1], at[2], 1].forEach((x, j) => v.setFloat32(136 + 4 * j, x)); v.setUint32(200, pin); v.setUint32(204, model); parts.push({ id: ID.object, data: s });
     const r = blank(144, ID.region, region); v = view(r); v.setFloat32(120, -1); v.setFloat32(124, -1); v.setUint32(128, region); v.setUint32(132, hashU(q.name + '_Region')); v.setUint32(136, 1); v.setUint32(140, object); parts.push({ id: ID.region, data: r }); regions.push(region);
   }
-  const u = id(), d = blank(180 + 4 * regions.length, ID.prop, u), v = view(d); v.setUint32(128, u); v.setUint32(132, def.id); v.setFloat32(148, 1); v.setUint32(164, 0x80001200); v.setUint32(168, 0x11); v.setUint32(176, regions.length); regions.forEach((x, j) => v.setUint32(180 + 4 * j, x));
+  const u = def.uid || id(), d = blank(180 + 4 * regions.length, ID.prop, u), v = view(d); v.setUint32(128, u); v.setUint32(132, def.id); v.setFloat32(148, 1); v.setUint32(164, def.flags || 0x80001200); v.setUint32(168, 0x11); v.setUint32(176, regions.length); regions.forEach((x, j) => v.setUint32(180 + 4 * j, x));
   parts.push({ id: ID.prop, data: d }); return readProp(parts);
 }
 /** A copy of a prop with ids of its own. Connections to other props are kept, connections to itself follow the copy. */
