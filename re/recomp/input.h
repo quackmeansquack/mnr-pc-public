@@ -6,6 +6,7 @@
 
 typedef struct {
     unsigned d1, d2;      /* PS3 digital button bits to OR in (CellPadData button[2], button[3]) */
+    unsigned keys;        /* the bits of d1 that keys of the keyboard hold (host.c: arrows are the left stick too) */
     int lx, ly, rx, ry;   /* sticks 0..255, or -1 when not bound */
     int l2, r2;           /* analog L2/R2 pressure 0..255, or -1 */
 } input_state_t;

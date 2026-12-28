@@ -502,7 +502,7 @@ int input_read(int player, input_state_t *out) {
             continue;
         }
         for (unsigned k = 0; k < sizeof btn / sizeof btn[0]; k++)
-            if (!strcmp(c, btn[k].name) && v > 0.5f) { if (btn[k].word == 1) out->d1 |= btn[k].bit; else out->d2 |= btn[k].bit; }
+            if (!strcmp(c, btn[k].name) && v > 0.5f) { if (btn[k].word == 1) { out->d1 |= btn[k].bit; if (b->kind == K_KEY) out->keys |= btn[k].bit; } else out->d2 |= btn[k].bit; }
     }
     for (int s = 0; s < 4; s++) {   /* one-direction bindings (e.g. steering on two buttons) */
         if (half[s][0] < 0 && half[s][1] < 0) continue;

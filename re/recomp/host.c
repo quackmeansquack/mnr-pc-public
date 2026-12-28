@@ -6541,13 +6541,14 @@ static unsigned stick8(int v, int invert) {   /* XInput -32768..32767 -> DualSho
  * With MNR_FREECAM=1: "cam" switches the free camera on or off, and while a step lasts "cfwd" "cback" "cleft" "cright"
  * "cup" "cdown" move it, "cyl" "cyr" turn it left/right, "cpu" "cpd" tilt it up/down, "cfast" four times faster.
  * "pshot" is F12 (a full-resolution PNG in <MNR>/photos). "lsu" "lsd" "lsl" "lsr" hold player 1's left stick,
- * "rsu" "rsd" the right one.
+ * "rsu" "rsd" the right one, "dpu" "dpd" "dpl" "dpr" the d-pad of a controller ("up" ... are the keyboard's arrows).
  * MNR_PAD_LIVE=<file>: also takes steps while the game runs. Each line added to the file is a script whose times count from
  * the moment it is read ("0:x;1.5:shot"), so a test can look at a picture before it presses the next button. */
 volatile uint64_t pad_script_t0;
 volatile int pad_script_shot;
 enum { FC_FWD = 1, FC_BACK = 2, FC_LEFT = 4, FC_RIGHT = 8, FC_UP = 16, FC_DOWN = 32, FC_YL = 64, FC_YR = 128, FC_PU = 256,
-       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192, SC_LU = 1 << 16, SC_LD = 1 << 17, SC_LL = 1 << 18, SC_LR = 1 << 19, SC_RU = 1 << 20, SC_RD = 1 << 21 };
+       FC_PD = 512, FC_FAST = 1024, FC_TOGGLE = 2048, FC_PSHOT = 8192, SC_LU = 1 << 16, SC_LD = 1 << 17, SC_LL = 1 << 18, SC_LR = 1 << 19, SC_RU = 1 << 20, SC_RD = 1 << 21,
+       SC_PU = 1 << 22, SC_PD = 1 << 23, SC_PL = 1 << 24, SC_PR = 1 << 25 };
 static volatile unsigned freecam_script;    /* FC_ bits the script holds now */
 static volatile int freecam_toggle_req;     /* the script's "cam" fired */
 static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while the script is active */
@@ -6575,7 +6576,8 @@ static int pad_script(unsigned port, unsigned *d1, unsigned *d2) {   /* 1 while 
                 static const struct { const char *nm; unsigned bit; } cams[] = {
                     {"cam", FC_TOGGLE}, {"cfwd", FC_FWD}, {"cback", FC_BACK}, {"cleft", FC_LEFT}, {"cright", FC_RIGHT}, {"cup", FC_UP},
                     {"cdown", FC_DOWN}, {"cyl", FC_YL}, {"cyr", FC_YR}, {"cpu", FC_PU}, {"cpd", FC_PD}, {"cfast", FC_FAST},
-                    {"pshot", FC_PSHOT}, {"lsu", SC_LU}, {"lsd", SC_LD}, {"lsl", SC_LL}, {"lsr", SC_LR}, {"rsu", SC_RU}, {"rsd", SC_RD}};
+                    {"pshot", FC_PSHOT}, {"lsu", SC_LU}, {"lsd", SC_LD}, {"lsl", SC_LL}, {"lsr", SC_LR}, {"rsu", SC_RU}, {"rsd", SC_RD},
+                    {"dpu", SC_PU}, {"dpd", SC_PD}, {"dpl", SC_PL}, {"dpr", SC_PR}};
                 int is_cam = 0;
                 for (unsigned k = 0; k < sizeof cams / sizeof cams[0]; k++) if (!strcmp(t, cams[k].nm)) { ev[n].cam |= cams[k].bit; is_cam = 1; }
                 if (is_cam) continue;
@@ -6775,9 +6777,10 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
         else if (t >= 1500 && t < 1700) d2 |= 0x40;
     }
     xi_pad_t xp; int xi = xinput_port(0, &xp);
-    if (freecam_script >> 16) {   /* the script holds the left stick */
+    if (freecam_script >> 16) {   /* the script holds a controller's sticks or d-pad */
         unsigned v = freecam_script; if (!xi) { memset(&xp, 0, sizeof xp); xi = 1; }
         xp.ly = (int16_t)(v & SC_LU ? 32767 : v & SC_LD ? -32767 : 0); xp.lx = (int16_t)(v & SC_LR ? 32767 : v & SC_LL ? -32767 : 0);
+        xp.buttons |= (uint16_t)(v / SC_PU & 15);   /* up, down, left, right */
         if (v & (SC_RU | SC_RD)) xp.ry = (int16_t)(v & SC_RU ? 32767 : -32767);
     }
     input_state_t js; int jy = input_read(0, &js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
@@ -6791,6 +6794,10 @@ static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp,
     xi_pad_t xp = xi ? *xpp : (xi_pad_t){0};
     input_state_t js = jy ? *jsp : (input_state_t){0};
     unsigned lt = 0, rt = 0;
+    /* The keyboard has no stick: its arrows are the d-pad and the left stick. So is the d-pad of a controller that has no
+     * stick bound. Every other controller's d-pad is only the d-pad, as on the console: the track editor raises a prop with
+     * Triangle and the d-pad, and the stick would move the camera at the same time. */
+    unsigned sx = d1 | js.keys | (jy && !xi && js.lx < 0 ? js.d1 : 0), sy = d1 | js.keys | (jy && !xi && js.ly < 0 ? js.d1 : 0);
     if (xi) {
         uint16_t b = xp.buttons;
         if (b & 0x0004) d1 |= 0x80; if (b & 0x0002) d1 |= 0x40; if (b & 0x0008) d1 |= 0x20; if (b & 0x0001) d1 |= 0x10;
@@ -6806,8 +6813,8 @@ static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp,
     st_u16(d + 4 + 3 * 2, d2);           /* button[3] digital 2 */
     unsigned rx = xi ? stick8(xp.rx, 0) : 0x80, ry = xi ? stick8(xp.ry, 1) : 0x80;
     unsigned lx = xi ? stick8(xp.lx, 0) : 0x80, ly = xi ? stick8(xp.ly, 1) : 0x80;
-    if (lx == 0x80) lx = d1 & 0x80 ? 0x00 : d1 & 0x20 ? 0xFF : 0x80;   /* keyboard arrows / d-pad drive the left stick too */
-    if (ly == 0x80) ly = d1 & 0x10 ? 0x00 : d1 & 0x40 ? 0xFF : 0x80;
+    if (lx == 0x80) lx = sx & 0x80 ? 0x00 : sx & 0x20 ? 0xFF : 0x80;
+    if (ly == 0x80) ly = sy & 0x10 ? 0x00 : sy & 0x40 ? 0xFF : 0x80;
     if (jy) { if (js.lx >= 0) lx = (unsigned)js.lx; if (js.ly >= 0) ly = (unsigned)js.ly; if (js.rx >= 0) rx = (unsigned)js.rx; if (js.ry >= 0) ry = (unsigned)js.ry; }
     st_u16(d + 4 + 4 * 2, rx);           /* right stick x, y */
     st_u16(d + 4 + 5 * 2, ry);
