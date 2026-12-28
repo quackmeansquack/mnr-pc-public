@@ -256,9 +256,11 @@ static void vb_poll(void) {   /* which frames has the card finished? */
         vb_done = f;
     }
 }
+static double vst_wait; static long vst_nwait;   /* MNR_VSTAT: time spent in vb_wait */
 static void vb_wait(uint32_t f) {   /* until the card is done with frame f */
     if (f <= vb_done) return;
     vb_poll(); if (f <= vb_done) return;
+    int64_t t0 = plat_ticks(); vst_nwait++;
     ID3D11Query **q = &vb_q[f & 15]; BOOL d = 0;
     if (f >= vb_frame) {   /* this very frame: everything sent so far */
         D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0}; q = &vb_qnow;
@@ -267,6 +269,7 @@ static void vb_wait(uint32_t f) {   /* until the card is done with frame f */
     }
     if ((f >= vb_frame || f + 16 >= vb_frame) && *q) while (ID3D11DeviceContext_GetData(ctx, (ID3D11Asynchronous *)*q, &d, sizeof d, 0) == S_FALSE) SwitchToThread();
     if (f < vb_frame) vb_done = f;
+    vst_wait += (double)(plat_ticks() - t0) / plat_ticks_freq();
 }
 static void vb_frame_end(void) {   /* once per present */
     ID3D11Query **q = &vb_q[vb_frame & 15];
@@ -281,6 +284,13 @@ static uint64_t vb_alloc(uint32_t n) {   /* room for n bytes in the ring: its po
     if (at % vb_rsize + n > vb_rsize) at += vb_rsize - at % vb_rsize;
     while (vb_claim < at + n) { uint32_t *u = &vb_seg_used[vb_claim / VB_SEG % (vb_rsize / VB_SEG)]; if (*u) vb_wait(*u); *u = 0; vb_claim += VB_SEG; }
     vb_abs = at + n; return at;
+}
+/* Runs this close to being overwritten are copied to the front of the ring again rather than drawn from: a piece a draw had
+ * used in this frame or the last had to be waited for when the ring came round to it, 1-2 times a frame on big tracks (1-3 ms).
+ * MNR_VB_AHEAD=<MB> (0: as before 2026-12-28). */
+static uint32_t vb_ahead(void) {
+    static int mb = -1; if (mb < 0) { const char *e = getenv("MNR_VB_AHEAD"); mb = e ? atoi(e) : 64; if (mb < 0 || mb > 1024) mb = 64; }
+    uint32_t m = (uint32_t)mb << 20; return m < vb_rsize / 4 ? m : vb_rsize / 4;
 }
 static uint32_t vb_off(uint64_t at) { return vb_mirror + (uint32_t)(at % vb_rsize); }
 static double vst_bin[16], vst_busy; static double vst_put, vst_mir, vst_mirput, vst_why[4]; static uint64_t vst_abs;   /* MNR_VSTAT: bytes copied; why: another run or none in the slot, overwritten in the ring, written, written lately */
@@ -1510,6 +1520,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
                 printf("[vstat]   copied %.2f MB a frame (not cached %.2f, ring wrapped %.2f, changed %.2f, changed lately %.2f), %.1f wraps; %.1f MB from the mirror, %.2f MB of pages updated, %.2f MB still being read; by 32 MB of video memory:", vst_put / n / 1e6, vst_why[0] / n / 1e6, vst_why[1] / n / 1e6, vst_why[2] / n / 1e6, vst_why[3] / n / 1e6, (double)(vb_abs - vst_abs) / vb_rsize, vst_mir / n / 1e6, vst_mirput / n / 1e6, vst_busy / n / 1e6);
                 for (int i = 0; i < 16; i++) printf(" %.1f", vst_bin[i] / n / 1e6); printf("\n"); memset(vst_bin, 0, sizeof vst_bin); vst_busy = 0;
                 vst_put = vst_mir = vst_mirput = 0; memset(vst_why, 0, sizeof vst_why); vst_abs = vb_abs;
+                printf("[vstat]   waited for the card %.2f times, %.2f ms a frame\n", vst_nwait / n, vst_wait * 1e3 / n); vst_nwait = 0; vst_wait = 0;
                 all = loc = stable = stable_loc = 0; draws = 0; f0 = rsx_flips; }
         }
     }
@@ -1521,7 +1532,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
     uint32_t gabs[16], gnew[16], newtotal = 0; uint64_t gg[16], gs[16]; int need[16];
     {   static int off = -1, main_off; if (off < 0) { const char *e = getenv("MNR_NO_VCACHE"); off = e && *e != '2'; main_off = e != NULL; }   /* =2: only for main memory */
         uint64_t old = off || wrote_back ? UINT64_MAX : rsx_ww_gen_after(rsx_ww_scans() - 3);
-        uint8_t *m = NULL;
+        uint8_t *m = NULL; uint32_t ahead = vb_ahead();
         for (int k = 0; k < ngrp; k++) {
             need[k] = 1; gg[k] = UINT64_MAX;
             int local = grp[k].addr >= 0xC0000000u; if (local) vst_bin[(grp[k].addr - 0xC0000000u) >> 25 & 15] += grp[k].size;
@@ -1532,7 +1543,7 @@ int rsx_gpu_draw(unsigned prim, const uint32_t *elems, uint32_t nelems) {
                     if (o >= 0) { gabs[k] = (uint32_t)o; need[k] = 0; continue; }
                 }
                 vc_t *e = &vcache[vc_slot(grp[k].addr, grp[k].size)];
-                int same = e->addr == grp[k].addr && e->size == grp[k].size, kept = same && e->at + vb_rsize >= vb_claim + 2ull * total + VB_SEG;   /* (nor overwritten by what this draw adds) */
+                int same = e->addr == grp[k].addr && e->size == grp[k].size, kept = same && e->at + vb_rsize >= vb_claim + 2ull * total + VB_SEG + ahead;   /* (nor overwritten by what this draw adds) */
                 if (kept && e->gen == g && e->sample == gs[k] && g < old) { gabs[k] = vb_off(e->at); vb_use(e->at, grp[k].size); need[k] = 0; }
                 else vst_why[!same ? 0 : !kept ? 1 : e->gen != g || e->sample != gs[k] ? 2 : 3] += grp[k].size;
                 gg[k] = g;

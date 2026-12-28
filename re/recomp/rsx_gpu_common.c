@@ -538,13 +538,39 @@ void rsxc_idx_range(const uint32_t *idx, uint32_t n, uint32_t *lo, uint32_t *hi)
  * keyed by the instruction words alone: a quick scan reads only what decides the length (the end bit, constant sources),
  * hashes the instructions, and on a hit just the constants are reloaded from this copy. */
 #define FPC_SLOTS 1024
-static struct { uint64_t hash; int n; uint32_t nins; uint8_t *ins; fp_insn_t *prog; } fpc[FPC_SLOTS];
-static long fpc_hit, fpc_miss;
+typedef struct { uint32_t off; int insn; } fpc_const_t;   /* an inline constant: its bytes in the program, its instruction */
+static struct { uint64_t hash; int n, nc; uint32_t nins; uint8_t *ins; fp_insn_t *prog; fpc_const_t *c; } fpc[FPC_SLOTS];
+static uint16_t fpc_guess[4096];   /* by the first instruction and the control word: slot + 1 */
+static long fpc_hit, fpc_miss, fpc_guessed;
 /* the instruction hash of the program rsxc_fp_cached read last: rsxc_fp_key mixes the same words from the same seed, so
  * for that program it starts from this instead of reading and mixing them again (both on the RSX thread) */
 static uint32_t fpk_addr; static int fpk_n = -1; static uint64_t fpk_h;
 #define FPK_SEED (RSXC_FNV_BASIS ^ 0x5053)
+/* The guest's halfword-swapped constants (as fp_decode reads them) into the cached program. */
+static void fpc_consts(int slot, const uint8_t *p) {
+    typedef uint16_t v8 __attribute__((vector_size(16)));
+    for (int k = 0; k < fpc[slot].nc; k++) { v8 v; memcpy(&v, p + fpc[slot].c[k].off, 16); v = v << 8 | v >> 8; memcpy(fpc[slot].prog[fpc[slot].c[k].insn].constant, &v, 16); }
+}
+/* Is this the program in that slot? Its instructions are compared with the copy, constants left out. The same instruction
+ * words mean the same length and the same places for the constants, so nothing has to be worked out from them again. */
+static int fpc_same(int slot, const uint8_t *p) {
+    uint32_t from = 0, at = 0;   /* in the program; in the copy */
+    if (!fpc[slot].prog || !fpc[slot].nins) return 0;
+    for (int k = 0; k <= fpc[slot].nc; k++) {
+        uint32_t n = k < fpc[slot].nc ? fpc[slot].c[k].off - from : fpc[slot].nins - at;
+        if (memcmp(p + from, fpc[slot].ins + at, n)) return 0;
+        at += n; from += n + 16;
+    }
+    return 1;
+}
 int rsxc_fp_cached(uint32_t addr, const fp_insn_t **out) {
+    uint64_t gw[2]; memcpy(gw, gp(addr), 16);
+    uint16_t *guess = &fpc_guess[((gw[0] ^ (uint64_t)REG(0x1D60) << 32) * 0x9E3779B97F4A7C15ull ^ gw[1] * 0xE7037ED1A0B428DBull) >> 52];
+    static int no_guess = -1; if (no_guess < 0) { const char *e = getenv("MNR_FPC_GUESS"); no_guess = e && *e == '0'; }
+    if (*guess && !no_guess && fpc_same(*guess - 1, gp(addr))) {   /* most draws: no hashing */
+        int s = *guess - 1; fpc_consts(s, gp(addr)); fpc_hit++; fpc_guessed++;
+        *out = fpc[s].prog; fpk_addr = addr; fpk_n = fpc[s].n; fpk_h = fpc[s].hash; return fpc[s].n;
+    }
     static uint8_t ins[FP_MAX_INSNS * 16]; static uint32_t coff[FP_MAX_INSNS]; static int cidx[FP_MAX_INSNS];
     uint32_t a = addr, ni = 0; int n = 0, nc = 0; uint64_t h = FPK_SEED;
     while (n < FP_MAX_INSNS) {
@@ -561,19 +587,22 @@ int rsxc_fp_cached(uint32_t addr, const fp_insn_t **out) {
         if (d & 1) break;
     }
     unsigned slot = (unsigned)(h >> 54) & (FPC_SLOTS - 1);
-    if (ENVFLAG("MNR_FPC_STATS") && (fpc_hit + fpc_miss) % 100000 == 99999) printf("[fpc] hit %ld, decoded %ld\n", fpc_hit, fpc_miss);
+    if (ENVFLAG("MNR_FPC_STATS") && (fpc_hit + fpc_miss) % 100000 == 99999) printf("[fpc] hit %ld (%ld at the first guess), decoded %ld\n", fpc_hit, fpc_guessed, fpc_miss);
     if (fpc[slot].prog && fpc[slot].hash == h && fpc[slot].nins == ni && !memcmp(fpc[slot].ins, ins, ni)) {
         fp_insn_t *prog = fpc[slot].prog;
         for (int k = 0; k < nc; k++)   /* this copy's constants, halfword-swapped as fp_decode reads them */
             for (int j = 0; j < 4; j++) { uint32_t v = ld_u32(coff[k] + 4 * j); v = v >> 16 | v << 16; memcpy(&prog[cidx[k]].constant[j], &v, 4); }
-        fpc_hit++; *out = prog; fpk_addr = addr; fpk_n = n; fpk_h = h; return fpc[slot].n;
+        fpc_hit++; *guess = (uint16_t)(slot + 1); *out = prog; fpk_addr = addr; fpk_n = n; fpk_h = h; return fpc[slot].n;
     }
     fpc_miss++;
     if (!fpc[slot].prog) fpc[slot].prog = malloc(sizeof(fp_insn_t) * FP_MAX_INSNS);
     int m = fp_decode(addr, fpc[slot].prog, FP_MAX_INSNS);
     free(fpc[slot].ins); fpc[slot].ins = malloc(ni ? ni : 1); memcpy(fpc[slot].ins, ins, ni);
     fpc[slot].hash = h; fpc[slot].nins = ni; fpc[slot].n = m;
-    if (m != n) fpc[slot].prog = fpc[slot].prog, fpc[slot].nins = 0;   /* scan and decode disagree: never reuse this slot's entry */
+    free(fpc[slot].c); fpc[slot].c = malloc((nc ? nc : 1) * sizeof(fpc_const_t)); fpc[slot].nc = nc;
+    for (int k = 0; k < nc; k++) fpc[slot].c[k] = (fpc_const_t){coff[k] - addr, cidx[k]};
+    if (m != n) fpc[slot].nins = 0;   /* scan and decode disagree: never reuse this slot's entry */
+    *guess = (uint16_t)(slot + 1);
     fpk_addr = addr; fpk_n = m == n ? n : -1; fpk_h = h;
     *out = fpc[slot].prog; return m;
 }

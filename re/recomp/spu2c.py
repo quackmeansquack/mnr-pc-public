@@ -76,7 +76,9 @@ LOOP_MAX = 240                                       # ... up to this many instr
 # the program and set the PC, 'part' ones only shorten the work that is left.
 NATIVE = {('013c8a80', 0x66e0): ('part', 'SPN_CULL'), ('013c8a80', 0x8578): ('whole', 'SPN_HALVE'),
           ('013c8a80', 0x86d0): ('part', 'SPN_EXPAND'), ('013a9d00', 0xd1b8): ('whole', 'SPN_TRANSFER'),
-          ('013a9d00', 0xbd4c): ('part', 'SPN_BIT')}
+          ('013a9d00', 0xbd4c): ('part', 'SPN_BIT'),
+          ('01396080', 0x4360): ('whole', 'SPN_CURVE'), ('01396080', 0x4bc0): ('part', 'SPN_STEPS'),
+          ('013c8a80', 0x4b58): ('part', 'SPN_ROWS'), ('013c1e80', 0x3740): ('part', 'SPN_SKIN')}
 TASK_BLOCKS = os.environ.get('MNR_SPU_TASK_BLOCKS', '1') != '0'   # task ELFs as blocks too (0: one dispatch per instruction)
 
 

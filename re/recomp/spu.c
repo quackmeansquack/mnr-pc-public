@@ -22,7 +22,7 @@ void spu_mid_note(uint32_t prog, uint32_t pc) {   /* (debug: counts are approxim
         memset(t, 0, sizeof t);
     }
 }
-int spu_native_on = 1;   /* spu_native.h; MNR_SPU_NATIVE=0, 1, 2 */
+int spu_native_on = 1, spu_native_only = -1, spu_native_every = 1;   /* spu_native.h; MNR_SPU_NATIVE=0, 1, 2 */
 __thread int spu_vmode; __thread uint64_t spu_vhash; __thread uint32_t spu_vn, spu_vch[32];
 __thread int spu_vrep; __thread uint8_t *spu_vlog; __thread uint32_t spu_vlog_n, spu_vlog_pos, spu_vlog_miss; static __thread uint32_t spu_vlog_cap;
 void spu_vlog_put(uint32_t ea, const void *p, uint32_t n) {
@@ -34,7 +34,9 @@ void spu_vlog_put(uint32_t ea, const void *p, uint32_t n) {
  * stores to guest memory held back, then run the compiled code for real, and report any difference in the
  * registers, local store, stores or events (the compiled code must do exactly what the interpreter does). */
 static void prog_call(const spu_prog_t *p, spu_t *s) {
-    static int verify = -1; if (verify < 0) { const char *n = getenv("MNR_SPU_NATIVE"); if (n) spu_native_on = atoi(n); spu_mid_log = getenv("MNR_SPU_MIDLOG") != NULL; const char *e = getenv("MNR_SPU_VERIFY"); verify = e ? atoi(e) : 0; }
+    static int verify = -1; if (verify < 0) { const char *n = getenv("MNR_SPU_NATIVE"); if (n) spu_native_on = atoi(n);
+        n = getenv("MNR_SPU_NATIVE_ONLY"); if (n) spu_native_only = atoi(n); n = getenv("MNR_SPU_NATIVE_EVERY"); if (n && atoi(n) > 0) spu_native_every = atoi(n);
+        spu_mid_log = getenv("MNR_SPU_MIDLOG") != NULL; const char *e = getenv("MNR_SPU_VERIFY"); verify = e ? atoi(e) : 0; }
     if (!verify) { p->fn(s); return; }
     static __thread spu_t *c; if (!c) c = malloc(sizeof *c);
     memcpy(c, s, sizeof *s);
