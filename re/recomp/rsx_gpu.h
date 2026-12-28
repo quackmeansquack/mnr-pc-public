@@ -256,6 +256,8 @@ void rsxc_vertex_layout(uint32_t lo, uint32_t hi, rsx_gpu_draw_cb_t *dc, rsxc_vt
 /* ---- textures */
 uint64_t rsxc_tex_sample(const rsx_texinfo_t *ti, int check);   /* the texture-cache safety net: hash of 512 (check: 4096)
                                                                   * spread bytes, never 0 */
+int rsxc_tex_due(const rsx_texinfo_t *ti, long last_flip);       /* compare this cached texture again in this frame? */
+void rsxc_tex_changed(const rsx_texinfo_t *ti, uint64_t gen);    /* its bytes changed since generation gen: logged if large and no write was seen */
 uint8_t *rsxc_display_rgba(uint32_t addr, const rsx_display_t *d);   /* a CPU-drawn display buffer as R,G,B,255 (malloc'd) */
 
 /* ---- shader cache: one slot per RSX program (+ the state its translation depends on), any emitter. vs / ps hold the

@@ -1046,14 +1046,13 @@ static ID3D11ShaderResourceView *tex_srv(int u, const rsx_texinfo_t *ti, uint32_
     }
 #undef DTEX_MATCH
     /* Safety net: a texture can be uploaded before the game finished writing it, and that later write was sometimes
-     * not seen (garbage thumbnails, noise on loading screens). Small textures (up to 512x512) are sampled at every use
-     * (512 bytes) and reloaded when the sample changed. MNR_TEX_CHECK=1: every texture (4096 samples), and reports. */
+     * not seen (garbage thumbnails, noise on loading screens). Textures are sampled now and then (512 bytes,
+     * rsxc_tex_due) and reloaded when the sample changed. MNR_TEX_CHECK=1: every texture (4096 samples), and reports. */
     static int check = -1; if (check < 0) check = getenv("MNR_TEX_CHECK") != NULL;
     /* (once a frame: the 512 scattered reads at every use were a third of the RSX thread's time in races) */
     /* (each texture every 4th frame, staggered by address: 512 scattered reads are 512 cache misses, and a frame
      * samples hundreds of textures; a write seen by write-watch still reloads at once, a missed one within 4 frames) */
-    int sampled = (check || (ti->w <= 512 && ti->h <= 512)) &&
-                  (!hit || g > hit->gen || (hit->sample_flip != rsx_flips && (check || ((rsx_flips + (ti->addr >> 12)) & 3) == 0)));
+    int sampled = !hit || g > hit->gen || (check ? hit->sample_flip != rsx_flips : rsxc_tex_due(ti, hit->sample_flip));
     /* (not over a page a render target protects: the read faulted, wrote the target back and, after three, made it
      * written back at every frame sync - a 256x256 target and its depth buffer cost the RSX thread a quarter of a race) */
     if (sampled && prot_page && ti->bytes)
@@ -1071,6 +1070,7 @@ static ID3D11ShaderResourceView *tex_srv(int u, const rsx_texinfo_t *ti, uint32_
                            ti->addr, ti->w, ti->h, ti->fmt, ti->linear, (unsigned long long)hit->gen, (unsigned long long)rsx_range_gen_now(ti->addr, ti->bytes), in ? "yes" : "NO", nr);
                 }
                 }
+                rsxc_tex_changed(ti, hit->gen);
                 g = hit->gen + 1;   /* reload it */
             }
             hit->hash = h; hit->sample_flip = rsx_flips;

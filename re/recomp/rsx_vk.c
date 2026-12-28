@@ -1023,16 +1023,15 @@ static const vkimg_t *tex_img(int u, const rsx_texinfo_t *ti, const rt_t *rt, ui
         else if (victim->im.img && t->last_use < victim->last_use) victim = t;
     }
 #undef DTEX_MATCH
-    /* safety net (rsx_d3d.c): small textures sampled every 4th frame, reloaded when the sample changed */
+    /* safety net (rsx_d3d.c): textures sampled now and then (rsxc_tex_due), reloaded when the sample changed */
     int check = ENVFLAG("MNR_TEX_CHECK");
-    int sampled = (check || (ti->w <= 512 && ti->h <= 512)) &&
-                  (!hit || g > hit->gen || (hit->sample_flip != rsx_flips && (check || ((rsx_flips + (ti->addr >> 12)) & 3) == 0)));
+    int sampled = !hit || g > hit->gen || (check ? hit->sample_flip != rsx_flips : rsxc_tex_due(ti, hit->sample_flip));
     /* (not over a page a render target protects: the read would fault) */
     if (sampled && prot_page && ti->bytes)
         for (uint32_t p = ti->addr >> lz_sh, pe = (ti->addr + ti->bytes - 1) >> lz_sh; p <= pe; p++) if (prot_page[p]) { sampled = 0; break; }
     uint64_t sample = sampled ? rsxc_tex_sample(ti, check) : 0;
     if (sampled && hit) {
-        if (hit->hash && sample != hit->hash && g <= hit->gen) g = hit->gen + 1;   /* reload it */
+        if (hit->hash && sample != hit->hash && g <= hit->gen) { rsxc_tex_changed(ti, hit->gen); g = hit->gen + 1; }   /* reload it */
         hit->hash = sample; hit->sample_flip = rsx_flips;
     }
     if (hit && g <= hit->gen) { hit->last_use = ++use_clock; return &hit->im; }

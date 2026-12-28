@@ -688,6 +688,23 @@ uint64_t rsxc_tex_sample(const rsx_texinfo_t *ti, int check) {
     h ^= h1 * 3 ^ h2 * 5 ^ h3 * 7;
     return h | 1;   /* never 0: 0 = not sampled */
 }
+static int tex_is_small(const rsx_texinfo_t *ti) { return ti->w <= 512 && ti->h <= 512; }
+/* Whether a cached texture is compared again this frame: small ones every 4th frame, larger ones every 32nd (the ModSpot's
+ * ground, reported 2026-12-27 with a painted kart's sheet on it, had no check at all). Staggered by address; the larger ones
+ * start on round addresses, so those are mixed first. */
+int rsxc_tex_due(const rsx_texinfo_t *ti, long last_flip) {
+    if (last_flip == rsx_flips) return 0;
+    uint32_t page = ti->addr >> 12;
+    return tex_is_small(ti) ? ((rsx_flips + page) & 3) == 0 : ((rsx_flips + (page * 2654435761u >> 27)) & 31) == 0;
+}
+/* A cached texture's bytes changed and it is loaded again. For a larger one the log says so when the write really was
+ * missed (not just made since this frame's scan), so that a report shows which texture it was. */
+void rsxc_tex_changed(const rsx_texinfo_t *ti, uint64_t gen) {
+    static int n;
+    if (tex_is_small(ti) || n >= 20 || rsx_range_gen_now(ti->addr, ti->bytes) > gen) return;
+    n++;
+    printf("[gpu] flip %ld: texture 0x%08x %ux%u fmt 0x%02x was out of date (no write seen), loaded again\n", rsx_flips, ti->addr, ti->w, ti->h, ti->fmt);
+}
 uint8_t *rsxc_display_rgba(uint32_t addr, const rsx_display_t *d) {
     uint8_t *buf = malloc((size_t)d->width * d->height * 4);
     for (uint32_t y = 0; y < d->height; y++) for (uint32_t x = 0; x < d->width; x++) {
