@@ -209,7 +209,7 @@ public partial class PlayPage : UserControl, IRefresh
         Status.Text = $"Joining {npid} from Discord: the game joins them once you're online in the Modspot.";
     }
 
-    /// <summary>Starts the game for the track editor's "Test in the game".</summary>
+    /// <summary>Starts the game for the track editor's Test Drive.</summary>
     public void PlayFromEditor()
     {
         if (!GameRunner.IsRunning && PlayButton.IsEnabled) Play_Click(null, new RoutedEventArgs());

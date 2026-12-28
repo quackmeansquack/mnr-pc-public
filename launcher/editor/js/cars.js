@@ -1,7 +1,6 @@
 // The karts and drivers of a replay: their own parts, paint and bones, all from the player's copy of the game.
 import { modelPack, readModel, boneNames, unpackDxt } from './models.js';
 import { unpack } from './pack.js';
-import { cutOf } from './scene.js';
 import { NSTATE, POSES } from './replay.js';
 const { min, max, hypot } = Math, COLOUR = 0xdce06689, SHINE = 0xcb460ec7, BUMPS = [0xecadc789, 0xadbe1a5a], FLASH = 0x19410f73, KART_PAINT = 0xee4686e1, DRIVER_PAINT = 0x0899822d, ACROSS = 320, NAMES = new TextDecoder('latin1');
 // the colours a player gives a part go over its picture in these two materials (Vynl, skCarPartPaint); a mask says which of the three goes where, mostly the first
@@ -39,12 +38,14 @@ export class Res {
   async maskOf(name) { return /_D$/.test(name) && await this.picture(hash(name.slice(0, -1) + 'M')) || this.picture(hash(name + '_M')); }
   /** { t: on the card, name, dxt, clear: how much of it can be seen through } or null. */
   picture(id) {
-    if (!id) return Promise.resolve(null); let p = this.pictures.get(id); if (!p) this.pictures.set(id, p = this.get('/api/res/picture/' + id).then(d => {
-      if (!d) return null; const v = new DataView(d.buffer, d.byteOffset), t = { w: v.getInt32(0, true), h: v.getInt32(4, true), mips: v.getInt32(8, true), dxt: v.getInt32(12, true), name: NAMES.decode(d.subarray(16, 64)).split('\0')[0], data: d.subarray(64) }; return { t: this.gl.texture(t), name: t.name, dxt: t.dxt, cut: cutOf(t) };
-    }).catch(() => null)); return p;
+    if (!id) return Promise.resolve(null); let p = this.pictures.get(id); if (!p) this.pictures.set(id, p = (this.track && AROUND.has(id) ? this.track(id) : Promise.resolve(null)).then(t => t ? { t: t.kind === 2 ? this.gl.cube(t) : this.gl.texture(t), kind: t.kind === 2 ? 'cube' : undefined, name: t.name, dxt: t.dxt, cut: 0 } : this.get('/api/res/picture/' + id).then(d => {
+      if (!d) return null; const v = new DataView(d.buffer, d.byteOffset), t = { w: v.getInt32(0, true), h: v.getInt32(4, true), mips: v.getInt32(8, true), dxt: v.getInt32(12, true), name: NAMES.decode(d.subarray(16, 64)).split('\0')[0], data: d.subarray(64) }; if (d[57] === 2) return { t: this.gl.cube(t), kind: 'cube', name: t.name, dxt: t.dxt, cut: 0 }; return { t: this.gl.texture(t), name: t.name, dxt: t.dxt, cut: [0, .42, -1, -3][d[58]] };
+    })).catch(() => null)); return p;
   }
 }
 
+/** What karts and drivers mirror: every theme has its own under these names. */
+const AROUND = new Set(['INDOORSPHENV', 'INDOORSPHENV_CHAR', 'INDOORSPHENV_WEP'].map(hash));
 /** The game's number for a name. */
 function hash(s) { let c = -1; for (let i = 0; i < s.length; i++) { c ^= s.charCodeAt(i) << 24; for (let k = 0; k < 8; k++) c = c < 0 ? c << 1 ^ 0x04c11db7 : c << 1; } return c >>> 0; }
 /** A picture the game baked for a kart or a driver: 512 x 512, 16 bits a point or DXT1. */
@@ -58,10 +59,15 @@ function baked(gl, file) {
 /** Everything of all racers that is drawn. */
 export class Cars {
   constructor(gl, res, replay) { this.gl = gl; this.res = res; this.q = replay; this.paint = new Map(); this.cars = replay.racers.map(r => new Car(this, r)); this.rows = null; }
-  /** A racer's baked pictures: { tex, nrm, spc }. */
+  /** A racer's baked pictures, { tex, nrm, spc } or null: a creation's come with the recording, the game's own racers' are on the disc. */
   painted(hash) {
-    if (!hash) return null; let p = this.paint.get(hash); if (p !== undefined) return p; p = {}; const one = k => { for (const a of ['FINAL', 'BASE']) for (const b of '51') { const f = this.q.pictures.get(`${hash}_${a}_${k}_${b}`); if (f) try { return baked(this.gl, f); } catch (e) { console.warn(e); } } return null; };
-    p.tex = one('D'); p.nrm = one('N'); p.spc = one('S'); if (!p.tex) p = null; this.paint.set(hash, p); return p;
+    if (!hash) return null; let p = this.paint.get(hash); if (p) return p; const q = this.q.pictures, kinds = ['FINAL', 'BASE'].flatMap(a => [...'51'].map(b => [a, b]));
+    const one = async k => {
+      const had = kinds.map(([a, b]) => q.get(`${hash}_${a}_${k}_${b}`)).find(f => f), tries = had ? [had] : [];
+      if (!tries.length) for (const a of ['FINAL', 'BASE']) { const f = await this.res.get(`/game/COMPOSITES/ROM/COMPRESSED/${hash}_${a}_${k}_1.BIN`).catch(() => null); if (f) { tries.push(f); break; } }
+      try { return tries.length ? baked(this.gl, tries[0]) : null; } catch (e) { console.warn(e); return null; }
+    };
+    this.paint.set(hash, p = Promise.all(['D', 'N', 'S'].map(one)).then(([tex, nrm, spc]) => tex && { tex, nrm, spc })); return p;
   }
   load() { return Promise.all(this.cars.map(c => c.load())); }
   /** Puts everybody where they are between two frames. */
@@ -79,22 +85,25 @@ class Car {
     (r.wheels || []).forEach((w, i) => add(w, { node: 2 + i, tint: r.wheelTints?.[i] })); add(r.body, { node: 1, tint: r.bodyTint });
     for (const name of POSES) {
       const p = r.pose[name]; if (!p?.n) continue; const row = POSES.indexOf(name);
-      (p.skins || []).forEach((s, i) => add(s, { pose: name, row, names: p.bones, tint: p.tints?.[i] }));
-      for (const s of p.solids || []) { const a = s.at; add(s.ids, { pose: name, bone: s.bone, off: new Float32Array([a[0], a[4], a[8], a[12], a[1], a[5], a[9], a[13], a[2], a[6], a[10], a[14]]), what: p.bones[s.bone], tint: s.tint }); }
+      (p.skins || []).forEach((s, i) => add(s, { pose: name, row, names: p.bones, tint: p.tints?.[i], look: p.looks?.[i], put: p.places ? p.places[i] || [] : null }));
+      for (const s of p.solids || []) { const a = s.at; add(s.ids, { pose: name, bone: s.bone, off: new Float32Array([a[0], a[4], a[8], a[12], a[1], a[5], a[9], a[13], a[2], a[6], a[10], a[14]]), what: p.bones[s.bone], tint: s.tint, look: s.look }); }
     }
     await Promise.all(jobs); if (this.loading !== mine) return; this.items = out.flat().filter(Boolean);
     // where each bone was when the models were made, the other way round
     this.rest = {}; for (const name of POSES) { const p = r.pose[name]; if (!p?.n || !p.rest?.length) continue; const w = []; for (let i = 0; i < p.n; i++) { const o = p.rest.slice(7 * i, 7 * i + 7), m = place(new Float32Array(12), o[3], o[4], o[5], o[6], o[0], o[1], o[2]); w.push(p.parents[i] >= 0 ? then(m, w[p.parents[i]], m) : m); } this.rest[name] = w.map(back); }
   }
-  /** What is drawn for each mesh of a model. */
+  /** What is drawn for each mesh of a model. (item.put: where the player put it on the driver, [] as it was made, null in replays from before that was kept) */
   async parts(m, item) {
     const { res, gl, all = this.all } = this.all, l = [];
+    if (item.put === null && item.names && m.bones?.[0] === 'Bip01 Head' && m.max[2] < .45) return l; // (spikes and the like without their place would lie at the driver's feet)
     for (const x of m.meshes) {
       const of = (...s) => x.textures.find(t => s.includes(t.slot))?.id, c = of(COLOUR); if (!c && x.textures.some(t => t.slot === FLASH)) continue;
-      const own = c === KART_PAINT ? all.painted(this.r.kartPaint) : c === DRIVER_PAINT ? all.painted(this.r.driverPaint) : null, dyed = !own && item.tint?.length === 9 && DYED.includes(x.shader), [t, n, s, u] = own ? [null, null, null] : await Promise.all([c, of(...BUMPS), of(SHINE), dyed && of(MASK)].map(i => res.picture(i))), k = u || dyed && t && !of(MASK) && await res.maskOf(t.name); if (c && !own && !t && c !== KART_PAINT && c !== DRIVER_PAINT) continue;
-      let q = x; if (item.names && m.bones && x.bone) { const to = m.bones.map(b => max(0, item.names.indexOf(b))); q = { ...x, bone: x.bone.map(b => to[b] || 0) }; }
-      const bent = !!(item.names && m.bones && x.bone); x.fig ||= new Map(); const key = bent ? item.names.join() : ''; let fig = x.fig.get(key); if (!fig) x.fig.set(key, fig = gl.figure(q));
-      l.push({ ...item, tint: dyed ? item.tint : null, mask: k?.t, mesh: fig, row: -1, skin: bent ? item.row : -1, bone: item.pose && !bent ? item.bone ?? 0 : undefined, at: new Float32Array(12), tex: own ? own.tex : t?.t, nrm: own ? own.nrm : n?.t, spc: own ? own.spc : s?.t, cut: /glass/i.test(x.material) && t?.dxt === 5 ? -2 : own ? 0 : t ? t.cut === -1 ? -2 : t.cut : 0, name: x.material, brake: /BRAKELIGHT/i.test(x.material), lamp: /HEADLIGHT/i.test(x.material) });
+      const own = c === KART_PAINT ? await all.painted(this.r.kartPaint) : c === DRIVER_PAINT ? await all.painted(this.r.driverPaint) : null, dyed = !own && item.tint?.length === 9 && DYED.includes(x.shader), [t, n, s, u] = own ? [null, null, null] : await Promise.all([c, of(...BUMPS), of(SHINE), dyed && of(MASK)].map(i => res.picture(i))), k = u || dyed && t && !of(MASK) && await res.maskOf(t.name); if (c && !own && !t && c !== KART_PAINT && c !== DRIVER_PAINT) continue;
+      let q = x; if (item.names && m.bones && x.bone) { const to = m.bones.map(b => max(0, item.names.indexOf(b))); q = { ...x, bone: x.bone.map(b => to[b] || 0) }; if (item.put?.length) moved(q, item.put); }
+      const bent = !!(item.names && m.bones && x.bone); x.fig ||= new Map(); const key = bent ? item.names.join() + (item.put || '') : ''; let fig = x.fig.get(key); if (!fig) x.fig.set(key, fig = gl.figure(q));
+      l.push({ ...item, tint: dyed ? item.tint : null, mask: k?.t, mesh: fig, row: -1, skin: bent ? item.row : -1, bone: item.pose && !bent ? item.bone ?? 0 : undefined, at: new Float32Array(12), tex: own ? own.tex : t?.t, nrm: own ? own.nrm : n?.t, spc: own ? own.spc : s?.t, cut: /glass/i.test(x.material) && t?.dxt === 5 ? -2 : own ? 0 : t ? t.cut === -1 ? -2 : t.cut : 0, name: x.material, brake: /BRAKELIGHT/i.test(x.material), lamp: /HEADLIGHT/i.test(x.material), al: item.look?.length ? item.look[9] / 255 : 1 });
+      const o = l[l.length - 1], q1 = k && !of(MASK) ? { ...x, textures: [...x.textures, { slot: MASK, id: -1 }] } : x, made = { [COLOUR]: own?.tex, [SHINE]: own?.spc, [BUMPS[0]]: own?.nrm, [BUMPS[1]]: own?.nrm };
+      gl.real?.material(q1, (i, slot) => i === -1 ? k : made[slot] ? { t: made[slot] } : res.picture(i), 'actor').then(r => { o.real = r; }).catch(e => console.warn(x.material, e));
     }
     return l;
   }
@@ -115,9 +124,14 @@ class Car {
     const gas = a[A + 9];
     for (const o of this.items) {
       if (o.skin >= 0) { o.row = row + o.skin; o.hide = !this.rest?.[o.pose]; } else if (o.pose) seen(o.at, 0, then(M1, this.pose[o.pose][o.bone], o.off)); else seen(o.at, 0, N[o.node]);
-      if (o.brake) o.glow = gas < -10 ? .9 : .15;
+      if (o.brake) o.glow = gas > 10 ? .9 : .15;
     }
     return true;
   }
+}
+/** A mesh somewhere else: a is the game's matrix, 16 numbers, places in its last row. */
+function moved(q, a) {
+  const turn = (d, w) => { if (!d) return d; const o = new Float32Array(d.length); for (let i = 0; i < d.length; i += 3) for (let c = 0; c < 3; c++) o[i + c] = d[i] * a[c] + d[i + 1] * a[4 + c] + d[i + 2] * a[8 + c] + w * a[12 + c]; if (!w) for (let i = 0; i < o.length; i += 3) { const l = hypot(o[i], o[i + 1], o[i + 2]) || 1; o[i] /= l; o[i + 1] /= l; o[i + 2] /= l; } return o; };
+  q.pos = turn(q.pos, 1); q.normal = turn(q.normal, 0); q.tangent = turn(q.tangent, 0);
 }
 const M1 = new Float32Array(12);

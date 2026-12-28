@@ -1,6 +1,8 @@
 // The editor itself: start screen, menus, tool options, panels, undo, saving. The 3D view is in view.js.
 import { Game, ask, get, THEME_NAMES } from './game.js';
 import { makeGL, matrix } from './gl.js';
+import { daylight } from './real.js';
+import { TestKarts } from './testkarts.js';
 import { Scene, Shots } from './scene.js';
 import { makeView } from './view.js';
 import * as M from './doc.js';
@@ -21,8 +23,8 @@ export { LAUNCHER };
 
 export const A = {
   D: null, g: null, land: null, view: '3d', tool: 'sel', sel: new Set(), selP: new Set(), selS: new Set(), PIC: null, C: {}, accent: [1, .4, 0], matrix, panel1: 'props', panel2: 'library', dirty: new Set(), undo: [], redo: [], lane: 'h',
-  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, auto: 2 },
-  opt: { width: 20, reach: 60, pick: 'props', size: 1, strength: 5, shape: 'raise', brush: 0, level: 0, flow: true, turn: 0, psize: .5, pbrush: 0, pturn: true, csize: .5, cover: 0, kind: null, rot: 0, scale: 1, lift: 0, along: true, vary: false, snap: false, gap: 20, side: 'both', dist: 3, reach2: 15, many: 4, onlyKind: false, surfPaint: false, surf: {}, cat: '', find: '', look: '' }
+  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, karts: 0, auto: 2, snap: false, step: 5, turnStep: 15, sizeStep: .1, handles: 'all' },
+  opt: { width: 20, reach: 60, pick: 'props', size: 1, strength: 5, shape: 'raise', brush: 0, level: 0, flow: true, turn: 0, psize: .5, pbrush: 0, pturn: true, csize: .5, cover: 0, kind: null, rot: 0, scale: 1, lift: 0, tx: 0, tz: 0, along: true, vary: false, lean: false, gap: 20, side: 'both', dist: 3, reach2: 15, many: 4, onlyKind: false, surfPaint: false, surf: {}, cat: '', find: '', look: '' }
 };
 export const api = ask;
 
@@ -63,7 +65,7 @@ A.update = () => {
   if (d.has('world')) A.scene.theme(D.theme, D.size); if (A.coverDirty || d.has('world') || A.scene.again) { A.scene.again = A.coverDirty = false; A.scene.cover(D, A.g, A.V.floor); } d.clear(); A.navDirty = true;
 };
 A.after = () => { if (A.navDirty) { A.navDirty = false; drawNav(); } else drawNav(true); if (A.set.prof && A.profDirty !== undefined) drawProf(); };
-A.sky = cam => sky(A.D, A.scene.look || {}, cam);
+A.sky = cam => { A.gl.tod = A.set.plain ? null : daylight(A.D.world); return { ...sky(A.D, A.scene.look || {}, cam), thin: Math.min(1, 90 / Math.max(1, cam.up || 0)) }; };
 
 // ---- themes and packs ----
 const inUse = D => { const s = new Set(), add = t => { t = Math.floor(t || 0); if (t > 0 && t < 99) s.add(t); }; for (const p of D.props) add(A.game.kind(p.type)?.theme); for (const k of D.strokes) add(A.game.brushes.parts.get(k.brush)?.a.Theme); for (const p of D.pts) add(p.s?.theme); return s; };
@@ -76,7 +78,7 @@ A.fresh = async (name, theme, size) => { A.D = M.newDoc(name, theme, size); awai
 async function start() {
   A.D.was = { theme: A.D.theme, use: inUse(A.D), list: A.D.themes.slice() };
   A.undo = []; A.redo = []; before = null; A.sel = new Set(); A.selP = new Set(); A.selS = new Set(); A.g = null; A.PIC = null; A.changed = false; A.checks = null; A.scene.paintSeq = []; A.scene.canvas = null; A.scene.themeNow = null; A.gl.clear(/^(p_|s_|g_)/); A.land = new M.Land(A.D, A.game.brushes); A.gl.noCuts(); A.opt.look ||= ''; A.opt.lookTheme = A.D.theme; const c = A.game.brushList.filter(b => b.cat === 'E3ColourBrush' && b.theme === A.D.theme); A.opt.pbrush = c[0]?.id || 0; A.opt.cover = A.game.brushList.find(b => b.cat === 'E3GroundCover')?.id || 0; A.opt.surf = { theme: A.D.theme, style: 1 };
-  $('#home').hidden = true; $('#ed').hidden = false; $('#prof').hidden = !A.set.prof; A.dirty = new Set(['road', 'ground', 'props', 'world', 'quiet']); A.update(); A.setTool('sel'); A.V.whole(false); A.ui(); A.V.paint(); document.title = A.D.name + ' - Track editor'; tell('state', { editing: true });
+  $('#home').hidden = true; $('#ed').hidden = false; $('#prof').hidden = !A.set.prof; A.dirty = new Set(['road', 'ground', 'props', 'world', 'quiet']); A.update(); A.setTool('sel'); A.V.whole(false); A.ui(); A.V.paint(); document.title = A.D.name + ' - Track editor'; tell('state', { editing: true }); A.karts.list = []; if (A.set.karts) U.karts(A);
 }
 A.home = async () => { if (A.changed && !await U.confirmLeave(A)) return; A.V.setRide(null); $('#ed').hidden = true; $('#home').hidden = false; A.D = null; document.title = 'Track editor'; tell('state', { editing: false }); U.homeScreen(A); };
 /** In the launcher's own window (else a browser window): it wants to know when a track is open, and unloads the page when another of its pages is shown. */
@@ -100,7 +102,20 @@ A.setTool = t => { A.tool = t; A.V.clearHover(); if (t !== 'meas') A.V.clearMeas
 A.add = l => { const n = []; for (const o of l) { const k = o.kind || A.game.kind(o.type); if (!k) continue; const p = M.makeProp(A.D, A.game.def(k), { ...o }); delete p.kind; if (o.values) p.values = { ...p.values, ...o.values }; p._b = A.base(p); A.D.props.push(p); n.push(p); } A.touch('props'); return n; };
 A.duplicate = (d = 6, quiet) => { const run = () => { const map = new Map(), l = A.selected().map(p => { const q = M.copyProp(A.D, p); q.x += d; q.z += d; q._b = undefined; map.set(p.owner, q.owner); return q; }); for (const q of l) for (const k of q.links) if (map.has(k.to)) k.to = map.get(k.to); A.D.props.push(...l); A.sel = new Set(l.map(p => p.uid)); }; quiet ? run() : A.sel.size && A.edit('Duplicate', run); };
 A.remove = () => { if (A.sel.size) { A.edit('Delete props', () => { A.D.props = A.D.props.filter(p => !A.sel.has(p.uid)); A.sel = new Set(); }); } else if (A.tool === 'pts' && A.selP.size) A.edit('Delete road points', () => { if (A.D.closed && A.D.pts.length - A.selP.size < 4) { A.toast('A loop needs at least four points.'); return false; } A.D.pts = A.D.pts.filter((_, i) => !A.selP.has(i)); A.selP = new Set(); }); };
-A.nudgeSel = (k, e) => { const v = { w: [0, -1], s: [0, 1], a: [-1, 0], d: [1, 0] }[k], n = e.shiftKey ? 10 : 1; if (A.tool === 'sel' && A.sel.size) { A.edit('Move props', () => A.selected().forEach(p => { p.x += v[0] * n; p.z += v[1] * n; const b = A.base(p); p.y += b - (p._b ?? b); p._b = b; })); return true; } return false; };
+/** The nearest step; fine numbers without the noise at their end. */
+A.near = (v, step) => +(Math.round(v / step) * step).toFixed(4);
+/** Whether props go to the snap grid just now: the switch, and Shift for the other way. */
+A.snaps = e => !!A.set.snap !== !!e?.shiftKey;
+/** Arrows move the selected props, Page Up and Down lift them: 1 m, or a step of the snap grid; with Shift ten times as far, with Ctrl a tenth. */
+A.nudgeSel = (k, e) => {
+  const v = { w: [0, 0, -1], s: [0, 0, 1], a: [-1, 0, 0], d: [1, 0, 0], e: [0, 1, 0], q: [0, -1, 0] }[k]; if (A.tool !== 'sel' || !A.sel.size) return false; const n = e.ctrlKey ? .1 : (A.set.snap ? A.set.step : 1) * (e.shiftKey ? 10 : 1);
+  A.edit('Move props', () => { const l = A.selected(), o = l.at(-1), i = v.findIndex(c => c), a = 'xyz'[i], d = A.set.snap && !e.ctrlKey ? A.near(o[a] + v[i] * n, A.set.step) - o[a] : v[i] * n; l.forEach(p => { p[a] += d; if (i === 1) return; const b = A.base(p); p.y += b - (p._b ?? b); p._b = b; }); }); return true;
+};
+/** Leans a prop the way the ground (or the road) under it slopes. */
+A.lean = p => {
+  const k = A.game.kind(p.type), b = k ? A.scene.box(k) : [-1, -1, 0, 1, 1, 1], r = Math.min(15, Math.max(.5, Math.min(b[3] - b[0], b[4] - b[1]) / 2 * p.s)), h = (x, z) => A.V.floor(p.x + x, p.z + z, true, A.levels(k, p));
+  const e = (h(-r, 0) - h(r, 0)) / (2 * r), n = (h(0, r) - h(0, -r)) / (2 * r), l = Math.hypot(e, n, 1), a = p.rot * M.RAD, c = Math.cos(a), s = Math.sin(a); p.tz = +(Math.asin((e * c + n * s) / l) / M.RAD).toFixed(2); p.tx = +(Math.atan2(e * s - n * c, 1) / M.RAD).toFixed(2); return p;
+};
 const G2 = () => { A.update(); return A.g; };
 A.insertPoint = w => { const r = A.g.M > 2 && M.nearRoad(A.g, w.x, w.z); if (!r || r.dist > r.s.w) return; A.edit('Add road point', () => { const s = r.s, p = A.D.pts[s.seg]; if (A.D.pts.length >= K.MAX_POINTS) { A.toast('The game allows 256 road points.'); return false; } A.D.pts.splice(s.seg + 1, 0, { x: s.x, z: s.z, h: s.h, w: s.w, b: s.b, s: { ...p.s } }); A.selP = new Set([s.seg + 1]); }); };
 /** Height for the road over the shaped ground, leaving out what the road itself does to it. */
@@ -167,7 +182,7 @@ A.drawProf = drawProf;
   const say = s => $('#bootmsg').textContent = s;
   try {
     const kept = await fetch('/api/store/settings').then(r => r.ok ? r.json() : null).catch(() => null); if (kept) Object.assign(A.set, kept); A.game = new Game(); await A.game.load(say); A.colours(A.set.colours || A.game.info.theme);
-    A.gl = makeGL($('#cg')); if (!A.gl) throw new Error('The 3D view needs WebGL 2. Update your graphics driver or your browser.'); A.scene = new Scene(A.game, A.gl, w => { if (w === 'model' || w === 'loaded') A.touch('props'); if ((w === 'loaded' || w === 'road') && A.D) { A.checks = null; A.ui(); } /* (sizes are known now) */ if (w === 'theme') A.touch(); A.V?.paint(); $('#load').hidden = !A.scene.busy; }); A.shots = new Shots(A.scene); A.V = makeView(A); U.build(A); $('#boot').hidden = true; await U.homeScreen(A); $('#home').hidden = false;
+    A.gl = makeGL($('#cg')); if (!A.gl) throw new Error('The 3D view needs WebGL 2. Update your graphics driver or your browser.'); A.scene = new Scene(A.game, A.gl, w => { if (w === 'model' || w === 'loaded') A.touch('props'); if ((w === 'loaded' || w === 'road') && A.D) { A.checks = null; A.ui(); } /* (sizes are known now) */ if (w === 'theme') A.touch(); A.V?.paint(); $('#load').hidden = !A.scene.busy; }); await A.scene.real(); A.karts = new TestKarts(A); A.shots = new Shots(A.scene); A.V = makeView(A); U.build(A); $('#boot').hidden = true; await U.homeScreen(A); $('#home').hidden = false;
     const q = new URLSearchParams(location.search); if (q.get('open')) { const [f, i] = q.get('open').split('-'); U.openTrack(A, f, +i); } else if (q.has('resume')) U.resume(A); window.editor = A; if (inside) return; const here = () => fetch('/api/here').then(r => { if (!r.ok) throw 0; if (A.lost) { A.lost = false; A.toast('The launcher is back.'); } }).catch(() => { if (!A.lost) { A.lost = true; A.toast('The launcher was closed. Keep this window, start the launcher and press Track editor there to go on.'); } }); setInterval(here, 20000); addEventListener('pagehide', () => navigator.sendBeacon('/api/bye'));
   } catch (e) { console.error(e); $('#bootmsg').innerHTML = 'The editor could not start.<br>' + esc(e.message); }
 })();

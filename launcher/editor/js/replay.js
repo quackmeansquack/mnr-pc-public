@@ -12,7 +12,7 @@ function layout(r) {
 
 export class Replay {
   /** The file's parts; frames are unpacked when they are looked at. `progress` hears how far the first look through it is (0 to 1). */
-  static async open(buffer, progress) {
+  static async open(buffer, progress, few) { // (few: without the look at every frame)
     const b = new Uint8Array(buffer), v = new DataView(buffer), q = new Replay(); if (text.decode(b.subarray(0, 4)) !== 'MNRP' || b[4] !== 1) throw new Error('This is not a replay this launcher can show.');
     Object.assign(q, { racers: [], versions: [], blocks: [], pictures: new Map(), props: [], track: null, cmd: null, info: null, cache: new Map() });
     for (let o = 8; o + 8 <= b.length;) {
@@ -25,6 +25,7 @@ export class Replay {
     }
     if (!q.info && globalThis.process) q.info = { racers: [] };   // (tests look at unfinished files)
     if (!q.blocks.length || !q.info) throw new Error('This replay is not complete.');
+    if (few) return q;
     // one look at everything: when each part starts, who was where, and what moves
     const S = q.sum = { t: [], at: [], n: 0 }, moves = new Set(); let done = 0;
     for (const [i, k] of q.blocks.entries()) {

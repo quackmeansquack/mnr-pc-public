@@ -1,4 +1,5 @@
 // Everything the editor takes from the player's own game: lists, names, models and textures. Nothing of it is part of the editor.
+import { Moves } from './moves.js';
 import { hashU, view } from './pack.js';
 import { readParts, readSlots, readBehaviours, readTexts } from './catalog.js';
 import { modelPack, readModel, splitPack, texturePack, unpackDxt } from './models.js';
@@ -15,7 +16,7 @@ const pretty = n => n.replace(/^(PROP|Parts|[A-Za-z]+_PROP|Terrain_Brush)_?/, ''
 export class Game {
   packs = new Map(); bins = new Map(); models = new Map(); pictures = new Map();
   async load(say = () => {}) {
-    this.info = await ask('/api/info'); say('Reading the list of parts');
+    this.info = await ask('/api/info'); this.moves = new Moves(this.info.movers); say('Reading the list of parts');
     const have = this.have = new Map(this.info.packs.map(p => [p.toUpperCase(), p]));
     const [file, xml] = await Promise.all([get('/game/GLOBAL-KART/PARTS.BIN'), fetch('/game/LOCALIZATION/ENGLISH.XML').then(r => r.ok ? r.text() : '')]);
     this.parts = readParts(file); this.slots = readSlots(file); this.texts = readTexts(xml); this.byId = new Map(); this.byName = new Map();
@@ -51,6 +52,8 @@ export class Game {
     if (!b) return []; const l = this.slots.get(b + 'Params') || [];
     return l.map(i => this.byId.get(i)).filter(p => p && p.a.Scope !== 'Hidden').map(p => { const a = p.a, own = p.name.replace(/^.*?_/, ''), n = [1, 2, 3, 4, 5, 6, 7, 8, 9].findIndex(j => !a['Name' + j]); return { key: p.name.split('_').pop() === p.name ? p.name : p.a.Name || p.name, part: p, name: this.text('DYNAMIC_PROP_' + own) || pretty(p.name).replace(/^.*?(?=On |Set )/, ''), type: String(a.KInD || a.Widget || ''), widget: String(a.Widget || ''), def: a.Default ?? '0', min: +a.Minimum || 0, max: +a.Maximum || 0, step: +a.Increment || 0, names: Array.from({ length: n }, (_, j) => this.text('DYNAMIC_PROP_ENUM_' + a['Name' + (j + 1)]) || a['Name' + (j + 1)]), link: a.Connection }; });
   }
+  /** What one of a prop's settings is, as a number: by the end of its name ('PauseTime'). */
+  value(p, k, name) { const s = k.settings.find(s => s.key.endsWith('_' + name)); if (!s) return 0; const v = p.values?.[hashU(s.part.name)] ?? p.values?.[hashU(s.key)] ?? s.def; return v === true || /^true$/i.test(v) ? 1 : +v || 0; }
   packOf(t) { const n = t === 0 ? 'GLOBAL' : t < 8 ? 'THEME0' + t : t === 99 ? 'THEME99' : t >= 20 && t <= 30 ? 'TRACKPACK' + String(t - 19).padStart(2, '0') : t >= 32 && t <= 35 ? 'TRACKSTYLEPACK0' + (t - 31) : ''; return !n ? '' : this.have.has(n) ? n : [...this.have.keys()].find(k => k.startsWith(n + '_')) || ''; }
   packName(t) { return t === 0 ? 'All themes' : THEME_NAMES[t] || (t >= 20 && t <= 30 ? cap(STYLES[t - 20]) : t >= 32 && t <= 35 ? cap(SETS[t - 32]) : 'Other'); }
   path(p, f) { const n = this.have.get(p) || p; return `/game/${DIR}${n}/${p}${f}`; }

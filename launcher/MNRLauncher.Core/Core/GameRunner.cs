@@ -18,6 +18,8 @@ public static class GameRunner
 {
     public static Process? Running { get; private set; }
     public static bool IsRunning => Running is { HasExited: false };
+    /// <summary>The track the editor's Test Drive wants to drive (its creation id); the game reads and removes it.</summary>
+    public static string TestDriveFile => Path.Combine(Paths.LauncherData, "testdrive.txt");
 
     /// <summary>
     /// Pre-flight validation: checks that the game is fully installed and the CPU supports the required instructions.
@@ -166,6 +168,7 @@ public static class GameRunner
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)
         env["MNR_STATUS_FILE"] = GameStatus.File;   // what the player is doing, for the Discord status (host.c pcst_*)
+        env["MNR_TEST_FILE"] = TestDriveFile;   // a track to drive at once, from the track editor (host.c test_drive)
         env["MNR_JOIN_FILE"] = JoinTarget.File;   // a player to join, from Discord's Join button (host.c npb_join_check)
         try { CreationInstaller.UndoRemixPatches(); } catch (Exception) { }   // .CMD bytes an earlier launcher changed
         if (patches.Length > 0) env["MNR_MOD_PATCHES"] = patches;
@@ -214,8 +217,11 @@ public static class GameRunner
     {
         try
         {   // a Join from Discord that a game long gone never took (host.c npb_join_check removes the file it acts on)
-            var jf = new FileInfo(JoinTarget.File);
-            if (jf.Exists && DateTime.UtcNow - jf.LastWriteTimeUtc > TimeSpan.FromMinutes(3)) jf.Delete();
+            foreach (var f in new[] { JoinTarget.File, TestDriveFile })   // (nor a Test Drive, host.c test_drive)
+            {
+                var jf = new FileInfo(f);
+                if (jf.Exists && DateTime.UtcNow - jf.LastWriteTimeUtc > TimeSpan.FromMinutes(3)) jf.Delete();
+            }
         }
         catch (Exception) { }
         bool toFile = !s.KeepConsole || s.DetailedLog || !Plat.Current.HasGameConsoleWindow;   // a detailed log always goes to the file

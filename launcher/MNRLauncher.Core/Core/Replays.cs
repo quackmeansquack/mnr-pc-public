@@ -75,6 +75,12 @@ public static class Replays
     /// <summary>The file of a replay by its name; null if there is none.</summary>
     public static string? Find(string name)
     {
+        // (the player's own newest race, for the track editor's test karts; saved ones may be a friend's)
+        if (name is "newest" or "fullest")
+        {
+            var own = List().Where(i => i.Racers.Any(r => r.Type == 1)).OrderBy(i => i.Saved);
+            return (name == "newest" ? own : own.OrderByDescending(i => i.Racers.Count())).FirstOrDefault() is { } f ? Find(f.File) : null;
+        }
         if (name != Path.GetFileName(name) || !name.EndsWith(Ext, StringComparison.OrdinalIgnoreCase)) return null;
         return new[] { Path.Combine(SavedFolder, name), Path.Combine(Folder, name) }.FirstOrDefault(File.Exists);
     }

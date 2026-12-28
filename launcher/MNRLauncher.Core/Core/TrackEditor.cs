@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -18,7 +19,7 @@ namespace MNRLauncher.Core;
 /// files an editor needs (<see cref="GameFiles"/>), and it writes only tracks and the editor's own drafts and settings.</summary>
 public sealed class TrackEditor : IDisposable
 {
-    /// <summary>Starts the game after "Test in the game"; returns what went wrong, or null.</summary>
+    /// <summary>Starts the game for Test Drive; returns what went wrong, or null.</summary>
     public Func<Task<string?>>? Play { get; set; }
     /// <summary>The text on the clipboard, for Paste in the page's own menu.</summary>
     public Func<Task<string?>>? Clipboard { get; set; }
@@ -108,8 +109,53 @@ public sealed class TrackEditor : IDisposable
         "downloaded" => Path.Combine(Paths.CreationsData, "DOWNLOAD", "TRACK"),
         _ => Path.Combine(UpdateData, "ROM", "TRACK"),
     };
-    /// <summary>What the page may read of the game: the building parts, their models and pictures, the texts and the game's tracks.</summary>
-    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
+    /// <summary>What the page may read of the game: the building parts, their models, pictures and movements, the shaders with their settings, the paint of its own racers, the texts and the game's tracks.</summary>
+    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/STATEBLOCKS\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
+
+    static Dictionary<string, byte[]>? grounds;
+    /// <summary>The grounds of the two themes that came with the update: their colour (TERRAINDIFFUSE_n), and what lights them and the edges of their roads
+    /// (DYNAMICTERRAINn and SKTERRAINSKIRTn, both halves one after the other).
+    /// They are not on the disc and not a file of their own: the update keeps its shaders inside the game's program, in the order of the themes. Read from the player's own copy.</summary>
+    static byte[]? Ground(string rel)
+    {
+        if (!Regex.IsMatch(rel, @"^SHADERS/(TERRAINDIFFUSE_|DYNAMICTERRAIN|SKTERRAINSKIRT)[67]\.CGF$") || !File.Exists(Paths.Eboot)) return null;
+        if (grounds == null)
+        {
+            var d = File.ReadAllBytes(Paths.Eboot); var found = new Dictionary<string, byte[]>(); var colours = new List<byte[]>(); var lights = new List<byte[]>(); var edges = new List<byte[]>(); byte[]? vertex = null;
+            uint At(int o) => BinaryPrimitives.ReadUInt32BigEndian(d.AsSpan(o));
+            for (var i = 0; i + 32 <= d.Length; i += 16)
+            {
+                var kind = At(i); if (kind is not (0x1B5B or 0x1B5C)) continue;
+                uint size = At(i + 8), count = At(i + 12), first = At(i + 16); if (size is < 64 or > 200_000 || count is 0 or > 200 || first + 48 * count > size || i + size > d.Length) continue;
+                var me = d.AsSpan(i, (int)size); if (kind == 0x1B5B) { vertex = me.ToArray(); continue; }
+                var used = new List<string>(); // (the pictures it really looks at)
+                for (var k = 0; k < count; k++)
+                {
+                    var o = (int)(first + 48 * k); uint name = BinaryPrimitives.ReadUInt32BigEndian(me[(o + 16)..]), uses = BinaryPrimitives.ReadUInt32BigEndian(me[(o + 40)..]); if (name == 0 || name >= size || uses == 0) continue;
+                    var n = me[(int)name..]; var end = n.IndexOf((byte)0); if (end > 4 && n[0] == '_') used.Add(Encoding.ASCII.GetString(n[4..end]));
+                }
+                if (ColourNames(me).SequenceEqual(["Diffuse", "Diffuse2", "Specular", "LightMap", "Normal"]) && size < 2000) colours.Add(me.ToArray());
+                else if (vertex != null)
+                {
+                    var u = string.Join(",", used); if (u is "Diffuse,Diffuse2,Bump,LightMap,Ambient,Specular2" or "Diffuse,Diffuse2,Bump,LightMap,Ambient,Specular2,EnvMap") lights.Add([.. vertex, .. me]);
+                    else if (u == "Diffuse2,LightMap,Specular,Bump,Normal,DetailMap") edges.Add([.. vertex, .. me]);
+                }
+            }
+            // (seven of each, one per theme)
+            if (colours.Count == 7) for (var n = 6; n < 8; n++) found[$"SHADERS/TERRAINDIFFUSE_{n}.CGF"] = colours[n - 1];
+            if (lights.Count == 7) for (var n = 6; n < 8; n++) found[$"SHADERS/DYNAMICTERRAIN{n}.CGF"] = lights[n - 1];
+            if (edges.Count == 7) for (var n = 6; n < 8; n++) found[$"SHADERS/SKTERRAINSKIRT{n}.CGF"] = edges[n - 1];
+            grounds = found;
+        }
+        return grounds.GetValueOrDefault(rel);
+
+        static List<string> ColourNames(ReadOnlySpan<byte> p)
+        {
+            var l = new List<string>(); uint count = BinaryPrimitives.ReadUInt32BigEndian(p[12..]), first = BinaryPrimitives.ReadUInt32BigEndian(p[16..]);
+            for (var k = 0; k < count; k++) { var name = BinaryPrimitives.ReadUInt32BigEndian(p[(int)(first + 48 * k + 16)..]); if (name == 0 || name >= p.Length) continue; var n = p[(int)name..]; var end = n.IndexOf((byte)0); if (end > 4 && n[0] == '_') l.Add(Encoding.ASCII.GetString(n[4..end])); }
+            return l;
+        }
+    }
 
     /// <summary>A file of the game: the update's, else the disc's (as the game itself looks). Null if it isn't there or isn't the page's business.</summary>
     static string? GameFile(string rel)
@@ -126,6 +172,10 @@ public sealed class TrackEditor : IDisposable
     /// <summary>The theme packs this copy of the game has.</summary>
     static List<string> Packs() => new[] { UpdateData, DiscData }.Select(r => PathCase.Resolve(Path.Combine(r, "WORLD", "TRACKSTUDIO"))).Where(Directory.Exists)
         .SelectMany(d => Directory.GetDirectories(d)).Select(d => Path.GetFileName(d)!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>The models that move, by the names of their animation files.</summary>
+    static List<string> Movers() => new[] { UpdateData, DiscData }.Select(r => PathCase.Resolve(Path.Combine(r, "ANIMATION", "KARTWORLD"))).Where(Directory.Exists)
+        .SelectMany(d => PathCase.Files(d, "*.HKX")).Select(f => Path.GetFileNameWithoutExtension(f)!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     // ---------------------------------------------------------------- the tracks
 
@@ -328,7 +378,7 @@ public sealed class TrackEditor : IDisposable
                 var left = JsonSerializer.Deserialize<Left>(q.Body, Json);
                 await Ok(new { ok = true }); if (left != null) leaving?.TrySetResult(left); return;
             }
-            case ("GET", "/api/info"): await Ok(new { player = Accounts.ExportName(s), playerId = PlayerId(), theme = Themes.Get(s.Theme).Name, mph = s.Speedometer == "mph", version = AppInfo.LauncherVersion, remix = s.AllowRemix, packs = Packs() }); return;
+            case ("GET", "/api/info"): await Ok(new { player = Accounts.ExportName(s), playerId = PlayerId(), theme = Themes.Get(s.Theme).Name, mph = s.Speedometer == "mph", version = AppInfo.LauncherVersion, remix = s.AllowRemix, packs = Packs(), movers = Movers() }); return;
             case ("GET", "/api/replay"):
             {
                 if (Replays.Find(q.Query.GetValueOrDefault("file") ?? "") is { } f) { await SendFile(net, q, f); return; }
@@ -347,10 +397,12 @@ public sealed class TrackEditor : IDisposable
             }
             case ("POST", "/api/play"):
             {
-                if (GameRunner.IsRunning) throw new InvalidOperationException("Saved. The game is already running: it lists the track the next time you open your tracks.");
-                var problem = Play == null ? "Start the game from the launcher." : await Play();
-                if (problem != null) throw new InvalidOperationException(problem);
-                await Ok(new { ok = true }); return;
+                // the game starts a race on the track once the player is in the ModSpot, also when it is running already
+                uint id = JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("id").GetUInt32(); bool running = GameRunner.IsRunning;
+                File.WriteAllText(GameRunner.TestDriveFile, id.ToString());
+                var problem = running ? null : Play == null ? "Start the game from the launcher." : await Play();
+                if (problem != null) { File.Delete(GameRunner.TestDriveFile); throw new InvalidOperationException(problem); }
+                await Ok(new { running }); return;
             }
             case ("POST", "/api/export"): await Ok(new { file = Export(JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("id").GetUInt32(), s) }); return;
             case ("GET", "/api/store"):
@@ -382,7 +434,7 @@ public sealed class TrackEditor : IDisposable
                 var d = m.Groups[1].Value == "model" ? await GameModels.ModelOf(res) : await GameModels.PictureOf(res);
                 if (d != null) { await Send(net, 200, "application/octet-stream", d); return; }
             }
-            else if (p.StartsWith("/game/")) { var f = GameFile(p["/game/".Length..]); if (f != null) { await SendFile(net, q, f); return; } }
+            else if (p.StartsWith("/game/")) { var f = GameFile(p["/game/".Length..]); if (f != null) { await SendFile(net, q, f); return; } if (Ground(p["/game/".Length..]) is { } g) { await Send(net, 200, "application/octet-stream", g); return; } }
             else if (Page(p == "/" ? "index.html" : p[1..]) is { } page) { await Send(net, 200, Mime(p == "/" ? ".html" : Path.GetExtension(p)), page); return; }
         }
         await Ok(new { error = "Not found" }, 404);

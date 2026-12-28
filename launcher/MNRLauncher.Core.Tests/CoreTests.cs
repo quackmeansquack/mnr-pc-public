@@ -585,7 +585,7 @@ sealed class CoreTests(string tmp)
     {
         var s = new Settings { ServerAddress = "" };
         var env = GameRunner.Environment(s, []);
-        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_JOIN_FILE", "MNR_REPLAYS", "MNR_STATUS_FILE" }, "runner: default environment");
+        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_JOIN_FILE", "MNR_REPLAYS", "MNR_STATUS_FILE", "MNR_TEST_FILE" }, "runner: default environment");
         Eq(env["MNR_STATUS_FILE"], Path.Combine(root, "launcher", "data", "status.json"), "runner: status file for the Discord status");
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
                            UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };

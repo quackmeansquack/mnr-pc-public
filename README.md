@@ -136,10 +136,13 @@ anywhere). It has what Track Studio has, and works more like a picture editor: t
 everything.
 
 - Draw the road with points, set its height, width, banking, surface, fences and shoulders, shape and paint the ground,
-  and place, spray or line up props. Auto populate fills in scenery, item pods and boost pads.
+  and place, spray or line up props. Props can be scaled and tilted, and placed on a snap grid. Auto populate fills in
+  scenery, item pods and boost pads.
 - Sky, sun, haze, water and wind, and the parts of every theme and expansion pack in your copy of the game.
-- Ride goes round the lap in the editor. Test in the game saves the track and starts the game, where it is under
-  Race, Creations, and in Track Studio; share it from there as usual.
+- The view uses the light of a race. Motion shows how moving props move, and test karts (up to eight, the first one is
+  your own kart and character from your last recorded race) drive the lap while you work.
+- Ride goes round the lap in the editor. Test Drive saves the track and puts you on it in the game. It is
+  also under Race, Creations, and in Track Studio; share it from there as usual.
 - Lay a picture under the track and draw over it, or open one of your tracks or a downloaded one (as a copy, when its
   creator allows remixes). Checks lists what would make the game refuse the track.
 - Every save keeps the version before it. The tracks are the game's own files, so Track Studio opens them too.

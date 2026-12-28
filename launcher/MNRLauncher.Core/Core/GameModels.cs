@@ -31,7 +31,7 @@ public static class GameModels
     /// <summary>Forgets the packs (the game was updated, or its folder changed).</summary>
     public static void Forget() { lock (gate) index = null; }
 
-    static readonly string[] Folders = ["CHARACTERS/ROBOTOY", "VEHICLES/KART", "VEHICLES/KART/TEXTURES/RESHI", "CHARACTERS/ROBOTOY/TEXTURES/RESHI", "GLOBAL-KART/PARTS/TEXTURES/RESHI", "GLOBAL-KART", "GLOBAL"];
+    static readonly string[] Folders = ["CHARACTERS/ROBOTOY", "VEHICLES/KART", "VEHICLES/KART/TEXTURES/RESHI", "CHARACTERS/ROBOTOY/TEXTURES/RESHI", "GLOBAL-KART/PARTS/TEXTURES/RESHI", "GLOBAL-KART", "GLOBAL", "FX"];
 
     static IEnumerable<string> Packs()
     {
@@ -101,10 +101,10 @@ public static class GameModels
         }
         else if (File.Exists(temp))
         {
-            long tlen = new FileInfo(temp).Length; x.Files.Add(temp); using var tm = Open(temp); using var tv = tm.CreateViewAccessor(0, tlen, MemoryMappedFileAccess.Read);
+            long tlen = new FileInfo(temp).Length; x.Files.Add(temp);
             for (long o = 0; o + 0x100 <= len; o += 16 + U32(v, o + 4))
             {
-                if (U32(v, o) != Texture) continue; uint size = U32(v, o + 0x7c); long at = U32(v, o + 0xb4); if (at + 4 <= tlen && U32(tv, at) == Pixels) at += 0x100;
+                if (U32(v, o) != Texture) continue; uint size = U32(v, o + 0x7c); long at = (long)U32(v, o + 0x78) + U32(v, o + 0x80);   // (its record in the block, and how long that one's head is)
                 if (size > 0 && at + size <= tlen) x.Pictures.TryAdd(U32(v, o + 0x1c), new Picture(file, o, 0x100, file + 1, at, (int)size, 0, (int)size));
             }
         }
@@ -147,14 +147,14 @@ public static class GameModels
         return all.ToArray();
     }
 
-    /// <summary>A picture: width, height, mips, format (0 plain, 1 or 5 DXT), all 4 bytes little endian, 48 bytes of name, then the pixels. Null if there is none.</summary>
+    /// <summary>A picture: width, height, mips, format (0 plain, 1, 3 or 5 DXT), all 4 bytes little endian, 48 bytes of name (at +40: format, 1 for a block of colours or 2 for a cube, and 1 for holes, 2 for see-through or 3 for a glow), then the pixels. Null if there is none.</summary>
     public static async Task<byte[]?> PictureOf(uint id)
     {
         var x = await Get(); if (!x.Pictures.TryGetValue(id, out var p)) return null;
-        var h = new byte[0x100]; Unpack(Read(x, p.File, p.Head, p.HeadSize), h); int w = BinaryPrimitives.ReadUInt16BigEndian(h.AsSpan(0x5c)), t = BinaryPrimitives.ReadUInt16BigEndian(h.AsSpan(0x5e)); long one = (long)w * t / 2;
-        int dxt = p.Size >= one * 2 ? (long)w * t * 4 <= p.Size ? 0 : 5 : 1;
+        var h = new byte[0x100]; Unpack(Read(x, p.File, p.Head, p.HeadSize), h); int w = BinaryPrimitives.ReadUInt16BigEndian(h.AsSpan(0x5c)), t = BinaryPrimitives.ReadUInt16BigEndian(h.AsSpan(0x5e));
+        int dxt = h[0x54] switch { 0 => 0, 1 => 1, 2 => 3, _ => 5 };
         var o = new byte[64 + p.Size]; foreach (var (v, i) in new[] { w, t, h[0x60], dxt }.Select((v, i) => (v, i))) BinaryPrimitives.WriteInt32LittleEndian(o.AsSpan(4 * i), v);
-        h.AsSpan(0x2c, 48).CopyTo(o.AsSpan(16)); var d = new byte[p.Skip + p.Size]; if (Unpack(Read(x, p.PixelFile, p.At, p.Stored), d) < d.Length) return null; d.AsSpan(p.Skip).CopyTo(o.AsSpan(64)); return o;
+        h.AsSpan(0x2c, 48).CopyTo(o.AsSpan(16)); o[58] = BinaryPrimitives.ReadUInt32BigEndian(h.AsSpan(0x64)) switch { 0x2b068c0a => 1, 0xa3833fde => 2, 0x69dae2d1 => 3, _ => 0 }; var d = new byte[p.Skip + p.Size]; if (Unpack(Read(x, p.PixelFile, p.At, p.Stored), d) < d.Length) return null; d.AsSpan(p.Skip).CopyTo(o.AsSpan(64)); return o;
     }
     /// <summary>(tests) How many records and pictures there are.</summary>
     public static async Task<(int records, int pictures)> Count() { var x = await Get(); return (x.Records.Count, x.Pictures.Count); }
