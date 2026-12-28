@@ -354,6 +354,28 @@ public class AdvancedSettings : SettingsSection
         ScrollViewer.SetHorizontalScrollBarVisibility(extra, ScrollBarVisibility.Auto);
         extra.LostFocus += (_, _) => { S.ExtraEnvironment = extra.Text ?? ""; Save(); };
         Card("Extra environment switches", $"For {Path.GetFileName(Platform.Current.GameExeRelative)}: NAME=value, one per line (see {Path.Combine("re", "recomp", "README.md")}). These override the settings above.", null, extra);
+        Heading("Where updates come from");
+        var a = Updater.LoadAccount();
+        var repo = new TextBox { Text = a.Repo, Width = 300 };
+        var token = new TextBox { Width = 300, PasswordChar = '●', PlaceholderText = a.TokenProtected.Length > 0 ? "A token is saved" : "" };
+        void Keep()
+        {
+            var x = Updater.LoadAccount(); var r = (repo.Text ?? "").Trim().Trim('/');
+            if (r.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)) r = r[19..];
+            x.Repo = r; repo.Text = r;
+            if (!string.IsNullOrWhiteSpace(token.Text)) { x.Token = token.Text.Trim(); token.Text = ""; token.PlaceholderText = "A token is saved"; }
+            Updater.SaveAccount(x);
+        }
+        token.LostFocus += (_, _) => { if (!string.IsNullOrWhiteSpace(token.Text)) Keep(); };
+#if PUBLIC_EDITION
+        repo.IsReadOnly = true;
+        const string why = "Not needed: the repository is public. Only for testing with a private one.";
+#else
+        repo.LostFocus += (_, _) => Keep();
+        const string why = "A fine-grained GitHub token for this repository only, with Contents: Read-only.";
+#endif
+        Card("Repository", "The GitHub releases the game's code and this launcher come from.", repo);
+        Card("Access token", why + " It's stored encrypted for this user.", token);
     }
 
     /// <summary>Makes the bug report zip and shows it in the file manager.</summary>

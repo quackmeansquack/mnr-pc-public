@@ -75,7 +75,10 @@ public partial class PlayPage : UserControl, IRefresh
     public void Refresh()
     {
         var s = MainWindow.Settings;
-        var mods = ModManager.Scan(s).Where(m => m.Enabled).ToList();
+        var enabled = ModManager.Scan(s).Where(m => m.Enabled).ToList();
+        var mods = ModManager.ForPlay(s, enabled); var left = ModManager.LeftOut(s, enabled);
+        LeftOut.IsVisible = left.Count > 0;
+        LeftOut.Text = left.Count == 0 ? "" : $"Left out while Play online is on: {string.Join(", ", left.Take(4).Select(m => m.DisplayName))}{(left.Count > 4 ? $" and {left.Count - 4} more" : "")} ({(left.Count == 1 ? "it changes" : "they change")} gameplay).";
         var bits = new List<string> { "Version 1.11", s.FpsCap == 30 ? "30 fps (as on the console)" : s.FpsCap <= 0 ? "unlocked fps (experimental)" : $"{s.FpsCap} fps cap (experimental)" };
         bits.Add(mods.Count == 0 ? "no mods" : mods.Count == 1 ? "1 mod: " + mods[0].DisplayName : $"{mods.Count} mods");
         var prof = Profiles.Active(s);
@@ -155,7 +158,7 @@ public partial class PlayPage : UserControl, IRefresh
         {
             var zip = BugReport.Make();
             try { Plat.Current.RevealFile(zip); } catch (Exception) { }
-            await Dialogs.Message($"The bug report is ready:\n{zip}", "Bug report", DialogIcon.Information);
+            await Dialogs.Message($"The bug report is ready to send:\n{zip}\n\nWhen you send it, say what you were doing and what went wrong.", "Bug report", DialogIcon.Information);
         }
         catch (Exception ex) { await Dialogs.Message(ex.Message, "Couldn't make the bug report", DialogIcon.Error); }
     }
@@ -190,7 +193,7 @@ public partial class PlayPage : UserControl, IRefresh
         catch (Exception ex) { Status.Text = "Couldn't check your creations with the server: " + ex.Message; }
         finally { UpdateRunning(); }
         var mods = ModManager.Scan(s).Where(m => m.Enabled).OrderBy(m => s.EnabledMods.IndexOf(m.Id)).ToList();
-        var conflicts = ModManager.Conflicts(mods);
+        var conflicts = ModManager.Conflicts(ModManager.ForPlay(s, mods));
         if (conflicts.Count > 0 && !await Dialogs.Confirm($"{conflicts.Count} file(s) are replaced by more than one mod; the first in load order wins:\n\n" +
                 string.Join("\n", conflicts.Take(8)) + (conflicts.Count > 8 ? "\n..." : "") + "\n\nPlay anyway?", "Mod conflicts", DialogIcon.Warning)) return;
         HookEarlyExit();

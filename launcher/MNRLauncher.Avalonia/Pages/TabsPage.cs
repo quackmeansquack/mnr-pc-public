@@ -31,6 +31,10 @@ public class TabsPage : UserControl, IRefresh
     /// <summary>The selected tab's page, or null if it has not been made yet.</summary>
     public Control? Current => tabs.SelectedIndex >= 0 ? made[tabs.SelectedIndex] : null;
 
+    /// <summary>Shows a number beside a tab's name.</summary>
+    public void SetCount(int index, int count) =>
+        ((TabItem)tabs.Items[index]!).Header = new TextBlock { Inlines = [new Avalonia.Controls.Documents.Run(names[index] + "  "), new Avalonia.Controls.Documents.Run(count.ToString()) { FontSize = 12 }] };
+
     /// <summary>Selects the tab at index and shows its page.</summary>
     public void Select(int index) { tabs.SelectedIndex = index; Show(); }
 

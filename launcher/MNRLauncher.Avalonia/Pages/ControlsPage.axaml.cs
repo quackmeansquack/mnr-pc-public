@@ -196,7 +196,7 @@ public partial class ControlsPage : UserControl, IRefresh
     /// <summary>Puts the keyboard back to the layout the game starts with.</summary>
     async void ResetKeys_Click(object? sender, RoutedEventArgs e)
     {
-        if (!await Dialogs.Confirm(player == 1 ? "Put the keyboard back to its default keys?" : $"Remove player {player}'s keys?", "Controls")) return;
+        if (!await Dialogs.ConfirmDanger(player == 1 ? "Put the keyboard back to its default keys?" : $"Remove player {player}'s keys?", "Controls", player == 1 ? "Reset" : "Remove")) return;
         StopListening(null);
         binds.RemoveAll(x => x.IsKey && x.Player == player);
         if (player == 1)   // the defaults, except keys another player has taken
@@ -366,7 +366,7 @@ public partial class ControlsPage : UserControl, IRefresh
     async void ClearAll_Click(object? sender, RoutedEventArgs e)
     {
         var who = player == 1 ? "" : $" of player {player}";
-        if (!binds.Any(x => !x.IsKey && x.Player == player) || !await Dialogs.Confirm($"Remove all wheel, pedal and controller bindings{who}? (The keyboard keeps its keys.)", "Controls")) return;
+        if (!binds.Any(x => !x.IsKey && x.Player == player) || !await Dialogs.ConfirmDanger($"Remove all wheel, pedal and controller bindings{who}? (The keyboard keeps its keys.)", "Controls", "Remove")) return;
         binds.RemoveAll(x => !x.IsKey && x.Player == player); ControlMap.Save(binds); ShowRows();
     }
 }

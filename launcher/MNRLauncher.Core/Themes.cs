@@ -26,6 +26,9 @@ public static class Themes
 
     public static Theme Get(string? name) => All.FirstOrDefault(t => t.Name == name) ?? All[0];
 
+    /// <summary>The colour of buttons that delete something, and of what is broken.</summary>
+    public static string DangerColour(Theme t) => t.Light ? "#FFB3261E" : "#FFFF7A6B";
+
     /// <summary>The "Good" and "Warn" status colours for a theme.</summary>
     public static (string good, string warn) StatusColours(Theme t) => t.Light ? ("#FF2E8B57", "#FFB7791F") : ("#FF4CC38A", "#FFF0B429");
 }

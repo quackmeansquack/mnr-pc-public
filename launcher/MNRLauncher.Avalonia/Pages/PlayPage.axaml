@@ -56,6 +56,7 @@
         <StackPanel Grid.Row="1" VerticalAlignment="Bottom" Margin="40,0,40,32">
             <TextBlock Text="ModNation Racers" FontFamily="{DynamicResource TitleFont}" FontSize="52" Foreground="{DynamicResource Text}"/>
             <TextBlock x:Name="Status" Classes="sub" FontSize="13" Margin="2,0,0,14"/>
+            <TextBlock x:Name="LeftOut" FontSize="13" TextWrapping="Wrap" Margin="2,-8,0,14" IsVisible="False"/>
             <WrapPanel Margin="0,0,0,16">
                 <StackPanel x:Name="AccountRow" Margin="0,0,16,0">
                     <TextBlock Text="Playing as" Classes="sub" Margin="2,0,0,4"/>
@@ -75,6 +76,7 @@
                 <Button Content="Logs folder" Click="Logs_Click" VerticalAlignment="Center"/>
                 <Button Content="Photos folder" Click="Photos_Click" VerticalAlignment="Center" ToolTip.Tip="Photo Mode's photos and the F12 pictures"/>
                 <Button Content="Game folder" Click="Folder_Click" VerticalAlignment="Center"/>
+                <Button Content="Report a problem" Click="Report_Click" VerticalAlignment="Center" ToolTip.Tip="Makes a zip with the recent logs and settings (no passwords) for you to send"/>
             </StackPanel>
             <TextBlock x:Name="Problem" Foreground="{DynamicResource Warn}" TextWrapping="Wrap" Margin="0,14,0,0" IsVisible="False"/>
         </StackPanel>

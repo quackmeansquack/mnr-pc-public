@@ -14,6 +14,10 @@ public interface IDialogs
     /// <summary>Yes/No (or OK/Cancel) question; true for Yes.</summary>
     Task<bool> Confirm(string text, string title, DialogIcon icon = DialogIcon.Question);
 
+    /// <summary>Asks before something that can't be undone: the button says what it does (<paramref name="action"/>, "Delete") and
+    /// isn't the bright one, and Enter cancels. True when the player pressed it.</summary>
+    Task<bool> ConfirmDanger(string text, string title, string action);
+
     /// <summary>The WPF Prompt.Ask: a text box; the trimmed text, or null when cancelled.</summary>
     Task<string?> Ask(string title, string label, string initial = "", bool multiline = false);
 

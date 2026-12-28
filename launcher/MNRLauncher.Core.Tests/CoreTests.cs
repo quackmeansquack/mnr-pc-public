@@ -82,6 +82,7 @@ sealed class CoreTests(string tmp)
             BuildOutdatedTests(); Reset();
             ThumbnailAndInstallerTests(); Reset();
             CreationStoreTests(); Reset();
+            CreationLibraryTests(); DlcListTests(); Reset();
             ModTests(); Reset();
             CreationSyncTests(); Reset();
             BugReportTests(); Reset();
@@ -910,6 +911,111 @@ sealed class CoreTests(string tmp)
         try { CreationStore.ReadManifest(arch + ".bad"); Check(false, "store: not a zip should throw"); } catch (Exception) { Check(true, "store: not an archive throws"); }
     }
 
+    // ------------------------------------------------------------------------------------------------------------ CreationLibrary
+    /// <summary>A whole .CMD as the game writes one: the strings, the data's checksum and its own.</summary>
+    static byte[] FullCmd(uint id, string name, string creator, uint type, uint state, byte[] data)
+    {
+        var c = new byte[0xB8]; Cmd(id, name, type).CopyTo(c, 0); c[0x8B] = (byte)state;
+        var crc = CreationDownload.Crc64(data); for (int i = 0; i < 8; i++) c[0x50 + i] = (byte)(crc >> (56 - 8 * i));
+        return CreationDownload.Rebuild(c.Concat(Encoding.Latin1.GetBytes(name + "\0")).Select((b, i) => i == 0x9B ? (byte)(0xB8 - 0x98) : b).ToArray(),
+            new Dictionary<string, string> { ["id"] = id.ToString(), ["username"] = creator }, state);
+    }
+    void DlcListTests()
+    {
+        var usr = Path.Combine(Paths.Root, "dlctest"); var data = Path.Combine(usr, "DATA"); var disc = Path.Combine(Paths.Root, "dlcdisc");
+        void Put(string root, string rel, string text) { var f = Path.Combine(root, rel); Directory.CreateDirectory(Path.GetDirectoryName(f)!); File.WriteAllText(f, text); }
+        Eq(DlcList.Read(usr, [data, disc]).Licenses, 0, "no DLC folder: nothing");
+        Eq(DlcList.Key("123456789"), 0x0376E6E7u, "the key is CRC-32/MPEG-2");
+        Eq(DlcList.Key("drm_a"), DlcList.Key("DRM_A"), "in capitals");
+        string Lic(params uint[] k) => "<DRMItem>" + string.Concat(k.Select(x => $"<DRMKey>{x}</DRMKey>")) + "</DRMItem>";
+        Put(usr, "DRM-1.EDAT", Lic(DlcList.Key("DRM_KART_A"), DlcList.Key("DRM_CHAR_A"), 77)); Put(usr, "DRM-2.EDAT", Lic(0xABCD, 0x1234)); Put(usr, "DRM-3.EDAT", Lic(99)); Put(usr, "DRM-4.EDAT", "\0encrypted");
+        Put(data, "FE_KART/CONFIG/KARTPREMADES.XML", "<Item name=\"KartA\" id=\"1\" DRMKey=\"DRM_KART_A\"/><Item name=\"KartB\" DRMKey=\"DRM_KART_B\"/><!--<Item name=\"Old\" DRMKey=\"DRM_KART_A\"/>-->");
+        Put(disc, "FE_KART/CONFIG/CHARACTERPREMADES.XML", "<Item name=\"CharA\" DRMKey=\"DRM_CHAR_A\"/>");
+        Put(disc, "FE_KART/CONFIG/KARTPREMADES.XML", "<Item name=\"Wrong\" DRMKey=\"DRM_KART_A\"/>");
+        Put(data, "WORLD/THEMEDEFS.XML", "<ThemeDef Name=\"Ice World\"\n Number=\"6\"\n DrmKey=\"0000abcd\"/><ThemeDef Name=\"Pirates\" Number=\"33\" LocalizedName=\"$THEME_P\" DrmKey=\"1234\"/><ThemeDef Name=\"Not mine\" Number=\"9\" DrmKey=\"5\"/>");
+        Put(data, "LOCALIZATION/ENGLISH.XML", "<entry key=\"karta\" value=\"Tom &amp; Jerry's Kart\" /><entry key=\"DLC_WINTER_TITLE\" value=\"Winter Pack\" />");
+        var d = DlcList.Read(usr, [data, disc]);
+        Eq(string.Join("|", d.Karts), "Tom & Jerry's Kart", "the update's file wins, names from the game's text, old lines left out");
+        Eq(string.Join("|", d.Characters), "CharA", "the disc's file where the update has none; its own name without a text");
+        Eq(string.Join("|", d.Packs), "Winter Pack|Pirates", "track packs");
+        Eq((d.Licenses, d.Other), (4, 2), "licenses, and those that name nothing");
+    }
+    void CreationLibraryTests()
+    {
+        var data = Paths.CreationsData; var body = new byte[64];
+        string Make(string area, string folder, uint id, string name, string by, uint type, uint state, bool withData = true)
+        {
+            var dir = Path.Combine(data, area, folder); Directory.CreateDirectory(dir);
+            var stem = Path.Combine(dir, $"{id:X8}_{name.Replace(" ", "").ToUpperInvariant()}");
+            File.WriteAllBytes(stem + ".CMD", FullCmd(id, name, by, type, state, body));
+            if (withData) File.WriteAllBytes(stem + (type == 1 ? ".TRK" : ".SAV"), body);
+            File.WriteAllBytes(stem + ".PNG", Png(20, 20, SKColors.Red)); File.WriteAllBytes(stem + "_SMALL.PNG", Png(10, 10, SKColors.Red));
+            return stem;
+        }
+        List<LibraryItem> Scan() => CreationLibrary.Scan(["Me"]);
+        LibraryItem Get(string name) => Scan().Single(c => c.Name == name);
+
+        var duck = Make("LOCAL", "CHARACTER", 5000, "Wild Duck", "Me", 2, 0);
+        Make("LOCAL", "TRACK", 5001, "My Track", "Me", 1, 0); Make("UPLOAD", "TRACK", 20000, "My Track", "Me", 1, 2, withData: false);
+        Make("LOCAL", "VEHICLE", 5002, "Remix", "Someone", 0, 0); Make("DOWNLOAD", "VEHICLE", 30000, "Kart", "Other", 0, 3);
+        Write(Path.Combine(data, "CACHE", "AVATARS", "PLAYER_0_PRIMARY.PNG"));
+        var all = Scan();
+        Eq(string.Join(",", all.Select(c => c.Name).Order(StringComparer.Ordinal)), "Kart,My Track,Remix,Wild Duck", "library: four creations, no racer pictures");
+        var d = Get("Wild Duck"); Check(d is { Kind: "Character", Mine: true, On: true, Creator: "Me", Files.Count: 4 } && d.Problems.Count == 0, "library: a creation: " + string.Join(" ", d.Problems));
+        Check(Get("My Track") is { Shared: true, Mine: true, Files.Count: 7, EditorTrack: "mine-5001" }, "library: a shared track and its listing are one"); Check(!Get("Remix").Mine && !Get("Kart").Mine, "library: others' creations");
+        Check(CreationLibrary.Scan([]).Single(c => c.Name == "Remix").Mine, "library: without an account the local ones are the player's");
+        CreationLibrary.SetMine([Get("Remix")], true); Check(Get("Remix").Mine, "library: marked as made by me");
+        // off and on
+        foreach (var n in new[] { "Wild Duck", "My Track", "Kart" }) CreationLibrary.SetOn(Get(n), false);
+        Eq(Directory.GetFiles(Path.Combine(data, "LOCAL"), "*", SearchOption.AllDirectories).Length + Directory.GetFiles(Path.Combine(data, "UPLOAD"), "*", SearchOption.AllDirectories).Length, 4, "library: off: only the remix is left for the game");
+        Check(Get("My Track") is { On: false, Shared: true, EditorTrack: null } && Get("Wild Duck") is { On: false, Mine: true }, "library: off ones are still listed");
+        Eq(CreationLibrary.FreeId(), 5003u, "library: numbers of turned off creations aren't free");
+        CreationLibrary.SetOn(Get("My Track"), true); Check(Get("My Track") is { On: true, Files.Count: 7 }, "library: on again, with its listing");
+        // the game gave the number to a new creation meanwhile
+        Make("LOCAL", "CHARACTER", 5000, "New One", "Me", 2, 0);
+        CreationLibrary.SetOn(Get("Wild Duck"), true);
+        var back = Get("Wild Duck"); Check(back is { On: true, Id: 5003, Files.Count: 4 } && back.Problems.Count == 0 && Get("New One").Id == 5000, "library: a taken number: back under a free one");
+        Check(CreationDownload.Valid(File.ReadAllBytes(back.Stem + ".CMD"), body), "library: and signed again");
+        // downloaded again while off: the live one stays, the other isn't lost
+        Make("DOWNLOAD", "VEHICLE", 30000, "Kart", "Other", 0, 3);
+        CreationLibrary.SetOn(Scan().Single(c => c is { Name: "Kart", On: false }), true);
+        Check(Get("Kart").On, "library: one kart"); Eq(CreationLibrary.Deleted().Count, 1, "library: the other copy is in Recently deleted");
+        CreationLibrary.DeleteForGood(CreationLibrary.Deleted().Single()); Eq(CreationLibrary.Deleted().Count, 0, "library: deleted for good"); Eq(Directory.GetDirectories(CreationLibrary.BinDir).Length, 0, "library: no empty folders left");
+        // delete and restore, also of one that is off
+        CreationLibrary.Delete(Get("My Track")); Check(!Scan().Any(c => c.Name == "My Track") && CreationLibrary.Deleted().Single() is { Name: "My Track", Files.Count: 7 }, "library: deleted with its listing");
+        Check((DateTime.Now - CreationLibrary.Deleted().Single().Deleted).TotalMinutes < 1, "library: when it was deleted"); Check(CreationLibrary.SetAsideIds().Contains(5001u), "library: a deleted one keeps its number");
+        CreationLibrary.Restore(CreationLibrary.Deleted().Single()); Check(Get("My Track") is { On: true, Files.Count: 7 }, "library: restored");
+        CreationLibrary.SetOn(Get("Kart"), false); CreationLibrary.Delete(Get("Kart")); CreationLibrary.Restore(CreationLibrary.Deleted().Single()); Check(Get("Kart").On, "library: one that was off comes back on");
+        // names that start the same
+        Make("LOCAL", "TRACK", 5010, "G", "Me", 1, 0); File.Move(Path.Combine(data, "LOCAL", "TRACK", "00001392_G.TRK"), Path.Combine(data, "LOCAL", "TRACK", "00001392_GF.TRK"));
+        Check(Get("G").Files.Count == 3 && Get("G").Problems.Any(p => p.Contains(".TRK")), "library: G's files aren't GF's, and its track is missing");
+        CreationLibrary.Delete(Get("G")); Check(File.Exists(Path.Combine(data, "LOCAL", "TRACK", "00001392_GF.TRK")), "library: GF stays");
+        // problems
+        var kart = Get("Kart"); CreationLibrary.CheckContents([kart]); Eq(kart.Problems.Count, 0, "library: contents in order");
+        File.WriteAllBytes(kart.Stem + ".SAV", new byte[65]); kart = Get("Kart"); CreationLibrary.CheckContents([kart]); Check(kart.Problems.Single().Contains("checksum"), "library: changed contents are found");
+        // export (an off one too) and import: a taken number gets a free one
+        var arch = Path.Combine(tmp, "lib.mnrcreation");
+        CreationLibrary.SetOn(Get("Wild Duck"), false); CreationLibrary.Export(Get("Wild Duck"), arch, "Me", "a duck");
+        var man = CreationStore.ReadManifest(arch); Check(man.Files.Count == 4 && man.Files.All(f => f.StartsWith("1/DATA/LOCAL/")), "library: exported where the game keeps it: " + man.Files[0]);
+        Make("LOCAL", "CHARACTER", 5003, "Fresh", "Me", 2, 0);
+        CreationStore.Import(arch); var ducks = Scan().Where(c => c.Name == "Wild Duck").ToList();
+        Check(ducks.Single(c => c.On) is { Id: 5004 } && Get("Fresh").Id == 5003, "library: an import with a taken number gets a free one: " + string.Join(",", ducks.Select(c => c.Id)));
+        CreationLibrary.Export(Get("My Track"), arch, "Me", ""); Eq(CreationStore.ReadManifest(arch).Files.Count, 4, "library: a shared track is exported without its listing");
+        // from racing online
+        foreach (var (id, name, type) in new[] { (0x10u, "Racer Kart", 0), (0x11u, "Race Track", 1), (0x12u, "Racer", 2) })
+        {
+            var h = new byte[1708]; Encoding.Latin1.GetBytes(name).CopyTo(h, 680); Encoding.Latin1.GetBytes("Other").CopyTo(h, 948); h[1207] = (byte)type;
+            foreach (var x in new[] { "HEADERS", "CREATIONS", "THUMBNAILS" }) Directory.CreateDirectory(Path.Combine(data, "CACHE", x));
+            File.WriteAllBytes(Path.Combine(data, "CACHE", "HEADERS", $"{id:X8}.CRH"), h); Write(Path.Combine(data, "CACHE", "CREATIONS", $"{id:X8}.CRB")); Write(Path.Combine(data, "CACHE", "THUMBNAILS", $"{id:X8}_SMALL.PNG"));
+        }
+        Make("REMOTE", "TRACK", 0x11, "Race Track", "Other", 1, 5); Make("REMOTE", "TRACK", 0x13, "Only Here", "Other", 1, 5);
+        var race = CreationLibrary.FromRacing();
+        Eq(string.Join(",", race.Select(c => $"{c.Kind}:{c.Name}:{c.Creator}:{c.Files.Count}").Order(StringComparer.Ordinal)), "Character:Racer:Other:3,Kart:Racer Kart:Other:3,Track:Only Here:Other:4,Track:Race Track:Other:7", "library: from racing");
+        Check(!Scan().Any(c => c.Name is "Racer" or "Race Track" or "Only Here"), "library: they aren't among the player's");
+        CreationLibrary.Clear(race); Eq(CreationLibrary.FromRacing().Count, 0, "library: cleared"); Check(File.Exists(Path.Combine(data, "CACHE", "AVATARS", "PLAYER_0_PRIMARY.PNG")), "library: racer pictures stay");
+        CreationLibrary.UndoClear(); Eq(CreationLibrary.FromRacing().Count, 4, "library: clearing undone"); CreationLibrary.Clear(race.Take(1).ToList()); CreationLibrary.ForgetCleared(); CreationLibrary.UndoClear(); Eq(CreationLibrary.FromRacing().Count, 3, "library: cleared for good");
+    }
+
     // ------------------------------------------------------------------------------------------------------------ mods
     void ModTests()
     {
@@ -929,6 +1035,26 @@ sealed class CoreTests(string tmp)
         Write(Path.Combine(mod2, "files", "data", "world", "themedefs.xml"));
         var m2 = ModManager.Scan(s).Single(x => x.Id == "other");
         Eq(ModManager.Conflicts([m, m2]).Count, 1, "mods: conflicts ignore case");
+        // looks only or gameplay, from the contents; gameplay mods are left out online
+        Mod Made(string id, string? file, string? patch = null)
+        {
+            var d = Path.Combine(root, "modkinds", id); Directory.CreateDirectory(d);
+            if (file != null) Write(Path.Combine(d, "files", file));
+            if (patch != null) File.WriteAllText(Path.Combine(d, "patches.txt"), patch);
+            return new Mod { Folder = d, Enabled = true };
+        }
+        foreach (var f in new[] { "DATA/FE_KART/HUD.GFX", "data/movies/na/intro.bik", "DATA/AUDIO/SONYKART_PROTOTYPE/X.BNK", "DATA/FX/FX_TEXTUREPACK.PERM.BIN", "DATA/VEHICLES/KART/TEXTURES/RESHI/A.IDX" })
+            Eq(Made("l" + f.Replace('/', '_'), f).KindLabel, "Looks only", "mods: looks only: " + f);
+        foreach (var f in new[] { "DATA/WORLD/THEMEDEFS.XML", "DATA/PHYSICS-KART/A.XML", "DATA/LUA/A.LBIN", "DATA/GLOBAL/TEXTUREPACK.PERM.BIN", "data/global-kart/texturepack.temp.bin", "DATA/ROM/TRACK/A.TRK", "DATA/NEW.THING" })
+            Eq(Made("g" + f.Replace('/', '_'), f).GameplayReason, f, "mods: changes gameplay: " + f);
+        Mod looks = Made("looks", "DATA/A.PNG", "# be32 0x100 1\n\n"), patched = Made("patched", null, "be32 0x900000 1 # faster\n");
+        Check(!looks.ChangesGameplay, "mods: a patches.txt of comments changes nothing"); Eq(patched.GameplayReason, "patches.txt", "mods: patches change gameplay");
+        var on = new Settings { OnlineEnabled = true, ServerAddress = "" }; var off = new Settings { ServerAddress = "" };
+        Eq(GameRunner.Environment(on, [patched, looks])["MNR_MODS"], looks.Folder, "mods: online leaves gameplay mods out");
+        Check(!GameRunner.Environment(on, [patched]).Keys.Any(k => k.StartsWith("MNR_MOD")), "mods: online: no mod, no patches");
+        Eq(GameRunner.Environment(off, [patched, looks])["MNR_MODS"], patched.Folder + ";" + looks.Folder, "mods: offline keeps them all");
+        Check(GameRunner.Environment(off, [patched])["MNR_MOD_PATCHES"] == patched.PatchFile, "mods: offline: patches");
+        Eq(ModManager.LeftOut(on, [patched, looks]).Single().Id, "patched", "mods: which are left out"); Eq(ModManager.LeftOut(off, [patched, looks]).Count, 0, "mods: none left out offline");
         // import: a wrapped folder is unwrapped, folder spellings are merged, ../ is refused
         var arch = Path.Combine(tmp, "pack.mnrmod");
         using (var z = ZipFile.Open(arch, ZipArchiveMode.Create))
@@ -945,6 +1071,14 @@ sealed class CoreTests(string tmp)
         Eq(ModManager.Import(arch), dest + " (2)", "mods: a second import gets a free folder");
         var created = ModManager.CreateEmpty("My Mod", "me");
         Check(File.Exists(Path.Combine(created, "mod.json")) && Directory.Exists(Path.Combine(created, "files")), "mods: create empty");
+        // the same file in two mods; Recently deleted
+        var over = ModManager.Overlaps([m, m2]); Check(over["duckmod"].Single() is { wins: true, files: 1 } && over["other"].Single() is { wins: false } o2 && o2.other.Id == "duckmod", "mods: which mod wins");
+        s.EnabledMods = ["other", "duckmod"]; ModManager.Delete(m2, s);
+        Eq(string.Join(",", s.EnabledMods), "duckmod", "mods: a deleted mod leaves the load order"); Check(!Directory.Exists(mod2) && ModManager.Deleted().Count == 1, "mods: in Recently deleted");
+        Check((DateTime.Now - ModManager.DeletedOn(ModManager.Deleted()[0])).TotalMinutes < 1, "mods: when it was deleted");
+        Eq(ModManager.Restore(ModManager.Deleted()[0]), mod2, "mods: restored under its own name"); Check(File.Exists(Path.Combine(mod2, "files", "data", "world", "themedefs.xml")), "mods: with its files");
+        ModManager.Delete(ModManager.Scan(s).Single(x => x.Id == "other"), s); ModManager.DeleteForGood(ModManager.Deleted()[0]); Eq(ModManager.Deleted().Count, 0, "mods: deleted for good");
+        try { ModManager.DeleteForGood(m); Check(false, "mods: an installed mod isn't deleted for good"); } catch (InvalidOperationException) { Check(Directory.Exists(mod), "mods: an installed mod isn't deleted for good"); }
         var exp = Path.Combine(tmp, "out.mnrmod"); ModManager.Export(ModManager.Scan(s).First(x => x.Id == "duckmod"), exp);
         using (var z = ZipFile.OpenRead(exp)) Check(z.Entries.Any(e => e.FullName.EndsWith("Mod.json")), "mods: export");
     }

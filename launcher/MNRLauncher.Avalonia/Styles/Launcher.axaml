@@ -154,4 +154,210 @@
         <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
     </Style>
+
+    <!-- deleting: red outline, never the bright main button; "quiet": text only; "seg": the choices of a filter side by side -->
+    <Style Selector="Button.danger /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Danger}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Danger}"/>
+    </Style>
+    <Style Selector="Button.danger:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Danger}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Danger}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Bg}"/>
+    </Style>
+    <Style Selector="Button.danger:disabled /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Opacity" Value="0.4"/>
+    </Style>
+    <Style Selector="MenuItem.danger">
+        <Setter Property="Foreground" Value="{DynamicResource Danger}"/>
+    </Style>
+    <Style Selector="Button.quiet /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource SubText}"/>
+    </Style>
+    <Style Selector="Button.quiet:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Panel}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+    </Style>
+    <Style Selector="Border.segs">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="2"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.seg">
+        <Setter Property="Margin" Value="0"/>
+        <Setter Property="Padding" Value="9,5"/>
+    </Style>
+    <Style Selector="Button.seg /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="0,0,0,2"/>
+        <Setter Property="Foreground" Value="{DynamicResource SubText}"/>
+    </Style>
+    <Style Selector="Button.seg:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Panel}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+    </Style>
+    <Style Selector="Button.seg.on /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Panel}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+    </Style>
+
+    <!-- the pages of picture cards (CardPage) -->
+    <Style Selector="TextBlock.group">
+        <Setter Property="FontFamily" Value="{DynamicResource BodyFont}"/>
+        <Setter Property="FontSize" Value="19"/>
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+    </Style>
+    <Style Selector="Border.tile">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+        <Setter Property="BorderThickness" Value="2"/>
+        <Setter Property="CornerRadius" Value="10"/>
+        <Setter Property="ClipToBounds" Value="True"/>
+        <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Border.tile.row">
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="6"/>
+    </Style>
+    <Style Selector="Border.tile:pointerover">
+        <Setter Property="BorderBrush" Value="{DynamicResource SubText}"/>
+    </Style>
+    <Style Selector="Border.tile.cur">
+        <Setter Property="BorderBrush" Value="{DynamicResource Text}"/>
+    </Style>
+    <Style Selector="Border.tile.ticked">
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+    </Style>
+    <Style Selector="Border.tile.held">
+        <Setter Property="Opacity" Value="0.5"/>
+    </Style>
+    <Style Selector="Border.tile.before">
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderThickness" Value="6,2,2,2"/>
+    </Style>
+    <Style Selector="Border.tile.after">
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderThickness" Value="2,2,6,2"/>
+    </Style>
+    <Style Selector="Border.tile.above">
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderThickness" Value="1,4,1,1"/>
+    </Style>
+    <Style Selector="Border.tile.below">
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderThickness" Value="1,1,1,4"/>
+    </Style>
+    <Style Selector="Border.tile TextBlock.name">
+        <Setter Property="FontSize" Value="13.5"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Border.tile.off TextBlock.name">
+        <Setter Property="Foreground" Value="{DynamicResource SubText}"/>
+    </Style>
+    <Style Selector="Border.tile.off Panel.stage Image">
+        <Setter Property="Opacity" Value="0.3"/>
+    </Style>
+    <Style Selector="Border.tick">
+        <Setter Property="Width" Value="22"/>
+        <Setter Property="Height" Value="22"/>
+        <Setter Property="CornerRadius" Value="5"/>
+        <Setter Property="BorderThickness" Value="2"/>
+        <Setter Property="BorderBrush" Value="#DDDDDD"/>
+        <Setter Property="Background" Value="#99000000"/>
+        <Setter Property="Opacity" Value="0.01"/>
+    </Style>
+    <Style Selector="Border.tile:pointerover Border.tick, Border.tile.any Border.tick, Border.tile.ticked Border.tick, Border.tile.row Border.tick">
+        <Setter Property="Opacity" Value="1"/>
+    </Style>
+    <Style Selector="Border.tile.ticked Border.tick">
+        <Setter Property="Background" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+    </Style>
+    <Style Selector="TextBlock.tickmark">
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="FontWeight" Value="Bold"/>
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+    </Style>
+    <Style Selector="Border.badge">
+        <Setter Property="Background" Value="#CC000000"/>
+        <Setter Property="CornerRadius" Value="4"/>
+        <Setter Property="Padding" Value="7,1"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Border.badge TextBlock">
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="#F2F2F2"/>
+    </Style>
+    <Style Selector="Border.badge.bad">
+        <Setter Property="Background" Value="{DynamicResource Danger}"/>
+    </Style>
+    <Style Selector="Border.badge.caution">
+        <Setter Property="Background" Value="{DynamicResource Warn}"/>
+    </Style>
+    <Style Selector="Border.badge.caution TextBlock">
+        <Setter Property="Foreground" Value="#1B1200"/>
+    </Style>
+    <Style Selector="Border.badge.bad TextBlock">
+        <Setter Property="Foreground" Value="#1B1200"/>
+    </Style>
+    <Style Selector="Border.badge.number">
+        <Setter Property="Background" Value="{DynamicResource Accent}"/>
+    </Style>
+    <Style Selector="Border.badge.number TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource OnAccent}"/>
+    </Style>
+    <Style Selector="Border.inset">
+        <Setter Property="Background" Value="{DynamicResource Panel}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="10,8"/>
+    </Style>
+    <Style Selector="Border.warnbox">
+        <Setter Property="BorderBrush" Value="{DynamicResource Warn}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="10,8"/>
+    </Style>
+    <Style Selector="Border.warnbox.bad">
+        <Setter Property="BorderBrush" Value="{DynamicResource Danger}"/>
+    </Style>
+    <Style Selector="Border.selbar">
+        <Setter Property="Background" Value="{DynamicResource PanelHi}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="CornerRadius" Value="8"/>
+        <Setter Property="Padding" Value="12,9"/>
+    </Style>
+    <Style Selector="Border.toast">
+        <Setter Property="Background" Value="{DynamicResource Text}"/>
+        <Setter Property="CornerRadius" Value="6"/>
+        <Setter Property="Padding" Value="16,8,10,8"/>
+        <Setter Property="MinHeight" Value="46"/>
+    </Style>
+    <Style Selector="Border.toast TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Bg}"/>
+    </Style>
+    <Style Selector="Border.toast Button.undo /template/ ContentPresenter#PART_ContentPresenter">
+        <Setter Property="Background" Value="{DynamicResource Bg}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+    </Style>
+    <Style Selector="Border.toast Button.undo TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource Text}"/>
+    </Style>
+    <Style Selector="Border.drophint">
+        <Setter Property="Background" Value="#CC000000"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
+        <Setter Property="BorderThickness" Value="2"/>
+        <Setter Property="CornerRadius" Value="10"/>
+        <Setter Property="Margin" Value="8"/>
+    </Style>
+    <Style Selector="Border.drophint TextBlock">
+        <Setter Property="Foreground" Value="#F2F2F2"/>
+    </Style>
 </Styles>

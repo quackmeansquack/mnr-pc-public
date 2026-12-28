@@ -120,7 +120,11 @@ public static class CreationDownload
     public static string FileName(string name) { var n = Regex.Replace(name, "[^A-Za-z0-9]", "").ToUpperInvariant(); return n.Length > 0 ? n : "CREATION"; }   // (as the game names its downloads: 00007148_DDLOBOTOMYCANYON)
     /// <summary>The creation's own name (the .CMD's first string): the game names a download's files after it
     /// (its "Zurg" is 00007b5b_Zurg.sav, whatever the server lists it as).</summary>
-    public static string NameInCmd(byte[] cmd) => cmd.Length >= 0xB8 ? Encoding.Latin1.GetString(CString(cmd, Rel(cmd, 0x98))) : "";
+    public static string NameInCmd(byte[] cmd) => TextInCmd(cmd, 0);
+    /// <summary>One of the .CMD's strings: 0 name, 1 description, 2 creator.</summary>
+    public static string TextInCmd(byte[] cmd, int which) => cmd.Length >= 0xB8 ? Encoding.Latin1.GetString(CString(cmd, Rel(cmd, 0x98 + 4 * which))) : "";
+    /// <summary>A copy of the .CMD with another creation id, signed again.</summary>
+    public static byte[] WithId(byte[] cmd, uint id) { var c = (byte[])cmd.Clone(); Put32(c, 0x60, id); if (c.Length >= 0xB8) Put64(c, 0x58, CmdCheck(c)); return c; }
 
     /// <summary>Finds a downloaded creation's files (any name) by id in Data\Download. Returns the stem (path without extension)
     /// or null if not found.</summary>
@@ -169,6 +173,13 @@ public static class CreationDownload
         try { png = await Http.GetByteArrayAsync($"{server}/player_creations/{id}/preview_image.png"); }
         catch (Exception) { /* no picture: the menus show a blank one */ }
         return Write(id, type, data, rec, png);
+    }
+
+    /// <summary>Whether a .mnrcreation file is one from the website (else the launcher's own export).</summary>
+    public static bool IsWebFile(string path)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        return zip.Entries.Any(e => e.FullName.Equals("data.bin", StringComparison.OrdinalIgnoreCase)) && zip.Entries.Any(e => e.FullName.Equals("record.xml", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Installs a creation file downloaded from the website (.mnrcreation: a zip of data.bin, record.xml, the

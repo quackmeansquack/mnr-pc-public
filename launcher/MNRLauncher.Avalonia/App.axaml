@@ -23,6 +23,7 @@
         <SolidColorBrush x:Key="Accent2" Color="#FFFFC94A"/>
         <SolidColorBrush x:Key="Good" Color="#FF4CC38A"/>
         <SolidColorBrush x:Key="Warn" Color="#FFF0B429"/>
+        <SolidColorBrush x:Key="Danger" Color="#FFFF7A6B"/>
         <FontFamily x:Key="TitleFont">avares://MNRLauncher/Assets/Fonts#ModNation Title</FontFamily>
         <FontFamily x:Key="BodyFont">avares://MNRLauncher/Assets/Fonts#ModNation Body</FontFamily>
         </ResourceDictionary>

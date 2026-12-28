@@ -50,6 +50,8 @@ public static class CreationSync
         {
             status?.Invoke("Switching your creations to this server…");
             int away = MoveTree(DataDir, Path.Combine(StashDir, s.CreationsServer)), back = MoveTree(Path.Combine(StashDir, key), DataDir);
+            var off = CreationLibrary.OffDir;   // and the ones turned off
+            MoveTree(off, Path.Combine(StashDir, s.CreationsServer, "off")); MoveTree(Path.Combine(StashDir, key, "off"), off);
             if (away + back > 0) notes.Add($"Creations from the other server were set aside ({away}); this server's came back ({back}).");
         }
         if (s.CreationsServer != key) { s.CreationsServer = key; s.Save(); }
@@ -110,7 +112,7 @@ public static class CreationSync
     /// to 0, re-signs the .CMD, and moves all files to the LOCAL folder. Throws if no free local id is available.</summary>
     public static void ToLocal(string stem, byte[] cmd)
     {
-        var used = new HashSet<uint>();
+        var used = CreationLibrary.SetAsideIds().ToHashSet();
         foreach (var f in PathCase.Files(Path.Combine(DataDir, "LOCAL"), "*.CMD", true))   // PORT
             try { var c = File.ReadAllBytes(f); if (c.Length >= 0x64) used.Add(U32(c, 0x60)); } catch (Exception) { }
         uint id = 5000; while (used.Contains(id)) id++;

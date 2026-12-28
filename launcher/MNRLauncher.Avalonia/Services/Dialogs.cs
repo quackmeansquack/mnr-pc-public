@@ -17,6 +17,7 @@ public static class Dialogs
 
     public static Task Message(string text, string title, DialogIcon icon = DialogIcon.None) => Current.Message(text, title, icon);
     public static Task<bool> Confirm(string text, string title, DialogIcon icon = DialogIcon.Question) => Current.Confirm(text, title, icon);
+    public static Task<bool> ConfirmDanger(string text, string title, string action) => Current.ConfirmDanger(text, title, action);
     public static Task<string?> Ask(string title, string label, string initial = "", bool multiline = false) => Current.Ask(title, label, initial, multiline);
     public static Task<IReadOnlyList<string>> OpenFiles(string title, IEnumerable<(string name, string[] patterns)> filters, bool multiple = false) => Current.OpenFiles(title, filters, multiple);
     public static Task<string?> SaveFile(string title, string suggestedName, IEnumerable<(string name, string[] patterns)> filters) => Current.SaveFile(title, suggestedName, filters);
@@ -39,6 +40,9 @@ public sealed class AvaloniaDialogs : IDialogs
 
     public async Task<bool> Confirm(string text, string title, DialogIcon icon = DialogIcon.Question) =>
         (await Show(title, text, icon, null, false, [("Yes", true, true), ("No", false, false)], false)).ok;
+
+    public async Task<bool> ConfirmDanger(string text, string title, string action) =>
+        (await Show(title, text, DialogIcon.Warning, null, false, [(action, true, false), ("Cancel", false, true)], false)).ok;
 
     public async Task<string?> Ask(string title, string label, string initial = "", bool multiline = false)
     {
@@ -124,7 +128,7 @@ public sealed class AvaloniaDialogs : IDialogs
         foreach (var (label, ok, isDefault) in buttons)
         {
             var b = new Button { Content = label, MinWidth = 84, HorizontalContentAlignment = HorizontalAlignment.Center, Margin = new Thickness(0) };
-            if (isDefault) b.Classes.Add("primary");
+            if (isDefault && ok) b.Classes.Add("primary"); else if (ok) b.Classes.Add("danger");   // (Enter means Cancel for a dangerous one)
             b.Click += (_, _) => { result = ok; win.Close(); };
             row.Children.Add(b);
         }

@@ -194,7 +194,7 @@ public partial class AccountsPage : UserControl, IRefresh
     async void Remove_Click(object? sender, RoutedEventArgs e)
     {
         if (List.SelectedItem is not Account a || await GameRunningWarning()) return;
-        if (!await Dialogs.Confirm($"Remove the account “{a.DisplayName}” from the launcher? (The RPCN account itself and any saves stay.)", "Remove account")) return;
+        if (!await Dialogs.ConfirmDanger($"Remove the account “{a.DisplayName}” from the launcher? (The RPCN account itself and any saves stay.)", "Remove account", "Remove")) return;
         Accounts.Remove(a, MainWindow.Settings); MainWindow.Settings.Save();
         Refresh();
     }

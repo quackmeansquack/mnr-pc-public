@@ -158,7 +158,7 @@ public sealed class TrackEditor : IDisposable
     /// <summary>The first id no creation of the player's uses yet, of any kind.</summary>
     static uint NextId()
     {
-        var used = new HashSet<uint>();
+        var used = CreationLibrary.SetAsideIds().ToHashSet();
         foreach (var area in new[] { "LOCAL", "UPLOAD" })
             foreach (var kind in new[] { "TRACK", "VEHICLE", "CHARACTER" })
             {

@@ -26,6 +26,13 @@ public class Mod
     public ModInfo Info { get; init; } = new();
     public bool Enabled { get; set; }
     public int FileCount { get; init; }
+    /// <summary>What makes this mod change how the game plays: a file (as "DATA/..."), or "patches.txt"; null when it only changes
+    /// looks and sound. Worked out from the mod's contents, whatever its mod.json says.</summary>
+    public string? GameplayReason => ModManager.GameplayReason(this);
+    /// <summary>True when the mod changes how the game plays: it is left out while Play online is on.</summary>
+    public bool ChangesGameplay => GameplayReason != null;
+    /// <summary>The label shown for the mod.</summary>
+    public string KindLabel => ChangesGameplay ? "Changes gameplay" : "Looks only";
     // PORT: mods are made on Windows too: "Patches.txt", "Files" and "Preview.PNG" are found as they are spelled (the game finds
     // files/ ignoring case itself; patches.txt is opened by the exact path MNR_MOD_PATCHES gives, hence the resolved spelling)
     public bool HasPatches => File.Exists(PatchFile);
@@ -62,17 +69,19 @@ public static class ModManager
     {
         Directory.CreateDirectory(Paths.ModsDir);
         var mods = new List<Mod>();
-        foreach (var dir in Directory.GetDirectories(Paths.ModsDir))
-        {
-            var info = new ModInfo();
-            var json = PathCase.Child(dir, "mod.json");   // PORT
-            try { if (File.Exists(json)) info = JsonSerializer.Deserialize<ModInfo>(File.ReadAllText(json), JsonOpts) ?? info; } catch (Exception) { }
-            var files = PathCase.Child(dir, "files");   // PORT
-            int count = Directory.Exists(files) ? Directory.EnumerateFiles(files, "*", SearchOption.AllDirectories).Count() : 0;
-            mods.Add(new Mod { Folder = dir, Info = info, FileCount = count, Enabled = settings.EnabledMods.Contains(Path.GetFileName(dir)) });
-        }
+        foreach (var dir in Directory.GetDirectories(Paths.ModsDir)) mods.Add(Read(dir, settings.EnabledMods.Contains(Path.GetFileName(dir))));
         // enabled mods first, in load order; the rest by name
         return mods.OrderBy(m => m.Enabled ? settings.EnabledMods.IndexOf(m.Id) : int.MaxValue).ThenBy(m => m.DisplayName).ToList();
+    }
+
+    static Mod Read(string dir, bool enabled)
+    {
+        var info = new ModInfo();
+        var json = PathCase.Child(dir, "mod.json");   // PORT
+        try { if (File.Exists(json)) info = JsonSerializer.Deserialize<ModInfo>(File.ReadAllText(json), JsonOpts) ?? info; } catch (Exception) { }
+        var files = PathCase.Child(dir, "files");   // PORT
+        int count = Directory.Exists(files) ? Directory.EnumerateFiles(files, "*", SearchOption.AllDirectories).Count() : 0;
+        return new Mod { Folder = dir, Info = info, FileCount = count, Enabled = enabled };
     }
 
     static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true, WriteIndented = true };
@@ -125,6 +134,40 @@ public static class ModManager
         return dest;
     }
 
+    // Looks and sound: pictures, menus and HUD, movies, sound banks, shaders, texture packs. Everything not known to be harmless
+    // (tuning, physics, scripts, models, world files, tracks, file types nobody has looked at) counts as gameplay.
+    static readonly HashSet<string> LooksOnly = new(StringComparer.OrdinalIgnoreCase) { ".PNG", ".GFX", ".BIK", ".BNK", ".CGV", ".CGF" };
+
+    static bool OnlyLooks(string rel)
+    {
+        var p = rel.Replace('\\', '/').ToUpperInvariant();
+        if (LooksOnly.Contains(Path.GetExtension(p))) return true;
+        if (p.StartsWith("DATA/VEHICLES/KART/TEXTURES/")) return true;
+        if (!Path.GetFileName(p).Contains("TEXTUREPACK") || !p.EndsWith(".BIN")) return false;
+        // these two hold the pictures the game shapes a track's ground with (TERRAINBLEND, NOISEMAP)
+        return Path.GetDirectoryName(p)!.Replace('\\', '/') is not ("DATA/GLOBAL" or "DATA/GLOBAL-KART");
+    }
+
+    /// <summary>The first thing in the mod that changes how the game plays, or null (see Mod.GameplayReason).</summary>
+    public static string? GameplayReason(Mod m)
+    {
+        try
+        {
+            // a patch line is "<type> <address> <value>"; New mod's patches.txt has only comments
+            if (m.HasPatches && File.ReadLines(m.PatchFile).Any(l => l.Split('#')[0].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length >= 3)) return "patches.txt";
+            if (!Directory.Exists(m.FilesDir)) return null;
+            return Directory.EnumerateFiles(m.FilesDir, "*", PathCase.Any(true)).Select(f => Path.GetRelativePath(m.FilesDir, f).Replace('\\', '/')).FirstOrDefault(f => !OnlyLooks(f));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "files that can't be read"; }
+    }
+
+    /// <summary>The enabled mods the game gets: with Play online on, those that change gameplay are left out (they would be unfair
+    /// in online races and on the Hot Lap boards). They stay enabled, for playing offline.</summary>
+    public static List<Mod> ForPlay(Settings s, IEnumerable<Mod> enabledInOrder) => enabledInOrder.Where(m => !s.OnlineEnabled || !m.ChangesGameplay).ToList();
+
+    /// <summary>The enabled mods ForPlay leaves out.</summary>
+    public static List<Mod> LeftOut(Settings s, IEnumerable<Mod> enabledInOrder) => enabledInOrder.Where(m => s.OnlineEnabled && m.ChangesGameplay).ToList();
+
     /// <summary>
     /// Returns the MNR_MODS and MNR_MOD_PATCHES environment variables needed by the game to load enabled mods.
     /// Mods are semicolon-separated paths; patches are semicolon-separated patch file paths.
@@ -154,6 +197,72 @@ public static class ModManager
             }
         }
         return conflicts;
+    }
+
+    /// <summary>For each mod, the others that replace a file it replaces too.
+    /// The mod higher in the load order wins; pass the enabled mods in that order.</summary>
+    public static Dictionary<string, List<(Mod other, bool wins, int files)>> Overlaps(IReadOnlyList<Mod> enabledInOrder)
+    {
+        var files = enabledInOrder.Select(m => PathCase.Files(m.FilesDir, "*", true).Select(f => Path.GetRelativePath(m.FilesDir, f)).ToHashSet(StringComparer.OrdinalIgnoreCase)).ToList();
+        var all = new Dictionary<string, List<(Mod, bool, int)>>();
+        for (int i = 0; i < files.Count; i++)
+            for (int j = i + 1; j < files.Count; j++)
+            {
+                int n = files[i].Count(files[j].Contains);
+                if (n == 0) continue;
+                foreach (var (a, b, wins) in new[] { (i, j, true), (j, i, false) })
+                {
+                    if (!all.TryGetValue(enabledInOrder[a].Id, out var l)) all[enabledInOrder[a].Id] = l = new();
+                    l.Add((enabledInOrder[b], wins, n));
+                }
+            }
+        return all;
+    }
+
+    static string BinDir => Path.Combine(Paths.LauncherData, "mods_deleted");
+
+    /// <summary>Moves a mod to Recently deleted (a folder of its own in launcher/data/mods_deleted) and takes it off the load order.</summary>
+    public static void Delete(Mod m, Settings s)
+    {
+        Directory.CreateDirectory(BinDir);
+        MoveDir(m.Folder, Unique(Path.Combine(BinDir, DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture) + " " + m.Id)));
+        s.EnabledMods.Remove(m.Id);
+    }
+
+    /// <summary>The mods in Recently deleted, the latest first.</summary>
+    public static List<Mod> Deleted() =>
+        Directory.Exists(BinDir) ? Directory.GetDirectories(BinDir).OrderByDescending(d => d, StringComparer.Ordinal).Select(d => Read(d, false)).ToList() : new();
+    /// <summary>When a mod in Recently deleted went there.</summary>
+    public static DateTime DeletedOn(Mod m) =>
+        DateTime.TryParseExact(m.Id.Split(' ')[0], "yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var t) ? t : Directory.GetCreationTime(m.Folder);
+
+    /// <summary>Puts a deleted mod back (turned off); returns its folder.</summary>
+    public static string Restore(Mod m)
+    {
+        var name = m.Id; var sp = name.IndexOf(' '); if (sp > 0 && sp + 1 < name.Length) name = name[(sp + 1)..];
+        Directory.CreateDirectory(Paths.ModsDir);
+        var to = Unique(Path.Combine(Paths.ModsDir, name));
+        MoveDir(m.Folder, to);
+        return to;
+    }
+    public static void DeleteForGood(Mod m)
+    {
+        if (!PathCase.IsInside(m.Folder, BinDir)) throw new InvalidOperationException("Only a mod in Recently deleted can be deleted for good.");
+        Directory.Delete(m.Folder, true);
+    }
+
+    /// <summary>Directory.Move, also to another drive (the mods folder can be a link to one).</summary>
+    static void MoveDir(string from, string to)
+    {
+        try { Directory.Move(from, to); return; }
+        catch (IOException) when (Directory.Exists(from) && !Directory.Exists(to)) { }
+        try
+        {
+            foreach (var d in Directory.GetDirectories(from, "*", SearchOption.AllDirectories).Prepend(from)) Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, d)));
+            foreach (var f in Directory.GetFiles(from, "*", SearchOption.AllDirectories)) File.Copy(f, Path.Combine(to, Path.GetRelativePath(from, f)));
+        }
+        catch (Exception) { try { Directory.Delete(to, true); } catch (Exception) { } throw; }   // (what was there stays as it was)
+        Directory.Delete(from, true);
     }
 
     /// <summary>Sanitises a string for use as a folder name, replacing invalid characters with underscores.</summary>

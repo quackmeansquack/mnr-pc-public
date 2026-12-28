@@ -84,8 +84,10 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
   version or newer; a PS3 or an older version of the port may crash on them. For a track with the PS3's map size and
   limits, set Map Size to Original on the Theme Select screen when you start a new track.
 - **Creations:** browse the server's characters, karts and tracks on the launcher's Creations page, search them or
-  pick a whole pack, and download them into the game. In the game, the creation station shares and downloads them
-  as it always did.
+  pick a whole pack, and download them into the game. My creations shows what you made and what you installed: turn
+  them on and off, export, delete (with Recently deleted to get them back) or drop a `.mnrcreation` file on it. What the
+  game downloads by itself while racing is kept apart, under From racing online. In the game, the creation station
+  shares and downloads them as it always did.
 - **Controls:** Xbox controllers work without setup. Keys, wheels, pedals and other controllers can be bound under
   Settings > Controls.
 - **Slow PC or laptop?** The first time it starts, the launcher picks a preset for your graphics chip: Low or Medium
@@ -119,8 +121,9 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
   the free camera (which also hides the button hints), and F12 saves the picture as a PNG at the resolution the game
   draws at (Settings > Graphics > Resolution), without the FPS counter or chat. The keys can be changed under
   Settings > Controls.
-- **Mods:** the launcher's Mods page imports mods (`.mnrmod`, `.zip` or PS3 `.pkg` mod packages) and sets their load
-  order. To make your own, see [MODDING.md](MODDING.md).
+- **Mods:** the launcher's Mods page imports mods (`.mnrmod`, `.zip` or PS3 `.pkg` mod packages), turns them on
+  and off, and sets their load order by dragging. Mods that change gameplay are left out while Play online is on, so
+  races and the Hot Lap boards stay fair; mods that only change looks and sound always load. To make your own, see [MODDING.md](MODDING.md).
 - **Field of view:** Settings > Graphics > Field of view widens the race camera and the game's other cameras.
 - **Screens that aren't 16:9:** Settings > Graphics > Screen shape (16:10, 3:2, 21:9, 24:10 or 32:9). The race and the 3D scenes fill
   the whole screen; the menus and HUD keep the console's 16:9 shape in the middle. Off (16:9) by default.

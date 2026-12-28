@@ -25,12 +25,12 @@ public static class GameRunner
     /// </summary>
     public static string? Problem()
     {
-        if (!File.Exists(Paths.GameExe)) return $"The game isn't installed in {Paths.Root} yet: open {(Edition.IsPublic ? "Setup" : "Install & updates")}.";
+        if (!File.Exists(Paths.GameExe)) return $"The game isn't installed in {Paths.Root} yet: open {(Edition.IsPublic ? "Setup" : "Updates")}.";
         if (!File.Exists(Paths.Eboot)) return $"The decrypted 1.11 EBOOT is missing:\n{Paths.Eboot}";
         if (!Directory.Exists(Paths.GameData)) return $"The game files are missing:\n{Paths.GameData}";
         if (NotX64Problem() is string arch) return arch;
         // Pre-universal builds (a Windows mnr.exe with no march.txt beside it) require a Haswell-class CPU
-        if (Paths.GameExeMarch == "haswell" && CpuProblem() is string cpu) return cpu + "\n\nInstall & updates downloads the build for this processor.";
+        if (Paths.GameExeMarch == "haswell" && CpuProblem() is string cpu) return cpu + "\n\nThe Updates page downloads the build for this processor.";
         // A build made for a newer CPU (build.py --march auto picks x86-64-v3 on a PC that has it) moved to an older PC
         if (Paths.GameExeMarch.StartsWith("x86-64-v3") && CpuProblem() is string cpu3) return cpu3 + "\n\nThis build was made for a newer processor: rebuild the game on this PC.";
         return null;
@@ -159,7 +159,7 @@ public static class GameRunner
         if (!s.Rumble) env["MNR_RUMBLE"] = "0";   // the game's controller vibration (host.c pad_set_act_direct)
         else if (s.RumbleStrength != 100) env["MNR_RUMBLE_GAIN"] = Math.Clamp(s.RumbleStrength, 0, 200).ToString();
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
-        var (mods, patches) = ModManager.Environment(enabledMods);
+        var (mods, patches) = ModManager.Environment(ModManager.ForPlay(s, enabledMods));   // (online: none that change gameplay)
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)

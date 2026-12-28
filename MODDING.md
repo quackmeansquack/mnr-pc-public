@@ -7,19 +7,23 @@ the next time it starts.
 ## Using mods
 
 1. Open the launcher's **Mods** page.
-2. **Import .mnrmod…** adds a mod. It takes:
+2. **Import…** adds a mod (or drop the file on the page). It takes:
    - `.mnrmod` files (the PC mod format, below);
    - `.zip` files with the same layout;
    - PS3 mod packages (`.pkg`, debug or retail). Their `USRDIR` becomes the mod's files, and the package's title and
      version become the mod's name and version. Program code (`EBOOT.BIN`, `.self`, `.sprx`) and encrypted
      `.edat`/`.sdat` files can't be used on PC; they're left out, and the launcher lists them.
-3. Tick a mod to enable it, and use **Move up** / **Move down** to set the load order. Enabled mods load top to bottom:
-   when two mods replace the same file, the **higher one wins**. When you press Play, the launcher warns you about
-   such conflicts and lists them.
+3. Turn a mod on with its switch, and drag the ones that are on to set the load order. They load in the order shown:
+   when two mods replace the same file, the **earlier one wins**. Such mods are marked "Same files", and when you press
+   Play the launcher warns you and lists them.
 4. Start the game.
 
 Other buttons: **Export…** saves a mod as a `.mnrmod` file to share, **Show files** opens its folder, **Delete**
-removes it, and **Open mods folder** opens `MNR\mods`.
+moves it to Recently deleted, and **Open mods folder** opens `MNR\mods`.
+
+The launcher marks each mod "Looks only" or "Changes gameplay", from the files in it. While Play online is on, mods that
+change gameplay are left out, so races and the Hot Lap boards stay fair. They load again once Play online is off.
+Pictures, menus, videos and sounds are looks only; anything else, and a `patches.txt` with patches, is gameplay.
 
 Mods change only your own game. Online, other players don't see your replaced files; their game uses its own.
 

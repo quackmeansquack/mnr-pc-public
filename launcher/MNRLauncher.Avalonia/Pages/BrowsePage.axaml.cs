@@ -105,7 +105,7 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
             var n = CreationDownload.CountByType();
             var over = n.Where(kv => kv.Value > CreationDownload.ComfortableLimit).Select(kv => Plural(kv.Key)).ToList();
             Counts.Text = $"In your game: {n["CHARACTER"]:N0} characters, {n["KART"]:N0} karts, {n["TRACK"]:N0} tracks."
-                          + (over.Count > 0 ? $"  More than about {CreationDownload.ComfortableLimit} {string.Join(" or ", over)} can slow the game's menus: remove some you don't use (Installed and mine)." : "");
+                          + (over.Count > 0 ? $"  More than about {CreationDownload.ComfortableLimit} {string.Join(" or ", over)} can slow the game's menus: remove some you don't use (My creations)." : "");
         }
         catch (Exception) { Counts.Text = ""; }
     }
@@ -222,7 +222,7 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
             var lines = adds.Select(kv => $"{kv.Value:N0} {Plural(kv.Key)} (you'd have {have.GetValueOrDefault(kv.Key) + kv.Value:N0})");
             var over = adds.Where(kv => have.GetValueOrDefault(kv.Key) + kv.Value > CreationDownload.ComfortableLimit).Select(kv => Plural(kv.Key)).ToList();
             var text = $"Download {todo.Count:N0} creations from {pack}?\n\n{string.Join("\n", lines)}"
-                       + (over.Count > 0 ? $"\n\nThat's more than about {CreationDownload.ComfortableLimit} {string.Join(" and ", over)}: the game's menus may get slow. You can remove creations later (Installed and mine)." : "");
+                       + (over.Count > 0 ? $"\n\nThat's more than about {CreationDownload.ComfortableLimit} {string.Join(" and ", over)}: the game's menus may get slow. You can remove creations later (My creations)." : "");
             if (!await Dialogs.Confirm(text, "Download pack", over.Count > 0 ? DialogIcon.Warning : DialogIcon.Question)) { ShowCounts(); return; }
             int done = 0, failed = 0;
             using var gate = new SemaphoreSlim(4);
@@ -246,6 +246,9 @@ public partial class BrowsePage : UserControl, IRefresh, IShotPage
         catch (Exception ex) { ShowCounts(); await Dialogs.Message("Couldn't download the pack: " + ex.Message, "Download pack", DialogIcon.Error); }
         finally { busy = false; PackButton.IsEnabled = Pack != null; }
     }
+
+    /// <summary>Searches for a creation by name (from My creations).</summary>
+    public void Find(string name) { Query.Text = name; page = 1; loading = Load(); }
 
     /// <summary>Triggers a search with the current query and filters, resetting to page 1.</summary>
     void Search_Click(object? sender, RoutedEventArgs e) { page = 1; loading = Load(); }

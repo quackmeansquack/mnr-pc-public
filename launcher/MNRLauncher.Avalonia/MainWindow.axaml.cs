@@ -103,6 +103,7 @@ public partial class MainWindow : Window
         Paths.EnsureFolders();
         Settings = GraphicsAuto.LoadSettings();   // (a first run starts with the preset for this PC's graphics chip)
         Accounts.Migrate(Settings);   // the sign-in from before accounts existed becomes the first account
+        try { CreationLibrary.ForgetCleared(); } catch (Exception) { }   // racing downloads cleared last time (kept for Undo)
         try { CreationInstaller.FixSmallThumbnails(); } catch (Exception) { }   // 64x64 menu pictures from earlier versions
         try { CreationInstaller.FixCutNames(); } catch (Exception) { }   // names cut to 24 characters by earlier versions
         if (Settings.CompositeCacheReset < 1)
@@ -170,6 +171,13 @@ public partial class MainWindow : Window
     /// <param name="track">"mine-5001" or "downloaded-10000005".</param>
     public void OpenTrackEditor(string track) { openTrack = track; NavEditor.IsChecked = true; openTrack = null; }
 
+    /// <summary>Shows Creations &gt; Browse online with a search for a creation.</summary>
+    public void FindOnline(string name)
+    {
+        Navigate(NavPage.Creations);
+        if (AnyPage(NavPage.Creations) is TabsPage t) { t.Select(0); (t.Current as BrowsePage)?.Find(name); }
+    }
+
     /// <summary>Another page is wanted, or the window is about to close: the track editor asks about changes that aren't saved.
     /// False when the player stays.</summary>
     async Task<bool> LeaveEditor(EditorPage ed)
@@ -211,9 +219,15 @@ public partial class MainWindow : Window
         // ---- 5.3b-1
         [NavPlay] = () => new PlayPage(),
         // ---- 5.3b-3
-        [NavCreations] = () => new TabsPage(
-            ("Browse online", () => new BrowsePage()),
-            ("Installed and mine", () => new CreationsPage())),
+        [NavCreations] = () =>
+        {
+            TabsPage? t = null;
+            void Count(int mine, int racing) { t!.SetCount(1, mine); t.SetCount(2, racing); }
+            return t = new TabsPage(
+                ("Browse online", () => new BrowsePage()),
+                ("My creations", () => new CreationsPage(Count)),
+                ("From racing online", () => new RacingPage(Count)));
+        },
         [NavEditor] = () =>
         {
             var p = new EditorPage(shot);
@@ -307,8 +321,15 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Whether the check at start found something newer (the "Update available" button).</summary>
+    public bool UpdateReady => update;
+    /// <summary>Whether GitHub told the newest release since the launcher started (Settings.LatestRelease may be old otherwise).</summary>
+    public static bool ReleaseKnown { get; set; }
+    /// <summary>The update was installed: the button goes.</summary>
+    public void UpdateDone() { update = false; UpdateNotice.IsVisible = false; }
+
     /// <summary>At start: ask GitHub whether the game or the launcher has a newer release; if so, a button in the sidebar
-    /// leads to Install &amp; updates. Silent when there is no repository/token or no connection.</summary>
+    /// leads to Updates. Silent when there is no repository/token or no connection.</summary>
     async Task CheckForUpdatesQuietly()
     {
         var a = Updater.LoadAccount();
@@ -317,7 +338,7 @@ public partial class MainWindow : Window
         {
             var m = await Updater.FetchManifest(a);
             var root = Paths.Root;
-            Settings.LatestRelease = m.Version; Settings.LatestNotes = m.AllNotes; Settings.Save();
+            Settings.LatestRelease = m.Version; Settings.LatestNotes = m.AllNotes; Settings.Save(); ReleaseKnown = true;
             if (NavPlay.IsChecked == true && made.TryGetValue(NavPlay, out var pp) && pp is IRefresh play) play.Refresh();
             // a newer release than the one installed (files the game changes while playing don't count); without a record
             // of the installed release yet (older launchers), one full check of the files decides and records it
@@ -325,13 +346,14 @@ public partial class MainWindow : Window
             bool game, launcher = await Task.Run(() => Updater.LauncherOutdated(m));
             if (installed != null) game = installed != m.Version;
             else game = (await Task.Run(() => Updater.Compare(root, m))).Packs.Count > 0;
-            if (!game && !launcher) return;
+            if (!game && !launcher) { if (made.TryGetValue(NavUpdate, out var page) && page is IRefresh now) now.Refresh(); return; }
             var what = game && launcher ? "game and launcher" : launcher ? "launcher" : "game";
             UpdateNotice.Content = "Update available";
             ToolTip.SetTip(UpdateNotice, $"New {what}: release {m.Version}" + (m.Notes.Length > 0 ? "\n" + m.Notes : ""));
             update = true; UpdateNotice.IsVisible = !Side.Classes.Contains("slim");
+            if (made.TryGetValue(NavUpdate, out var up) && up is IRefresh u) u.Refresh();
         }
-        catch (Exception) { /* offline or GitHub unreachable: the Install & updates page can still check by hand */ }
+        catch (Exception) { /* offline or GitHub unreachable: the Updates page can still check by hand */ }
     }
 
     /// <summary>Handles update notice clicks: navigates to the updates page and triggers an immediate check.</summary>
@@ -419,7 +441,8 @@ public partial class MainWindow : Window
             var dialogs = new (string name, Func<Task> show)[]
             {
                 ("Message", () => Dialogs.Message("The launcher could not read the settings file, so the defaults are used.", "Settings", DialogIcon.Warning)),
-                ("Confirm", () => Dialogs.Confirm("Delete this mod? This cannot be undone.", "Delete mod", DialogIcon.Question)),
+                ("Confirm", () => Dialogs.Confirm("Use this profile now?", "Saves", DialogIcon.Question)),
+                ("Delete", () => Dialogs.ConfirmDanger("Delete “Duck Mod” for good? This can't be undone.", "Mods", "Delete for good")),
                 ("Ask", () => Dialogs.Ask("New profile", "Name of the new profile:", "My profile")),
             };
             foreach (var (name, show) in dialogs)

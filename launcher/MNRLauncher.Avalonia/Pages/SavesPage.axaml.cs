@@ -122,7 +122,7 @@ public partial class SavesPage : UserControl, IRefresh
     async void Delete_Click(object? sender, RoutedEventArgs e)
     {
         if (List.SelectedItem is not Profile p || p.IsDefault || await GameRunningWarning()) return;
-        if (!await Dialogs.Confirm($"Delete the profile “{p.Name}” and its saves? This can't be undone.\n{p.Folder}", "Delete profile", DialogIcon.Warning)) return;
+        if (!await Dialogs.ConfirmDanger($"Delete the profile “{p.Name}” and its saves? This can't be undone.\n{p.Folder}", "Delete profile", "Delete")) return;
         try { Profiles.Delete(p, MainWindow.Settings); MainWindow.Settings.Save(); }
         catch (Exception ex) { await Dialogs.Message(ex.Message, "Delete failed", DialogIcon.Error); }
         Refresh();

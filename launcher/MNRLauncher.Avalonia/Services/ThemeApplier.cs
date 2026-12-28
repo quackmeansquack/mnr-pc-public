@@ -28,7 +28,7 @@ public static class ThemeApplier
         Brush("Text", C(t.Text)); Brush("SubText", C(t.SubText));
         Brush("Accent", C(t.Accent)); Brush("AccentHi", Mix(C(t.Accent), t.Light ? Colors.Black : Colors.White, 0.18));
         Brush("OnAccent", C(t.OnAccent)); Brush("Accent2", C(t.Accent2));
-        Brush("Good", C(good)); Brush("Warn", C(warn));
+        Brush("Good", C(good)); Brush("Warn", C(warn)); Brush("Danger", C(Themes.DangerColour(t)));
 
         // Fluent's accent (buttons, toggles, sliders, focus): the theme's accent and its shades
         var accent = C(t.Accent);

@@ -150,6 +150,7 @@ public static class CreationStore
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             e.ExtractToFile(target, true);
         }
+        CreationLibrary.RenumberImported(m);
         return m;
     }
 }

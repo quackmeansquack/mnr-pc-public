@@ -38,7 +38,7 @@ public static class Paths
         }
         var chosen = ChosenRoot();   // a standalone launcher: the folder picked for the install
         if (chosen != null) return chosen;
-        // a fresh standalone launcher (e.g. in Downloads): a default install folder, changeable in Install & updates
+        // a fresh standalone launcher (e.g. in Downloads): a default install folder, changeable on the Updates page
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Games", "MNR");
     }
 

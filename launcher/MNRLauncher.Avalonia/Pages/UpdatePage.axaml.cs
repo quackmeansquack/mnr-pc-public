@@ -9,49 +9,66 @@ using Plat = MNRLauncher.Core.Platform.Platform;
 
 namespace MNRLauncher.Pages;
 
-/// <summary>Install &amp; updates page: checks GitHub releases, downloads and applies updates, and installs DLC packages.</summary>
+/// <summary>Updates page: the installed release and whether there is a newer one, what is new, the DLC, and the install folder.
+/// (The repository and access token are in Settings > Advanced.)</summary>
 public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
 {
     Updater.Plan? plan;
     CancellationTokenSource? cts;
 
-    /// <summary>Creates the page; the public edition explains the public repository and shrinks the token fields' help.</summary>
-    public UpdatePage()
-    {
-        InitializeComponent();
-        if (Plat.Current.Os == OsKind.Windows) TokenHelp.Text = TokenHelp.Text!.Replace("this user", "this Windows user");
-#if PUBLIC_EDITION
-        Intro.Text = "The PC runtime's source and this launcher come from the releases of the public repository " + Updater.PublicRepo + ". After an update the game is rebuilt on this PC (Setup). The game itself comes from your own files (Setup).";
-        Repo.IsReadOnly = true;
-        TokenState.IsVisible = false;
-        TokenHelp.Text = "The access token is only needed while the repository is private (testing): a fine-grained token with Contents: Read-only on it. Leave it empty once the repository is public.";
-#endif
-    }
+    public UpdatePage() => InitializeComponent();
 
-    /// <summary>Re-reads the saved GitHub account, install folder and install state (does nothing while busy).</summary>
+    /// <summary>Re-reads what is installed, the newest release's notes, the DLC and the install folder (does nothing while busy).</summary>
     public void Refresh()
     {
         if (cts != null) return;   // busy
-        var a = Updater.LoadAccount();
-        Repo.Text = a.Repo;
-        Token.Text = "";
-        TokenState.Text = a.TokenProtected.Length > 0 ? "A token is saved (leave the box empty to keep it)." : "No token saved yet.";
         Folder.Text = Paths.Root;
         FolderState.Text = Paths.Installed ? "The game is installed here." : "Nothing installed here yet.";
+        var s = MainWindow.Settings; var installed = Updater.InstalledRelease(Paths.Root);
+        Have.Text = (installed != null ? $"Installed: release {installed}" : Paths.Installed ? "Installed: a release from before this was recorded" : "Not installed yet") + $"   ·   launcher {MainWindow.LauncherVersion}";
+        if (plan == null)
+        {
+            bool newer = MainWindow.Current?.UpdateReady == true || (installed != null && s.LatestRelease.Length > 0 && installed != s.LatestRelease);
+            ShowState(!Paths.Installed ? "The game isn't installed yet" : newer ? $"Release {s.LatestRelease} is available" : installed == null ? "Check whether there's a newer release" : MainWindow.ReleaseKnown ? "You have the newest release" : $"Release {installed} is installed");
+        }
+        ShowNews(s.LatestRelease, s.LatestNotes);
+        _ = ShowDlc();
     }
 
-    /// <summary>Stores the repository and (if entered) token from the form; returns the account, or null if incomplete.</summary>
-    Updater.Account? SaveAccount()
+    void ShowState(string text) => State.Text = text;
+    void ShowNews(string release, string notes)
+    {
+        NewsPanel.IsVisible = notes.Length > 0;
+        NewsTitle.Text = $"WHAT'S NEW IN {release}";
+        Services.NotesText.Show(Notes, notes);
+    }
+
+    /// <summary>Lists the installed DLC by name.</summary>
+    async Task ShowDlc()
+    {
+        DlcList.Result d;
+        try { d = await Task.Run(DlcList.Read); } catch (Exception ex) { DlcState.Text = "Couldn't read the installed DLC: " + ex.Message; return; }
+        DlcItems.Children.Clear();
+        DlcState.Text = d.Licenses == 0 ? "No DLC installed." : "Installed DLC";
+        void Line(string kind, List<string> names)
+        {
+            if (names.Count == 0) return;
+            var g = new Grid { ColumnDefinitions = new ColumnDefinitions("130,*"), Margin = new Thickness(0, 6, 0, 0) };
+            var t = new TextBlock { Text = string.Join(", ", names), TextWrapping = Avalonia.Media.TextWrapping.Wrap }; Grid.SetColumn(t, 1);
+            g.Children.Add(new TextBlock { Text = $"{kind} ({names.Count})", Classes = { "sub" } }); g.Children.Add(t);
+            DlcItems.Children.Add(g);
+        }
+        Line("Track packs", d.Packs); Line("Characters", d.Characters); Line("Karts", d.Karts);
+        if (d.Licenses > 0 && d.Other > 0) DlcItems.Children.Add(new TextBlock { Text = d.Packs.Count + d.Characters.Count + d.Karts.Count > 0 ? $"And {d.Other} more with other parts." : $"{d.Other} licenses.", Classes = { "sub" }, Margin = new Thickness(0, 6, 0, 0) });
+    }
+
+    /// <summary>The account updates come from (Settings > Advanced), or null with a note if it is incomplete.</summary>
+    Updater.Account? Account()
     {
         var a = Updater.LoadAccount();
-        a.Repo = (Repo.Text ?? "").Trim().Trim('/');
-        if (a.Repo.StartsWith("https://github.com/", StringComparison.OrdinalIgnoreCase)) a.Repo = a.Repo[19..];
-        var token = Token.Text ?? "";
-        if (token.Length > 0) { a.Token = token.Trim(); Token.Text = ""; }
-        Updater.SaveAccount(a);
-        TokenState.Text = a.TokenProtected.Length > 0 ? "A token is saved (leave the box empty to keep it)." : "No token saved yet.";
-        if (!a.Ready) { Status.Text = "Enter the repository (owner/name) and an access token."; return null; }
-        return a;
+        if (a.Ready) return a;
+        Status.Text = "Enter the repository and an access token first, in Settings > Advanced.";
+        return null;
     }
 
     /// <summary>The folder in the box as a full path, or null if it is empty, unusable or the one already in use.</summary>
@@ -115,9 +132,9 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
     async void Check_Click(object? sender, RoutedEventArgs e)
     {
         if (await FolderChanged()) return;
-        var a = SaveAccount();
+        var a = Account();
         if (a == null) return;
-        Busy(true); ApplyButton.IsEnabled = false; plan = null;
+        Busy(true); ApplyButton.IsVisible = false; plan = null;
         try
         {
             Status.Text = "Asking GitHub for the latest release...";
@@ -125,14 +142,16 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
             var root = Paths.Root;
             var p = await Task.Run(() => Updater.Compare(root, m, s => Dispatcher.UIThread.Post(() => Status.Text = s)));
             plan = p;
-            Services.NotesText.Show(Notes, m.AllNotes, $"Release {m.Version}");
-            if (p.UpToDate) Status.Text = "Everything is up to date.";
+            MainWindow.Settings.LatestRelease = m.Version; MainWindow.Settings.LatestNotes = m.AllNotes; MainWindow.Settings.Save(); MainWindow.ReleaseKnown = true;
+            ShowNews(m.Version, m.AllNotes);
+            if (p.UpToDate) { ShowState("You have the newest release"); Status.Text = "Checked just now: everything is up to date."; }
             else
             {
                 var parts = p.Packs.Select(x => x.Name).ToList();
                 if (p.LauncherUpdate) parts.Add("launcher");
                 Status.Text = $"{(Paths.Installed ? "Update" : "Install")}: {p.DownloadBytes / 1e9 + p.LauncherBytes / 1e9:0.00} GB to download ({string.Join(", ", parts)}).";
-                ApplyButton.IsEnabled = true;
+                ApplyButton.Content = Paths.Installed ? "Install update" : "Install"; ApplyButton.IsVisible = true;
+                ShowState($"Release {m.Version} is available");
             }
         }
         catch (OperationCanceledException) { Status.Text = "Cancelled."; }
@@ -144,11 +163,11 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
     async void Apply_Click(object? sender, RoutedEventArgs e)
     {
         if (await FolderChanged()) return;
-        var a = SaveAccount();
+        var a = Account();
         if (a == null || plan == null) return;
         if (GameRunner.IsRunning) { Status.Text = "Close the game first."; return; }
-        Busy(true); ApplyButton.IsEnabled = false;
-        var p = plan;
+        Busy(true); ApplyButton.IsVisible = false;
+        var p = plan; bool updated = false;
         try
         {
             var root = Paths.Root;
@@ -188,11 +207,12 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
                 RestartLauncher();
                 return;
             }
-            FolderState.Text = Paths.Installed ? "The game is installed here." : "Nothing installed here yet.";
+            updated = true;
         }
         catch (OperationCanceledException) { Status.Text = "Cancelled (finished parts are kept; Check for updates continues)."; }
         catch (Exception ex) { Status.Text = ex.Message; }
         finally { Busy(false); }
+        if (updated) { MainWindow.Current?.UpdateDone(); Refresh(); }
     }
 
     /// <summary>Cancels the running check or update.</summary>
@@ -220,6 +240,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
             catch (Exception ex) { lines.Add($"{Path.GetFileName(f)}: {ex.Message}"); }
         }
         PkgStatus.Text = string.Join("\n", lines);
+        await ShowDlc();
     }
 
     /// <summary>Switches the page between busy (progress bar and Cancel shown) and idle states.</summary>
