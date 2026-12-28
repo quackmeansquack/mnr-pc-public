@@ -2438,7 +2438,7 @@ static void draw_speedo(D3D11_VIEWPORT pic) {
     static ID3D11Texture2D *tex; static ID3D11ShaderResourceView *srv; static UINT tw, th; static uint32_t *px;
     static ID3D11PixelShader *ps; static ID3D11BlendState *bs; static int bad;
     int v; if (bad || !speedo(&v)) return;
-    UINT h = (UINT)(pic.Height * 0.075f); if (h < 28) h = 28; UINT w = h * 26 / 10;
+    UINT h = (UINT)(pic.Height * 0.075f); if (h < 28) h = 28; UINT w = h * 29 / 10;
     if (!ps) {
         size_t len; void *code = compile("Texture2D t : register(t0); SamplerState s : register(s0); float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return t.Sample(s, uv); }\n", "ps_5_0", &len);
         D3D11_BLEND_DESC b = {0}; b.RenderTarget[0].BlendEnable = 1; b.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA; b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;

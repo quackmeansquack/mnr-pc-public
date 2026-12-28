@@ -112,6 +112,7 @@ The game goes in `~/Games/MNR` as on Linux; the launcher's settings are in `~/Li
 - **Controller vibration:** Xbox-style controllers vibrate as the console's did. Settings > Controls turns it off or
   changes its strength. PlayStation 4 and 5 controllers set up on the Controls page vibrate over USB on Windows, not
   over Bluetooth.
+- **Speedometer:** Settings > Game > Speedometer shows your speed while you race, in km/h or mph. Off by default, and not shown in split screen.
 - **Free camera:** press F6 in the game to fly the game's own debug camera, and F6 again to go back. I/K move
   forward and back, J/L sideways, U/O down and up, F/H turn, R/V tilt, Shift goes faster, and holding the right
   mouse button looks around with the mouse. The keys can be changed under Settings > Controls. It is for
@@ -150,6 +151,23 @@ first when a track has changes that aren't saved. It is drawn with what the syst
 (part of Windows 11, and of Windows 10 with Edge), WebKit on macOS, WebKitGTK on Linux (Ubuntu, Debian: `libwebkit2gtk-4.1-0`,
 Fedora: `webkit2gtk4.1`, Arch: `webkit2gtk-4.1`). Without it the editor can still open in the browser.
 
+## Replays
+
+The game records your races, online and offline, and **Replays** in the launcher's sidebar plays them back in 3D: the real
+karts and drivers with their own parts, paint and stickers, and the track's moving objects as they moved in that race.
+
+- Play, pause, go frame by frame, or slow down to a tenth of the speed. Click anywhere on the timeline; it shows the laps, drifts and boosts.
+- Follow any racer from behind, from on board or from the trackside, look at the whole track from above, or fly the
+  camera yourself (W A S D, Q and E, Shift to go faster, drag to look).
+- **Inputs** shows what the followed racer does: stick, gas, brake and buttons, and the last seconds as a graph. It works
+  for every racer; for other players online it shows what their game sends.
+- The game keeps the last 10 races and clears older ones. **Save** keeps a race for good. Settings > Game > Record races
+  changes the number or turns recording off. A race takes a few megabytes.
+- A replay is one file (`.mnrreplay` in the `replays` folder). To watch a friend's, use **Import** on the page; you both need the game's
+  files, since the replay has none of its models.
+
+Replays have no sound, and item effects (rockets, shields, explosions) aren't drawn yet.
+
 ## Extra race modes (experimental)
 
 Race setup (single player, split screen and online rooms) offers five more race types than the original game:
@@ -168,7 +186,8 @@ Race setup (single player, split screen and online rooms) offers five more race 
     each), and each player's thugs go after that player.
   - **Score Attack:** no weapons; points for drifts, jumps and stunts, plus a bonus each lap.
 - **Extreme**, a fourth speed class above Elite, is in the Speed Class row for races against the AI, offline Hot Laps and
-  Track Studio's test races. Not online yet. An Extreme Hot Lap counts on a board of its own, shown on the website and the Discord.
+  Track Studio's test races, and for online rooms on this project's server. Only games that have Extreme online see such a room;
+  everyone else needs to update first. An Extreme Hot Lap counts on a board of its own, shown on the website and the Discord.
 - **Braking in a drift** slows the kart and tightens the drift, in every speed class, offline and online.
 - **Last Kart Standing** was made from scratch for the PC version. Only its name was left in the game files (its rules
   were an empty placeholder). Each time the leader completes a lap, the last karts still racing are knocked out, as

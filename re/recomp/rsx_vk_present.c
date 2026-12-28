@@ -300,7 +300,7 @@ static int banner_prepare(float px, float py, float pw, float ph, float *ox, flo
 static int speedo_prepare(float px, float py, float pw, float ph, float *ox, float *oy) {
     int v; if (!speedo(&v)) return 0;
     int h = (int)(ph * 0.075f); if (h < 28) h = 28;
-    int w = h * 26 / 10; ovl_canvas c = ovl_begin(&spd_o, w, h);
+    int w = h * 29 / 10; ovl_canvas c = ovl_begin(&spd_o, w, h);
     if (!c.px || !speedo_paint(c.px, w, h, v) || !ovl_upload(&spd_o)) return 0;
     *ox = floorf(px + pw * 0.165f); *oy = floorf(py + ph * 0.87f);
     return 1;

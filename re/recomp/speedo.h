@@ -26,7 +26,7 @@ int speedo(int *v) {   /* 1: show it (gone while the game is paused) */
     int32_t k = sp_value; if (!sp_unit() || k < 0 || plat_tick_ms32() - sp_at > 250) return 0;
     *v = k; return 1;
 }
-/* The number and its unit with a dark edge on a see-through ground (straight alpha), h : w about 1 : 2.6 */
+/* The number and its unit with a dark edge on a see-through ground (straight alpha), h : w about 1 : 2.9 */
 int speedo_paint(uint32_t *px, int w, int h, int v) {
     static uint32_t *t; static int tw, th; static uint8_t *a, *b;
     if (!px || w < 40 || h < 16 || !ovl_init()) return 0;
@@ -35,7 +35,10 @@ int speedo_paint(uint32_t *px, int w, int h, int v) {
     ovl_canvas c = {t, w, h, w}; char s[16]; snprintf(s, sizeof s, "%d", v);
     int r = h / 26 + 1, nw = w * 62 / 100;
     ovl_clear(&c, 0xFF000000u);
-    banner_text(&c, s, r, 0, nw - 2 * r, h, h * 92 / 100, 0, 0xFFFF0000u, OVL_RIGHT | OVL_VCENTER);   /* red: the number, green: the unit */
+    /* red: the number, green: the unit. The letters lean past their own width, and text is cut at its box: the box goes on to the unit */
+    uint16_t u[16]; plat_utf8_to_utf16(s, u, 16); int size = h * 92 / 100, lean = h * 8 / 100 + 1, len = ovl_game_text_width(u, -1, size, 0), x = nw - r - lean - len;
+    if (len > 0 && x >= r) banner_text(&c, s, x, 0, nw + r - x, h, size, 0, 0xFFFF0000u, OVL_LEFT | OVL_VCENTER);
+    else banner_text(&c, s, r, 0, nw - 2 * r, h, size, 0, 0xFFFF0000u, OVL_RIGHT | OVL_VCENTER);
     banner_text(&c, sp_unit() == 2 ? "MPH" : "KM/H", nw + r, h * 42 / 100, w - nw - 2 * r, h * 48 / 100, h * 40 / 100, 0, 0xFF00FF00u, OVL_LEFT | OVL_VCENTER);
     for (int i = 0; i < w * h; i++) { uint32_t p = t[i], q = (p >> 16 & 255) + (p >> 8 & 255); a[i] = (uint8_t)(q > 255 ? 255 : q); }
     for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) { int m = 0; for (int k = -r; k <= r; k++) if (x + k >= 0 && x + k < w && a[y * w + x + k] > m) m = a[y * w + x + k]; b[y * w + x] = (uint8_t)m; }

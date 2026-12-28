@@ -13,6 +13,11 @@ export function modelPack(file) {
   }
   return p;
 }
+// Pictures that move by themselves (arrows that run along a sign, sirens, flames, waterfalls): how fast across and down, how many
+// pictures lie side by side and below each other, and whether it jumps from one to the next or slides.
+const MOVES = { a333f11d: [1.5, 0, 5, 1, 1], '3e71b21b': [2, 0, 8, 1, 1], '39422ddd': [.8, 0, 5, 1, 1], '3d9e7560': [1.3, 0, 6, 1, 1], '482bd934': [.5, 0, 2, 1, 1], a7c81b1e: [1, 0, 2, 1, 1], '64dd872f': [0, 1, 1, 2, 1], '536a9e7e': [.5, 0, 4, 1, 1], '39a302c7': [0, 1, 1, 4, 1],
+  b7846518: [2.4, 0, 16, 1, 1], c70ccdc5: [2.4, 0, 8, 1, 1], f14471ff: [.5, 0, 4, 1, 1], '2e00eb1f': [0, 1, 1, 1, 0], a8407abe: [0, .75, 1, 1, 0], dc9bdbe7: [0, -.9, 1, 1, 0], '64c4f517': [0, -.4, 1, 1, 0], fdc239f7: [0, -.5, 1, 1, 0], f419e4e9: [0, 1.8, 1, 1, 0], de4a7582: [.1, 0, 1, 1, 0], '13522093': [2, 0, 1, 1, 0], '94f54a53': [-.16, 0, 1, 1, 0], '4f45ed54': [.05, 0, 1, 1, 0] };
+function moves(d) { const v = view(d); for (let o = 0x60; o + 28 <= d.length; o += 32) if (v.getUint32(o) === 0xb2f5d3f2) return MOVES[v.getUint32(o + 24).toString(16)] || null; return null; }
 /** Every texture id a material mentions, first the one it uses as its colour. */
 function textures(d) {
   const v = view(d), out = [];
@@ -31,7 +36,7 @@ export function readModel(p, uid) {
     if (!done.has(key)) done.set(key, vertices(vb));
     const s = done.get(key); if (!s) continue;
     const w = view(ib), count = Math.min(tris * 3, w.getUint32(0x50) - first), index = new Uint32Array(Math.max(0, count)); for (let k = 0; k < count; k++) index[k] = w.getUint16(0xc0 + 2 * (first + k));
-    out.meshes.push({ ...s, index, textures: mat ? textures(mat) : [], shader: mat && mat.length > 0x7c ? view(mat).getUint32(0x78) : 0, material: mat ? name(mat, 0x1c) : '' });
+    out.meshes.push({ ...s, index, textures: mat ? textures(mat) : [], anim: mat ? moves(mat) : null, shader: mat && mat.length > 0x7c ? view(mat).getUint32(0x78) : 0, material: mat ? name(mat, 0x1c) : '' });
   }
   return out;
 }

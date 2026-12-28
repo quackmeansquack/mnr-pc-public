@@ -53,14 +53,39 @@ function prepare() {
 }
 
 // ---- the track's objects, where they were in the race ----
+const SHINES = 0x19b62a8d; // (lamps and lit signs: a second picture says which parts shine by themselves)
 async function props() {
   const by = new Map(); Q.props.forEach((p, i) => { const k = p.id + (Q.moves.has(i) ? 'm' : ''); (by.get(k) || by.set(k, { id: p.id, moves: Q.moves.has(i), l: [] }).get(k)).l.push(i); }); let left = by.size, all = by.size; S.missing = []; const jobs = [];
   for (const g of by.values()) jobs.push((async () => {
     const m = await res.model(g.id); if (!m) { S.missing.push(g.id); return; }
-    m.done ||= Promise.all(m.meshes.map(async x => { const c = x.textures.find(t => t.slot === 0xdce06689)?.id, t = c && await res.picture(c); if (c && !t && x.textures.some(t => t.slot === 0x19410f73)) return null; return gl.mesh(x, t?.t, /_trans/i.test(x.material) ? -2 : t ? t.cut : 0); })).then(l => l.filter(Boolean));
-    const e = { key: 'p' + g.id + (g.moves ? 'm' : ''), meshes: await m.done, l: g.l, moves: g.moves, mats: new Float32Array(12 * g.l.length) }; if (!e.meshes.length) return; sets.push(e); if (!g.moves) stand(e, i => Q.props[i].first); dirty = true;
+    m.done ||= Promise.all(m.meshes.map(async x => { const c = x.textures.find(t => t.slot === 0xdce06689)?.id, t = c && await res.picture(c); if (c && !t && x.textures.some(t => t.slot === 0x19410f73)) return null; const f = x.shader === SHINES && x.textures.find(t => t.slot === 0x19410f73)?.id, s = f && await res.picture(f); return Object.assign(gl.mesh(x, t?.t, /_trans/i.test(x.material) ? -2 : t ? t.cut : 0), { anim: x.anim, glow: s?.t }); })).then(l => l.filter(Boolean));
+    const e = { key: 'p' + g.id + (g.moves ? 'm' : ''), meshes: await m.done, l: g.l, moves: g.moves, mats: new Float32Array(12 * g.l.length) }; if (!e.meshes.length) return; sets.push(e); if (!g.moves) { stand(e, i => Q.props[i].first); wall(e, m); } dirty = true;
   })().finally(() => { left--; if (all > 40) say(`Loading the track's objects, ${all - left} of ${all}`); }));
   await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 6000))]); Promise.all(jobs).then(() => dirty = true);
+}
+// what stands still can hide a racer from a camera beside the track: each object's way back from the world to its own axes, and its triangles
+const walls = [];
+function wall(e, m) {
+  const l = m.meshes.filter(x => !/_trans|glow|shadow|collision/i.test(x.material) && x.index.length); if (!l.length) return; const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9]; for (const x of l) for (let i = 0; i < x.pos.length; i++) { const v = x.pos[i], k = i % 3; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v; }
+  const M = e.mats, mid = lo.map((v, k) => (v + hi[k]) / 2), size = hypot(...lo.map((v, k) => hi[k] - v)) / 2;
+  for (let n = 0; n < e.l.length; n++) { const o = 12 * n, a = M[o], b = M[o + 1], c = M[o + 2], d = M[o + 4], f = M[o + 5], g = M[o + 6], h = M[o + 8], i = M[o + 9], j = M[o + 10], D = a * (f * j - g * i) - b * (d * j - g * h) + c * (d * i - f * h); if (abs(D) < 1e-9) continue;
+    walls.push({ l, lo, hi, r: size * max(hypot(a, d, h), hypot(b, f, i), hypot(c, g, j)), at: [0, 4, 8].map(k => M[o + k] * mid[0] + M[o + k + 1] * mid[1] + M[o + k + 2] * mid[2] + M[o + k + 3]), t: [M[o + 3], M[o + 7], M[o + 11]], v: [f * j - g * i, c * i - b * j, b * g - c * f, g * h - d * j, a * j - c * h, c * d - a * g, d * i - f * h, b * h - a * i, a * f - b * d].map(q => q / D) }); }
+  sides.clear();
+}
+/** The objects near a place. */
+const near = (p, far) => walls.filter(w => hypot(w.at[0] - p.x, w.at[1] - p.y, w.at[2] - p.z) < w.r + far);
+/** Whether one of them stands between two points. */
+function hidden(a, b, list) {
+  const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+  for (const w of list) {
+    const e = [w.at[0] - a[0], w.at[1] - a[1], w.at[2] - a[2]], k = clamp((e[0] * d[0] + e[1] * d[1] + e[2] * d[2]) / L, 0, 1); if (hypot(e[0] - d[0] * k, e[1] - d[1] * k, e[2] - d[2] * k) > w.r) continue;
+    const v = w.v, s = [a[0] - w.t[0], a[1] - w.t[1], a[2] - w.t[2]], O = [0, 3, 6].map(i => v[i] * s[0] + v[i + 1] * s[1] + v[i + 2] * s[2]), R = [0, 3, 6].map(i => v[i] * d[0] + v[i + 1] * d[1] + v[i + 2] * d[2]); let t0 = 0, t1 = 1; for (let i = 0; i < 3; i++) { if (abs(R[i]) < 1e-9) { if (O[i] < w.lo[i] || O[i] > w.hi[i]) t1 = -1; continue; } const x = (w.lo[i] - O[i]) / R[i], y = (w.hi[i] - O[i]) / R[i]; t0 = max(t0, min(x, y)); t1 = min(t1, max(x, y)); } if (t0 > t1) continue;
+    for (const m of w.l) { const P = m.pos, I = m.index; for (let i = 0; i < I.length; i += 3) {
+      const p = 3 * I[i], q = 3 * I[i + 1], r = 3 * I[i + 2], ax = P[q] - P[p], ay = P[q + 1] - P[p + 1], az = P[q + 2] - P[p + 2], bx = P[r] - P[p], by = P[r + 1] - P[p + 1], bz = P[r + 2] - P[p + 2], hx = R[1] * bz - R[2] * by, hy = R[2] * bx - R[0] * bz, hz = R[0] * by - R[1] * bx, D = ax * hx + ay * hy + az * hz; if (abs(D) < 1e-12) continue;
+      const sx = O[0] - P[p], sy = O[1] - P[p + 1], sz = O[2] - P[p + 2], u = (sx * hx + sy * hy + sz * hz) / D; if (u < 0 || u > 1) continue; const qx = sy * az - sz * ay, qy = sz * ax - sx * az, qz = sx * ay - sy * ax, x = (R[0] * qx + R[1] * qy + R[2] * qz) / D; if (x < 0 || u + x > 1) continue; const t = (bx * qx + by * qy + bz * qz) / D; if (t > 0 && t < .97) return true;
+    } }
+  }
+  return false;
 }
 const R12 = new Float32Array(12);
 function row(o, at, v, a, w, b, k) { // (13 numbers: three rows of the turn and size, the place, whether it is shown)
@@ -81,9 +106,9 @@ function mean(s, t, back, ahead, n = 9) { const p = { x: 0, y: 0, z: 0, f: [0, 0
 const sides = new Map();
 /** A place beside the track for one stretch of a racer's way. */
 function stand_(s, n) {
-  const key = s + ':' + n; let c = sides.get(key); if (c) return c; const w = S.way[s], want = (n + .5) * 62; let l = 0, h = w.length - 1; while (l < h) { const m = l + h >> 1; w[m] < want ? l = m + 1 : h = m; } const T = Q.sum.t, p = spot(s, T[l]) || spot(s, Q.start), pts = [-34, -20, -8, 0, 8, 20, 34].map(d => { let i = l; const step = d < 0 ? -1 : 1; while (i > 0 && i < w.length - 1 && abs(w[i] - w[l]) < abs(d)) i += step; return spot(s, T[i]); }).filter(Boolean); let best = null;
-  for (const side of n % 2 ? [1, -1] : [-1, 1]) for (const out of [7, 11, 16]) for (const up of [1.4, 3.2, 7]) {
-    const fl = hypot(p.f[0], p.f[2]) || 1, x = p.x - p.f[2] / fl * side * out, z = p.z + p.f[0] / fl * side * out, y = max(under(x, z), p.y - 3) + up; let seen_ = 0; if (y - p.y > 22) continue; for (const q of pts) { let ok = 1; for (let k = .1; k < .95; k += .1) if (ground(lerp(x, q.x, k), lerp(z, q.z, k)) > lerp(y, q.y + 1, k) + .1) { ok = 0; break; } seen_ += ok; } const v = seen_ * 10 - out * .12 - abs(up - 3) * .5 + (side === (n % 2 ? 1 : -1) ? 1 : 0); if (!best || v > best.v) best = { v, e: [x, y, z] };
+  const key = s + ':' + n; let c = sides.get(key); if (c) return c; const w = S.way[s], want = (n + .5) * 62; let l = 0, h = w.length - 1; while (l < h) { const m = l + h >> 1; w[m] < want ? l = m + 1 : h = m; } const T = Q.sum.t, p = spot(s, T[l]) || spot(s, Q.start), pts = [-34, -20, -8, 0, 8, 20, 34].map(d => { let i = l; const step = d < 0 ? -1 : 1; while (i > 0 && i < w.length - 1 && abs(w[i] - w[l]) < abs(d)) i += step; return spot(s, T[i]); }).filter(Boolean), about = near(p, 45); let best = null;
+  for (const side of n % 2 ? [1, -1] : [-1, 1]) for (const out of [6, 9, 13, 18]) for (const up of [1.4, 3.2, 6, 10]) {
+    const fl = hypot(p.f[0], p.f[2]) || 1, x = p.x - p.f[2] / fl * side * out, z = p.z + p.f[0] / fl * side * out, on = under(x, z), y = max((on > p.y + 4 ? ground(x, z) : on) + up, max(...pts.map(q => q.y)) + .5 + up * .3); let seen_ = 0; if (y - p.y > 22) continue; for (const q of pts) { let ok = 1; for (let k = 0; k < .97; k += .08) { const X = lerp(x, q.x, k), Z = lerp(z, q.z, k), Y = lerp(y, q.y + .8, k), up = under(X, Z) - Y; if (ground(X, Z) > Y + .1 || up > -.05 && up < 4.5) { ok = 0; break; } } if (ok && hidden([x, y, z], [q.x, q.y + .7, q.z], about)) ok = 0; seen_ += ok; } const v = seen_ * 10 - out * .12 - abs(up - 3) * .5 + (side === (n % 2 ? 1 : -1) ? 1 : 0); if (!best || v > best.v) best = { v, e: [x, y, z] };
   } c = best || { e: [p.x, p.y + 6, p.z] }; sides.set(key, c); return c;
 }
 function look(t) {
@@ -125,14 +150,14 @@ async function tick(now) {
   try { await draw(S.t); if (now - tickUi > 90 || !S.on) { tickUi = now; live(); } } catch (e) { console.error(e); } busy = false;
 }
 async function draw(t) {
-  const { a, b, k } = await Q.around(t); cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = look(t); effects(t); const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
+  const { a, b, k } = await Q.around(t); gl.now = t; cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = S.view = look(t); effects(t); const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
   if (S.cam === 'map') o.fog = null; PM = gl.draw(cam, { ...o, small: S.cam !== 'map', grid: 0, lim: world ? world.D.size / 2 : 1e9 }).P; over(t);
 }
 /** Names over the karts; everybody as a dot on the map. */
 function over(t) {
   const c = $('#ov'), x = c.getContext('2d'), r = S.r; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); const map = S.cam === 'map'; if (!S.names && !map) return; x.setTransform(r, 0, 0, r, 0, 0); x.font = '600 13px "Segoe UI",system-ui,sans-serif'; x.textBaseline = 'middle'; const l = [];
   Q.racers.forEach((q, s) => { if (s === S.who && !map && (S.cam === 'driver' || S.cam === 'chase')) return; const p = spot(s, t); if (!p) return; const y = p.y + (map ? 0 : 1.35), w = PM[3] * p.x + PM[7] * y + PM[11] * p.z + PM[15]; if (w < 1) return; const d = hypot(p.x - cam.e[0], p.y - cam.e[1], p.z - cam.e[2]) * cam.fov; if (!map && d > 240) return; l.push({ s, q, d, px: (PM[0] * p.x + PM[4] * y + PM[8] * p.z + PM[12]) / w * innerWidth / 2 + innerWidth / 2, py: innerHeight / 2 - (PM[1] * p.x + PM[5] * y + PM[9] * p.z + PM[13]) / w * innerHeight / 2, v: p.v }); });
-  l.sort((a, b) => b.d - a.d); for (const n of l) { const on = n.s === S.who, text = map && !S.names ? '' : `${n.v[STATE.place] || ''}  ${name(n.q)}`.trim(), w = x.measureText(text).width; x.globalAlpha = map ? 1 : clamp((240 - n.d) / 90, .15, 1) * .95; if (map) { x.beginPath(); x.arc(n.px, n.py, on ? 8 : 6, 0, 7); x.fillStyle = HUES[n.s % HUES.length]; x.fill(); x.lineWidth = 2; x.strokeStyle = on ? '#fff' : '#111'; x.stroke(); if (!text) continue; n.px += 14 + w / 2; }
+  l.sort((a, b) => b.d - a.d); for (const n of l) { const on = n.s === S.who, text = map && !S.names ? '' : `${n.v[STATE.place] > 0 ? n.v[STATE.place] : ''}  ${name(n.q)}`.trim(), w = x.measureText(text).width; x.globalAlpha = map ? 1 : clamp((240 - n.d) / 90, .15, 1) * .95; if (map) { x.beginPath(); x.arc(n.px, n.py, on ? 8 : 6, 0, 7); x.fillStyle = HUES[n.s % HUES.length]; x.fill(); x.lineWidth = 2; x.strokeStyle = on ? '#fff' : '#111'; x.stroke(); if (!text) continue; n.px += 14 + w / 2; }
     x.fillStyle = 'rgba(12,12,14,.68)'; x.beginPath(); x.roundRect(n.px - w / 2 - 13, n.py - 11, w + 21, 22, 5); x.fill(); x.fillStyle = HUES[n.s % HUES.length]; x.fillRect(n.px - w / 2 - 9, n.py - 6, 3, 12); x.fillStyle = '#fff'; x.fillText(text, n.px - w / 2 - 1, n.py + .5); } x.globalAlpha = 1;
 }
 const tidy = s => /^T\d+_/.test(s || '') ? s.replace(/^T\d+_/, '').replace(/_/g, ' ').replace(/([a-z])(?=[A-Z\d])/g, '$1 ') : s;   // (the game's own tracks: T1_ModCircuit)
@@ -159,11 +184,11 @@ const saved = () => { const b = $('#save'); b.textContent = 'Saved'; b.disabled 
 let noteT; const note = s => { const n = $('#note'); n.textContent = s; n.hidden = false; clearTimeout(noteT); noteT = setTimeout(() => n.hidden = true, 4000); };
 const bare = on => { document.body.classList.toggle('bare', on); if (on) note('Press H to bring the controls back.'); }; $('#hide').onclick = () => bare(true);
 /** How far behind the racer in front of all others somebody is, in seconds. */
-function behind(s, lead, i) { if (s === lead) return 0; const want = at(i, s)?.[STATE.progress]; if (!want) return null; let l = 0, h = i; while (l < h) { const m = l + h >> 1; (at(m, lead)?.[STATE.progress] || 0) < want ? l = m + 1 : h = m; } return Q.sum.t[i] - Q.sum.t[l]; }
+function behind(s, lead, i) { if (s === lead) return 0; const want = at(i, s)?.[STATE.progress]; if (!want) return null; let l = 0, h = i; while (l < h) { const m = l + h >> 1; (at(m, lead)?.[STATE.progress] || 0) < want ? l = m + 1 : h = m; } return max(0, Q.sum.t[i] - max(S.go, Q.sum.t[l])); }
 let boardKey = '';
 function live() {
   const i = Q.index(S.t), l = Q.racers.map((r, s) => ({ r, s, v: at(i, s) })).filter(o => o.r).sort((a, b) => (a.v?.[STATE.place] || 99) - (b.v?.[STATE.place] || 99) || a.s - b.s), lead = l[0]?.s;
-  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] || ''}</b><i style="background:${HUES[s % HUES.length]}"></i><span class="n">${esc(name(r))}</span><span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
+  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] > 0 ? v[STATE.place] : ''}</b><i style="background:${HUES[s % HUES.length]}"></i><span class="n">${esc(name(r))}</span><span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
   $('#clock').innerHTML = `${clock(max(0, S.t - S.go))} <span>/ ${clock(Q.end - S.go)}</span>`; line(); if (S.pad) pad(i);
 }
 $('#board').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (b) { S.who = +b.dataset.s; dirty = true; live(); } }); $('#board').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !e.detail) { S.who = +b.dataset.s; dirty = true; live(); } });
@@ -174,7 +199,7 @@ function line() {
   const r = tl.getBoundingClientRect(), k = S.r, w = round(r.width * k), h = round(r.height * k); if (!w) return; if (tl.width !== w || tl.height !== h) { tl.width = w; tl.height = h; strip = null; } const x = tl.getContext('2d'), P = t => (t - Q.start) / (Q.end - Q.start || 1) * w;
   if (!strip || strip.who !== S.who || strip.c.width !== w) {
     const c = document.createElement('canvas'); c.width = w; c.height = h; const y = c.getContext('2d'); y.fillStyle = C.line; y.fillRect(0, h * .46, w, h * .3); const n = Q.sum.n; let a = 0; for (let i = 1; i <= n; i++) { const g = j => { const v = at(min(j, n - 1), S.who), f = v ? v[STATE.flags] : 0; return f & 8 ? 3 : f & 2 ? 2 : f & 1 ? 1 : 0; }; if (i < n && g(i) === g(a)) continue; const v = g(a); if (v) { y.fillStyle = [0, C.acc2, C.good, C.bad][v]; y.globalAlpha = v === 1 ? .55 : 1; y.fillRect(P(Q.sum.t[a]), h * .46, max(k, P(Q.sum.t[min(i, n - 1)]) - P(Q.sum.t[a])), h * .3); y.globalAlpha = 1; } a = i; }
-    y.font = `${11 * k}px "Segoe UI",sans-serif`; y.textBaseline = 'top'; y.fillStyle = C.sub; const l = S.laps[S.who] || []; let from = S.go; const mark = (t, s) => { y.fillStyle = C.text; y.fillRect(P(t) - k / 2, h * .36, k, h * .46); y.fillStyle = C.sub; if (s) y.fillText(s, P(t) + 4 * k, 1); }; l.forEach((q, i) => { mark(from, `Lap ${i + 1}  ${clock(q.ms / 1000)}`); from = q.t; }); const f = S.done[S.who]; if (f && from >= f - .5) mark(from, `Finish  ${clock(f - S.go)}`); else { mark(from, from > Q.end - 12 && l.length ? '' : `Lap ${l.length + 1}`); if (f) mark(f, `Finish  ${clock(f - S.go)}`); } strip = { c, who: S.who };
+    y.font = `${11 * k}px "Segoe UI",sans-serif`; y.textBaseline = 'top'; y.fillStyle = C.sub; const l = S.laps[S.who] || []; let from = S.go; const mark = (t, s) => { y.fillStyle = C.text; y.fillRect(P(t) - k / 2, h * .36, k, h * .46); y.fillStyle = C.sub; if (s) y.fillText(s, max(0, min(P(t) + 4 * k, w - y.measureText(s).width - 2 * k)), 1); }; l.forEach((q, i) => { mark(from, `Lap ${i + 1}  ${clock(q.ms / 1000)}`); from = q.t; }); const f = S.done[S.who]; if (f && from >= f - .5) mark(from, `Finish  ${clock(f - S.go)}`); else { mark(from, from > Q.end - 12 && l.length ? '' : `Lap ${l.length + 1}`); if (f) mark(f, `Finish  ${clock(f - S.go)}`); } strip = { c, who: S.who };
   }
   x.clearRect(0, 0, w, h); x.drawImage(strip.c, 0, 0); const p = P(S.t); x.fillStyle = C.acc; x.globalAlpha = .28; x.fillRect(0, h * .46, p, h * .3); x.globalAlpha = 1; x.fillRect(p - 1.5 * k, h * .34, 3 * k, h * .54); x.beginPath(); x.arc(p, h * .61, 6.5 * k, 0, 7); x.fill();
   tl.setAttribute('aria-valuemin', 0); tl.setAttribute('aria-valuemax', round(Q.end - Q.start)); tl.setAttribute('aria-valuenow', round(S.t - Q.start)); tl.setAttribute('aria-valuetext', clock(S.t - S.go));
