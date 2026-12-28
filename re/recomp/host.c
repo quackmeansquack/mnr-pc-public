@@ -4121,6 +4121,7 @@ static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint3
 static uint32_t sc_val, sc_widget, sc_screen;   /* guest u32: the row's value; the row and its screen (the UI thread only) */
 static volatile int sc_armed;                   /* the race setup with the row was the last one shown, and the row is at the new class */
 static volatile int sc_studio;                  /* Track Studio's Race Settings are at the new class */
+static volatile int sc_edit_mode = -1;          /* the studio's tool (22: its Test Drive) */
 static volatile int sc_in_studio;               /* in Track Studio's editor, or in a race started from it (from the game's state changes) */
 static int sc_keep;                             /* the other race setups' row was at the new class last */
 static int sc_is_online, sc_online_keep;        /* the race setup with the row is an online room's; its row was at the new class last */
@@ -4828,6 +4829,7 @@ static volatile int game_online;   /* in an online game room or its race (from t
 static void rp_arm(const char *track);   /* replay.h */
 static void rp_leave(void);
 static void pcst_log(ctx_t *c, const char *f) {
+    if (!strncmp(f, "Requested State: %d, EditMode: %d", 33)) { sc_edit_mode = (int32_t)c->r[5]; return; }
     if (f[0] != 'G' && f[0] != 'K' && f[0] != '[') return;
     if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
         const char *s = f + 9; if (*s == '_') s++; if (!strncmp(s, "Kart_", 5)) s += 5;

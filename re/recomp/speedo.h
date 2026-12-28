@@ -11,14 +11,14 @@ static void sp_tick(double dt) {
     static uint32_t obj, kart, race; static int n; static float shown; static double since;
     uint32_t live[1]; if (!lks_live(live, 1)) { obj = 0; sp_value = -1; return; }
     if (!obj || n++ % 30 == 0) {   /* the player's kart, looked up again twice a second */
-        /* A Track Studio Test Race has two karts of the player's: the studio's own test drive kart waits at the start, without a
-         * place (-1). The one with a place is theirs; in a Test Drive there is only the studio's. */
-        rp_ids_init(); uint32_t o = 0, spare = 0; int mine = 0, spares = 0;
+        /* A Track Studio Test Race has more karts of the player's: the studio's own test drive kart waits at the start and is not
+         * in the race. The one with a place is theirs. In the studio's Test Drive none is in a race: the first one is driven. */
+        rp_ids_init(); uint32_t o = 0, spare = 0, first = 0; int mine = 0, spares = 0;
         for (int i = 0; i < 42; i++) { uint32_t p = lks_player(i), q = p && ld_u32(p + 344) == 1 ? ld_u32(p + 20) : 0; if (!q || !rp_ok(q)) continue;
-            uint32_t rc = rp_comp(q, RPI_RACER); if (rc && (int32_t)ld_u32(rc + 804) >= 0) { mine++; o = q; } else { spares++; spare = q; } }
-        obj = mine == 1 ? o : !mine && spares == 1 ? spare : 0; kart = obj ? rp_comp(obj, RPI_STATE) : 0; race = obj ? rp_comp(obj, RPI_RACER) : 0;
+            uint32_t rc = rp_comp(q, RPI_RACER); if (!rc) { if (!first) first = q; } else if ((int32_t)ld_u32(rc + 804) >= 0) { mine++; o = q; } else { spares++; spare = q; } }
+        obj = mine == 1 ? o : mine ? 0 : spares == 1 ? spare : !spares && sc_in_studio && sc_edit_mode == 22 ? first : 0; kart = obj ? rp_comp(obj, RPI_STATE) : 0; race = obj ? rp_comp(obj, RPI_RACER) : 0;
     }
-    if (!obj || !kart || !race || ld_u8(race + 813)) { sp_value = -1; return; }   /* (over the line: the results come) */
+    if (!obj || !kart || (race ? ld_u8(race + 813) || lks_race && lks_is_out(race) : sc_edit_mode != 22)) { sp_value = -1; return; }   /* (over the line or knocked out: the results come) */
     /* the way it went since the last step over the time that took, as the replays do: the kart's own number (+772) stops at 57 m/s */
     uint32_t nd = rp_comp(obj, RPI_NODE); if (!nd) { sp_value = -1; return; }
     static float p0[3]; static uint32_t p_of; static double pdt; float p[3], d = 0; for (int k = 0; k < 3; k++) { p[k] = ld_f32(nd + 0x110 + 4 * (uint32_t)k); d += (p[k] - p0[k]) * (p[k] - p0[k]); }
