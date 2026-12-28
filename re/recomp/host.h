@@ -16,6 +16,8 @@ int osk_active(void);   /* 1 while the text entry accepts keys (the window backe
 int np_notices(uint16_t out[][96], int max);
 int race_banner(char *name, size_t cap, int *left, int *age);   /* a race announcement to show (Last Kart Standing) */
 int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left);   /* paints it (overlay_text); 1 if painted */
+int speedo(int *v);   /* the speedometer's number, if it is shown (speedo.h) */
+int speedo_paint(uint32_t *px, int w, int h, int v);   /* paints it, see-through; 1 if painted */
 int gcm_io_regions(uint32_t *ea, uint32_t *size, int max);
 void career_unlock_tracks(uint32_t mgr);
 void gcm_flip_presented(void);

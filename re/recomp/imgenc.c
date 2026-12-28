@@ -75,6 +75,7 @@ static void zlib_compress(ob_t *o, const uint8_t *d, size_t n) {
     for (size_t k = 0; k < n; k++) { a = (a + d[k]) % 65521; b = (b + a) % 65521; }
     ob_be32(o, (b << 16) | a);
 }
+uint8_t *img_zlib(const uint8_t *d, size_t len, size_t *n) { ob_t o = {0}; zlib_compress(&o, d, len); if (o.fail) { free(o.p); return NULL; } *n = o.n; return o.p; }
 static uint32_t crc_tab[256];
 static uint32_t crc32_of(const uint8_t *d, size_t n) {
     if (!crc_tab[1]) for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; crc_tab[i] = c; }

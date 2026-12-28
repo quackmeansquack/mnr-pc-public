@@ -4108,7 +4108,12 @@ static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint3
  * can build but has no table for. The table is made in the KartState Lua just before the theme is built (0x5DBB30 ->
  * BuildTunedTheme): a copy of ThemeThree with a higher topSpeed (38 there) and the engine torque to reach it.
  * Not in Time Trial and Score Attack: their best times and scores are kept. A Hot Lap has a board of its own for it (see
- * prehook_race_finished). Not online: every player needs it.
+ * prehook_race_finished).
+ * Online (casual rooms; not Time Trial, Hot Lap or Score Attack, whose times go on the boards): the host's choice goes to Bombd
+ * in the top bit of the event settings' word +0x78 (Track Shuffle's word), and Bombd sends it back to everyone in the room
+ * with the settings (server/bombd/extreme-rooms.patch); the race is of the fourth class only when it came back. Every game
+ * tells the server at the ModSpot that it knows the class (mnrpc/hello): Bombd keeps a game that didn't out of such rooms, and
+ * a room with one in it at Fastest. The row has the choice only on a server that answers.
  * Track Studio's Race Settings (the same screen, screen+0x28 = 0, no AI racers row) has a choice of its own, taken with
  * Select (0x71A124 saves the settings in the profile, where it is Fastest) for the Test Race and the Test Drive.
  * MNR_SPEED_CLASS=0 leaves the row alone, =<top speed> changes it; MNR_SPEED_CLASS_SET=<name>=<number>;... sets other numbers
@@ -4118,42 +4123,82 @@ static volatile int sc_armed;                   /* the race setup with the row w
 static volatile int sc_studio;                  /* Track Studio's Race Settings are at the new class */
 static volatile int sc_in_studio;               /* in Track Studio's editor, or in a race started from it (from the game's state changes) */
 static int sc_keep;                             /* the other race setups' row was at the new class last */
+static int sc_is_online, sc_online_keep;        /* the race setup with the row is an online room's; its row was at the new class last */
+static volatile int sc_online_armed;            /* ... and is at it now */
+static volatile int sc_room;                    /* the room's settings, as the server sent them, are of the new class */
+static volatile int sc_server;                  /* 1 the server knows rooms of the new class, -1 it doesn't, 0 not known */
 #define SC_TOP 65.0   /* the class's top speed (Fastest: 38); 45 until v2026.12.27.0235 */
 static double sc_top(void) {
     static double v = -1;
     if (v < 0) { const char *e = getenv("MNR_SPEED_CLASS"); v = e ? atof(e) : SC_TOP; if (v > 90) v = 90; if (v < 0) v = 0; }
     return v;
 }
+static uint32_t sc_name(void) { static uint32_t n; if (!n) n = gstrdup("Extreme", 7); return n; }
+/* The room's settings reach every player as a sync object (0x4F5128: session manager, 0 or 1 made or changed / 2 removed, object
+ * with its data at +0x54 and size at +0x58). The room screen's name for Fastest is the class's own meanwhile. */
+static void sc_room_set(int on) {
+    static uint32_t was;
+    if (on == sc_room) return;
+    if (!was) was = ld_u32(0x01380190u);
+    st_u32(0x01380190u, on ? sc_name() : was);
+    sc_room = on;
+    printf("[speed] the room's races are %s\n", on ? "of the fourth speed class" : "of the game's own classes");
+}
+void prehook_room_settings(ctx_t *c) {
+    uint32_t op = ARG32(1), o = ARG32(2);
+    if (op > 1 || o < 0x10000 || ld_u32(o + 0x58) != 0x14C) return;
+    uint32_t ev = ld_u32(o + 0x54); if (ev < 0x10000) return;
+    sc_room_set(ld_u32(ev + 0x78) >> 31 && ld_u32(ev + 0x50) == 2 && sc_top() > 0);
+}
+static int so_server(char *buf, size_t n); static void np_user_url(char *out, size_t n);
+static int sc_hello(void *arg) {   /* tells the server what this game knows; its answer says what the server does */
+    (void)arg;
+    char srv[64], user[200], path[300], s[160] = ""; np_user_url(user, sizeof user);
+    snprintf(path, sizeof path, "/mnrpc/hello?user=%s&can=extreme", user);
+    uint8_t *b = NULL; int n = *user && so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
+    if (n > 0) { size_t k = (size_t)n < sizeof s - 1 ? (size_t)n : sizeof s - 1; memcpy(s, b, k); s[k] = 0; }
+    free(b);
+    int was = sc_server; if (n > 0) sc_server = strstr(s, "extreme-rooms 1") ? 1 : -1;
+    if (was != sc_server) printf("[speed] online rooms of the fourth speed class: %s\n", sc_server > 0 ? "the server has them" : "not on this server");
+    return 0;
+}
 static void speed_row(uint32_t screen) {   /* the race setup's list has just been built */
     static uint32_t labels;
-    sc_armed = 0; sc_widget = 0;
+    sc_armed = 0; sc_online_armed = 0; sc_widget = 0;
     if (sc_top() <= 0) return;
-    uint32_t ring = screen + 752, guard = 0, w = 0; int offline = 0;
+    uint32_t ring = screen + 752, guard = 0, w = 0; int offline = 0, online = 0;
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) {
         if (ld_u32(n - 4 + 188) == screen + 388 && ld_u32(n - 4 + 192) == 0x013801E4u && ld_u32(n - 4 + 200) == 2) w = n - 4;
         if (ld_u32(n - 4 + 188) == screen + 0x178 && ld_u32(n - 4 + 192) == 0x013801F8u) offline = 1;   /* the AI racers row */
+        if (ld_u32(n - 4 + 188) == screen + 400 && ld_u32(n - 4 + 192) == 0x01380258u) online = 1;        /* the Visibility row */
     }
-    int studio = ld_u32(screen + 0x28) == 0;
-    if (!w || !(offline || studio)) return;
+    int studio = !online && ld_u32(screen + 0x28) == 0;
+    sc_is_online = online;
+    if (!w || !(offline || studio || (online && sc_server > 0 && sc_top() == SC_TOP && !getenv("MNR_SPEED_CLASS_SET")))) return;
     if (!labels) {
         uint32_t l = gmalloc(4 * 4);
         for (uint32_t i = 0; i < 3; i++) st_u32(l + 4 * i, ld_u32(0x013801E4u + 4 * i));
-        st_u32(l + 12, gstrdup("Extreme", 7));
+        st_u32(l + 12, sc_name());
         sc_val = gmalloc(4); st_u32(sc_val, 0); labels = l;
     }
     uint32_t now = ld_u32(screen + 388);
-    st_u32(sc_val, now == 2 && (studio ? sc_studio : sc_keep) ? 3 : now);   /* (kept between race setups) */
+    st_u32(sc_val, now == 2 && (studio ? sc_studio : online ? sc_online_keep : sc_keep) ? 3 : now);   /* (kept between race setups) */
     st_u32(w + 188, sc_val); st_u32(w + 192, labels); st_u32(w + 200, 3);
     sc_widget = w; sc_screen = screen;
-    static int nlog; if (nlog++ < 4) printf("[speed] %s 0x%08x: a fourth speed class (current %u)\n", studio ? "Track Studio's race settings" : "race setup", screen, ld_u32(sc_val));
+    static int nlog; if (nlog++ < 4) printf("[speed] %s 0x%08x: a fourth speed class (current %u)\n", studio ? "Track Studio's race settings" : online ? "online race setup" : "race setup", screen, ld_u32(sc_val));
 }
 static void speed_row_poll(uint32_t screen) {   /* before each update of the race setup screen */
     if (!sc_widget || screen != sc_screen) return;
-    uint32_t type = ld_u32(screen + 392), top = type == 3 || type == 6 ? 2 : 3, v = ld_u32(sc_val);
+    uint32_t type = ld_u32(screen + 392), top = type == 3 || type == 6 || (type == 4 && sc_is_online) ? 2 : 3, v = ld_u32(sc_val);
     if (ld_u32(sc_widget + 188) != sc_val) return;
     if (ld_u32(sc_widget + 200) != top) st_u32(sc_widget + 200, top);
     if (v > top) st_u32(sc_val, v = top);
     st_u32(screen + 388, v > 2 ? 2 : v);
+    if (sc_is_online) {
+        sc_online_keep = v == 3;
+        if (sc_online_armed != (v == 3)) { sc_online_armed = v == 3; static int nlog; if (nlog++ < 12) printf("[speed] online: the fourth speed class is %s\n", v == 3 ? "on" : "off"); }
+        return;
+    }
     if (ld_u32(screen + 0x28) == 0) return;   /* (Track Studio's: with Select) */
     sc_keep = v == 3;
     if (sc_armed != (v == 3)) { sc_armed = v == 3; static int nlog; if (nlog++ < 12) printf("[speed] the fourth speed class is %s\n", sc_armed ? "on" : "off"); }
@@ -4173,9 +4218,10 @@ void prehook_race_settings_copy(ctx_t *c) {   /* 0x481240 (race setup, settings)
 }
 static uint32_t race_setup_now(ctx_t *c);
 static int speed_race(ctx_t *c) {   /* the race now is one of the fourth class (not career, split screen, or a Hot Lap booth's: its board, 2) */
-    if (!(sc_in_studio ? sc_studio : sc_armed) || game_online) return 0;
+    if (game_online ? !sc_room : !(sc_in_studio ? sc_studio : sc_armed)) return 0;
     ctx_t sv = *c; c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
     uint32_t s = race_setup_now(c); *c = sv;
+    if (game_online) return s && ld_u32(s + 0x2BC) == 2;
     return s && ld_u32(s + 0x2BC) == 2 && !ld_u8(s + 0x2F7) && !ld_u8(s + 0x2EF) && ld_u32(s + 0x2C8) != 2;
 }
 void prehook_kart_theme_set(ctx_t *c) {   /* 0x5DC4C0 (kart, theme number) */
@@ -4353,7 +4399,9 @@ void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEve
     uint32_t pool = (shuffle_armed && shuffle_val) ? ld_u32(shuffle_val) : 0;
     uint32_t list = 0;
     if (pool == 2) { fav_update(); list = fav_wait(3000); }
-    st_u32(ev + 0x78, pool <= 4 ? pool | list << 3 : 0);
+    int x = sc_online_armed && ld_u32(ev + 0x50) == 2;
+    st_u32(ev + 0x78, (pool <= 4 ? pool | list << 3 : 0) | (x ? 0x80000000u : 0));   /* (the list's number has 28 bits) */
+    if (x) { static int nlog; if (nlog++ < 8) printf("[speed] event settings sent for the fourth speed class\n"); }
     if (pool) { static int nlog; if (nlog++ < 8) printf("[shuffle] event settings sent with Track Shuffle pool %u (track %u)\n", pool, ld_u32(ev + 0x40)); }
 }
 
@@ -4394,17 +4442,20 @@ static int so_server(char *buf, size_t n) {   /* PLGarage on the launcher's serv
     snprintf(buf, n, "%.*s:10050", (int)l, eq + 1);
     return 1;
 }
+static void np_user_url(char *user, size_t n) {   /* the player's online name, for a request to the server */
+    const char *u = getenv("MNR_NP_ID"); size_t o = 0; user[0] = 0;
+    for (size_t i = 0; u && u[i] && o + 4 < n; i++) {
+        unsigned char ch = (unsigned char)u[i];
+        if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.') { user[o++] = (char)ch; user[o] = 0; }
+        else o += (size_t)snprintf(user + o, n - o, "%%%02X", ch);
+    }
+}
 static int so_fetch(void *arg) {
     (void)arg;
-    char srv[64], user[200] = "", path[512];
+    char srv[64], user[200], path[512];
     uint32_t pool = so_pool, list = pool == 2 ? fav_wait(5000) : 0;
     so_from = pool;
-    const char *u = getenv("MNR_NP_ID");
-    for (size_t i = 0, o = 0; u && u[i] && o + 4 < sizeof user; i++) {
-        unsigned char ch = (unsigned char)u[i];
-        if (isalnum(ch) || ch == '-' || ch == '_' || ch == '.') user[o++] = (char)ch;
-        else o += (size_t)snprintf(user + o, sizeof user - o, "%%%02X", ch);
-    }
+    np_user_url(user, sizeof user);
     snprintf(path, sizeof path, "/mnrpc/shuffle/next?user=%s&pool=%u&track=%u&dlc=%d&list=%u", user, pool, so_hint, so_has_dlc(), list);
     uint8_t *b = NULL;
     int n = so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
@@ -4768,6 +4819,8 @@ static int pcst_on(void) {
 }
 /* from prehook_game_printf (every game log call, logging on or off): f = the format, arguments in r4.. */
 static volatile int game_online;   /* in an online game room or its race (from the game's state changes, status file or not) */
+static void rp_arm(const char *track);   /* replay.h */
+static void rp_leave(void);
 static void pcst_log(ctx_t *c, const char *f) {
     if (f[0] != 'G' && f[0] != 'K' && f[0] != '[') return;
     if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
@@ -4776,8 +4829,12 @@ static void pcst_log(ctx_t *c, const char *f) {
         if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
-                 || !strncmp(s, "EnterShopCentral", 16)) { game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; sc_armed = 0; }
+                 || !strncmp(s, "EnterShopCentral", 16)) {
+            rp_leave(); game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; sc_armed = 0; sc_online_armed = 0; sc_room_set(0);
+            if (!strncmp(s, "EnterKartPark", 13)) plat_thread_create(NULL, sc_hello, NULL, 1 << 20, 0);
+        }
     } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) game_online = 1;
+    else if (!strncmp(f, "KartGameState_EnterRaceHelper::EnterRace_LoadTrack", 50)) rp_arm((uint32_t)c->r[4] ? (const char *)gp((uint32_t)c->r[4]) : "");
     if (!pcst_on()) return;
     #define PCST_ARG(k) ((uint32_t)c->r[3 + (k)] ? (const char *)gp((uint32_t)c->r[3 + (k)]) : "")
     if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
@@ -5322,6 +5379,7 @@ void prehook_race_finished(ctx_t *c) {
     static int on = -1;
     if (on < 0) { const char *e = getenv("MNR_HOTLAP_UPLOAD"); on = !(e && *e == '0') + (e && !strcmp(e, "any")); }
     if (!on || (lks_race != 2 && on < 2)) return;   /* (=any, tests: any single-player race counts) */
+    if (sc_room && game_online) return;   /* (a room of the fourth class has no Hot Lap) */
     int why = on == 2 || lks_race == 2;   /* say why a Hot Lap (or, =any, any race) isn't uploaded */
     uint32_t me = 0; int locals = 0, remotes = 0; char types[128] = ""; size_t tn = 0;
     for (int i = 0; i < 42; i++) {
@@ -8528,12 +8586,14 @@ static int lay_count;
  * (0x1B0B74 reads the byte at 0x1478065). Right at the console's 30 fps, double speed at 60. The real time of the frame is
  * used instead, at most the 1/30 s it had (a slow frame must not make the paver jump). Re-Pave also never switched it off
  * again: test drives and races ran at double speed after it. Its destructor (0x359D74) does that now. */
+#include "replay.h"
+#include "speedo.h"
 #define FIXED_STEP 0x1478065u
 uint32_t fixed_step_on;   /* what 0x1B0B7C compares the byte with: equal = no fixed step there */
 void prehook_clock_step(ctx_t *c) {   /* 0x1B0B74(clock; f2 = this frame's time, also at +36) */
     fixed_step_on = ld_u8(FIXED_STEP);
-    if (!fixed_step_on || F(2) < 0.032) return;
-    F(2) = 1.0f / 30; st_f32(ARG32(0) + 36, 1.0f / 30);
+    if (fixed_step_on && F(2) >= 0.032) { F(2) = 1.0f / 30; st_f32(ARG32(0) + 36, 1.0f / 30); }
+    sp_tick(F(2)); rp_tick(ARG32(0), F(2));
 }
 void prehook_repave_gone(ctx_t *c) { (void)c; st_u8(FIXED_STEP, 0); }
 void prehook_lay_line(ctx_t *c) { lay_count = 0; }

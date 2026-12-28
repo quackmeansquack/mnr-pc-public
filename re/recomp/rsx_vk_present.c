@@ -135,7 +135,7 @@ static void quad(const vkimg_t *im, VkPipeline p, VkSampler smp, float x, float 
 
 /* ------------------------------------------------------------------ overlays (CPU canvases, uploaded while shown) */
 typedef struct { vkimg_t im; uint32_t *px; int w, h; } ovl_t;
-static ovl_t osk_o, hud_o, ban_o;
+static ovl_t osk_o, hud_o, ban_o, spd_o;
 static ovl_canvas ovl_begin(ovl_t *o, int w, int h) {   /* a canvas of w x h (and an image of that size) */
     ovl_canvas c = {NULL, 0, 0, 0};
     if (!o->im.img || o->w != w || o->h != h) {
@@ -296,6 +296,16 @@ static int banner_prepare(float px, float py, float pw, float ph, float *ox, flo
     return 1;
 }
 
+/* The speedometer (speedo.h): bottom left, beside the racer bar */
+static int speedo_prepare(float px, float py, float pw, float ph, float *ox, float *oy) {
+    int v; if (!speedo(&v)) return 0;
+    int h = (int)(ph * 0.075f); if (h < 28) h = 28;
+    int w = h * 26 / 10; ovl_canvas c = ovl_begin(&spd_o, w, h);
+    if (!c.px || !speedo_paint(c.px, w, h, v) || !ovl_upload(&spd_o)) return 0;
+    *ox = floorf(px + pw * 0.165f); *oy = floorf(py + ph * 0.87f);
+    return 1;
+}
+
 /* ------------------------------------------------------------------ MNR_BBSHOT: the composed picture as bb_<flip>.bmp */
 static int bbshot_wanted(long flip) {
     const char *e = getenv("MNR_BBSHOT");
@@ -368,6 +378,7 @@ void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_m
     float ox = 0, oy = 0, hx = 0, hy = 0;
     int osk = ovl_init() && osk_prepare(vx, vy, vw, vh, &ox, &oy);   /* (uploads: before the pass) */
     int hud = ovl_init() && hud_prepare(vx, vy, vw, vh, &hx, &hy);
+    float sx = 0, sy = 0; int spd = ovl_init() && speedo_prepare(vx, vy, vw, vh, &sx, &sy);
     float bx = 0, by = 0; int ban = ovl_init() && banner_prepare(vx, vy, vw, vh, &bx, &by);
     {   static int said; if (!said && !ovl_init()) { said = 1; printf("[vk] no font for the overlays (MNR_FONT=<.ttf>): the text entry and HUD are not drawn\n"); } }
     static const float full[4] = {0, 0, 1, 1};
@@ -400,6 +411,7 @@ void vkp_present(const vkimg_t *src, uint32_t sw, uint32_t sh, double *blocked_m
     }
     if (osk) quad(&osk_o.im, pipe_ovl, smp_near, ox, oy, (float)osk_o.w, (float)osk_o.h, full, NULL);
     if (hud) quad(&hud_o.im, pipe_ovl, smp_near, hx, hy, (float)hud_o.w, (float)hud_o.h, full, NULL);
+    if (spd) quad(&spd_o.im, pipe_ovl, smp_near, sx, sy, (float)spd_o.w, (float)spd_o.h, full, NULL);
     if (ban) quad(&ban_o.im, pipe_ovl, smp_near, bx, by, (float)ban_o.w, (float)ban_o.h, full, NULL);
     vk_render_end();
     if (shot) bbshot_save();

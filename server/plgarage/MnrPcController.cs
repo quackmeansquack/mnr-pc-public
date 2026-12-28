@@ -626,6 +626,27 @@ namespace GameServer.Controllers.MnrPc
         [Route("mnrpc/caps")]
         public IActionResult Caps() => Content("mnrpc catalog 1 extreme 1", "text/plain");
 
+        static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> Known = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>A PC game at the ModSpot says what it knows: GET /mnrpc/hello?user=&lt;name&gt;&amp;can=extreme (online rooms in
+        /// the fourth speed class). Bombd asks for it (mnrpc/can) before it lets a player into such a room. Kept for a day, in memory.</summary>
+        [HttpGet]
+        [Route("mnrpc/hello")]
+        public IActionResult Hello(string user, string can)
+        {
+            if (string.IsNullOrEmpty(user) || user.Length > 32) return BadRequest("no user");
+            var now = DateTime.UtcNow;
+            if (Known.Count > 5000) foreach (var old in Known.Where(k => k.Value < now)) Known.TryRemove(old.Key, out _);
+            foreach (var what in (can ?? "").Split(',').Where(w => w == "extreme"))
+                if (Known.Count <= 20000) Known[what + " " + user] = now.AddDays(1);
+            return Content("extreme-rooms 1", "text/plain");
+        }
+
+        [HttpGet]
+        [Route("mnrpc/can")]
+        public IActionResult Can(string user, string what) =>
+            !FromHere(HttpContext) ? NotFound() : Content(Known.TryGetValue(what + " " + user, out var until) && until > DateTime.UtcNow ? "1" : "0", "text/plain");
+
         static bool FromHere(HttpContext ctx) => IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress ?? IPAddress.None);
 
         /// <summary>Imports the community archive (or any folder of downloaded creations) from a folder on this

@@ -106,6 +106,8 @@ a59e0c prehook_game_printf pre
 5dc4c0 prehook_kart_theme_set pre
 5dbb30 prehook_kart_theme_load pre
 481240 prehook_race_settings_copy pre
+# Online: the room's settings as the server sent them (NET_OBJECT_RACE_SETTINGS)
+4f5128 prehook_room_settings pre
 # Braking in a drift slows and tightens it (host.c): the pad, the physics step, the drift's state and forces
 5f3ff8 prehook_kart_pad pre
 80ac40 prehook_kart_step pre

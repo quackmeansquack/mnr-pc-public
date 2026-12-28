@@ -2433,6 +2433,41 @@ static void draw_banner(D3D11_VIEWPORT pic) {
     ID3D11DeviceContext_Draw(ctx, 3, 0);
 }
 
+/* The speedometer (speedo.h): bottom left beside the racer bar, see-through */
+static void draw_speedo(D3D11_VIEWPORT pic) {
+    static ID3D11Texture2D *tex; static ID3D11ShaderResourceView *srv; static UINT tw, th; static uint32_t *px;
+    static ID3D11PixelShader *ps; static ID3D11BlendState *bs; static int bad;
+    int v; if (bad || !speedo(&v)) return;
+    UINT h = (UINT)(pic.Height * 0.075f); if (h < 28) h = 28; UINT w = h * 26 / 10;
+    if (!ps) {
+        size_t len; void *code = compile("Texture2D t : register(t0); SamplerState s : register(s0); float4 main(float4 p : SV_Position, float2 uv : TEXCOORD0) : SV_Target { return t.Sample(s, uv); }\n", "ps_5_0", &len);
+        D3D11_BLEND_DESC b = {0}; b.RenderTarget[0].BlendEnable = 1; b.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA; b.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA; b.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        b.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ZERO; b.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE; b.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD; b.RenderTarget[0].RenderTargetWriteMask = 15;
+        if (!code || FAILED(ID3D11Device_CreatePixelShader(dev, code, len, NULL, &ps)) || FAILED(ID3D11Device_CreateBlendState(dev, &b, &bs))) { bad = 1; free(code); return; }
+        free(code);
+    }
+    if (!tex || tw != w || th != h) {
+        if (srv) ID3D11ShaderResourceView_Release(srv); if (tex) ID3D11Texture2D_Release(tex);
+        srv = NULL; tex = NULL; free(px); px = malloc((size_t)w * h * 4);
+        D3D11_TEXTURE2D_DESC d = {w, h, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        if (!px || FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &tex))) { tex = NULL; return; }
+        ID3D11Device_CreateShaderResourceView(dev, (ID3D11Resource *)tex, NULL, &srv);
+        tw = w; th = h;
+    }
+    if (!speedo_paint(px, (int)w, (int)h, v)) return;
+    ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)tex, 0, NULL, px, w * 4, 0);
+    D3D11_VIEWPORT vp = {floorf(pic.TopLeftX + pic.Width * 0.165f), floorf(pic.TopLeftY + pic.Height * 0.87f), (float)w, (float)h, 0, 1};
+    ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+    ID3D11DeviceContext_OMSetBlendState(ctx, bs, NULL, 0xFFFFFFFF);
+    ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ID3D11DeviceContext_VSSetShader(ctx, blit_vs, NULL, 0);
+    ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
+    ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &srv);
+    ID3D11DeviceContext_PSSetSamplers(ctx, 0, 1, &blit_smp);
+    ID3D11DeviceContext_Draw(ctx, 3, 0);
+    ID3D11DeviceContext_OMSetBlendState(ctx, NULL, NULL, 0xFFFFFFFF);
+}
+
 /* MNR_GPU_STATS=1 (debug): the work of a frame as the graphics card counts it, averaged over 300 frames */
 static void gpu_stats_flip(void) {
     enum { N = 6 };
@@ -2636,6 +2671,7 @@ void rsx_gpu_present(uint32_t buffer) {
     }
     draw_osk(vp);
     draw_hud(vp);
+    draw_speedo(vp);
     draw_banner(vp);
     bb_shot(s ? s->tex : NULL);
     if (photo_png_req) { photo_png_req = 0; photo_shot(s, &d); }

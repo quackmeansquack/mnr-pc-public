@@ -21,6 +21,7 @@ extracted/
 hdd0/
 firmware/
 logs/
+/replays/
 mods/
 *.iso
 *.pkg
