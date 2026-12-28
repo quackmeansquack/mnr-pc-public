@@ -129,10 +129,11 @@ public class GameSettings : SettingsSection
              Toggle(S.AllowRemix, v => S.AllowRemix = v));
         // host.c game_language_id: the PS3 system language the game follows; only languages the installed disc has
         var langItems = new List<(string, string)> { ("English", "") };
-        langItems.AddRange(GameLanguages.Installed());
+        langItems.AddRange(GameLanguages.Installed().Select(l => (l.Name, l.Value)));   // (shown, stored)
         var langCur = PcSettings.Get("game", "language", "").Trim().ToLowerInvariant();
         if (langCur == "english" || !langItems.Any(i => i.Item2 == langCur)) langCur = "";
-        Card("Game language", "Menus, text and, where the disc has them, voices. The list shows the languages your disc has. Takes effect the next time the game starts.",
+        Card("Game language", "Menus, text and, where the disc has them, voices. " + (GameSetup.DiscDone ? "The list shows the languages your disc has." : "The list shows your disc's languages once Setup has copied it.")
+                 + " Takes effect the next time the game starts.",
              Choice(langItems, langCur, v => PcSettings.Set("game", "language", v.Length > 0 ? v : null), 220));
     }
 }
