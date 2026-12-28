@@ -1,12 +1,15 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
+using Avalonia.Input.Platform;
 using MNRLauncher.Core;
 
 namespace MNRLauncher.Pages;
 
 /// <summary>Profiles &gt; Accounts tab: manages the online accounts (add, create, select and remove).</summary>
-public partial class AccountsPage : UserControl, IRefresh
+public partial class AccountsPage : UserControl, IRefresh, IShotPage
 {
     bool loading;
     const string KeepSaves = "(keep the current saves)", DefaultSaves = "Default (the game's normal saves)";
@@ -178,6 +181,76 @@ public partial class AccountsPage : UserControl, IRefresh
         }
         catch (Exception ex) { Status.Text = ex.Message; }
     }
+
+    OnlineCheck.Result? why;
+
+    /// <summary>(--shot, tests) MNR_SHOT_WHY=1: the picture shows the online check's real answer.</summary>
+    public Task PrepareForShot() => Environment.GetEnvironmentVariable("MNR_SHOT_WHY") == "1" ? CheckOnline() : Task.CompletedTask;
+
+    /// <summary>"Why isn't online working?": checks everything between this PC and a race (OnlineCheck) and shows the answer.</summary>
+    async void Why_Click(object? sender, RoutedEventArgs e) => await CheckOnline();
+
+    async Task CheckOnline()
+    {
+        WhyButton.IsEnabled = false; WhyBox.IsVisible = false;
+        try { ShowWhy(await new OnlineCheck().Run(MainWindow.Settings, t => WhyStatus.Text = t + "...")); WhyStatus.Text = ""; }
+        catch (Exception ex) { WhyStatus.Text = "The check itself failed: " + ex.Message; }
+        WhyButton.IsEnabled = true;
+    }
+
+    /// <summary>Shows a result: the answer, what to do, a button that does it where there is one, and the list of checks.</summary>
+    public void ShowWhy(OnlineCheck.Result r)
+    {
+        why = r;
+        WhyAnswer.Text = r.Answer; WhyAdvice.Text = r.Advice; WhyAdvice.IsVisible = r.Advice.Length > 0;
+        WhyFix.Content = r.Fix switch
+        {
+            OnlineCheck.Fix.TurnOnline => "Turn online play on", OnlineCheck.Fix.UseAccount => "Use the selected account", OnlineCheck.Fix.ResendToken => "Resend e-mail token",
+            OnlineCheck.Fix.DefaultServer => "Use the usual server", OnlineCheck.Fix.Update => "Open Updates", _ => "",
+        };
+        WhyFix.IsVisible = r.Fix != OnlineCheck.Fix.None;
+        WhySteps.Children.Clear();
+        foreach (var s in r.Steps)
+        {
+            var (mark, key) = s.State switch { OnlineCheck.State.Ok => ("OK", "Good"), OnlineCheck.State.Problem => ("Problem", "Warn"), OnlineCheck.State.Note => ("Note", "SubText"), _ => ("Skipped", "SubText") };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("76,150,*"), Margin = new Thickness(0, 3) };
+            var m = new TextBlock { Text = mark, FontWeight = FontWeight.Bold };
+            m.Bind(TextBlock.ForegroundProperty, m.GetResourceObservable(key));
+            var n = new TextBlock { Text = s.Name, FontWeight = FontWeight.SemiBold };
+            // the first problem is the answer above: its line needs no advice again
+            var t = new TextBlock { Text = s.State == OnlineCheck.State.Problem && s.Text != r.Answer && s.Advice.Length > 0 ? s.Text + " " + s.Advice : s.Text, TextWrapping = TextWrapping.Wrap };
+            Grid.SetColumn(n, 1); Grid.SetColumn(t, 2);
+            row.Children.Add(m); row.Children.Add(n); row.Children.Add(t);
+            WhySteps.Children.Add(row);
+        }
+        WhyBox.IsVisible = true;
+    }
+
+    /// <summary>Does what the answer suggests, then checks again.</summary>
+    async void WhyFix_Click(object? sender, RoutedEventArgs e)
+    {
+        var s = MainWindow.Settings;
+        switch (why?.Fix)
+        {
+            case OnlineCheck.Fix.TurnOnline: s.OnlineEnabled = true; s.Save(); break;
+            case OnlineCheck.Fix.DefaultServer: s.ServerAddress = new Settings().ServerAddress; s.Save(); break;
+            case OnlineCheck.Fix.UseAccount: Use_Click(sender, e); break;
+            case OnlineCheck.Fix.ResendToken:
+                if (s.Accounts.FirstOrDefault(x => x.Id == s.ActiveAccount) is { } a) { Select(a.Id); Resend_Click(sender, e); }
+                WhyBox.IsVisible = false; return;   // (the token has to arrive first)
+            case OnlineCheck.Fix.Update: MainWindow.Current?.Navigate(NavPage.Updates); return;
+        }
+        await CheckOnline();
+    }
+
+    async void WhyCopy_Click(object? sender, RoutedEventArgs e)
+    {
+        if (why == null) return;
+        try { if (TopLevel.GetTopLevel(this)?.Clipboard is { } cb) { await cb.SetTextAsync(OnlineCheck.AsText(why)); WhyStatus.Text = "Copied."; } }
+        catch (Exception) { WhyStatus.Text = "Couldn't copy it."; }
+    }
+
+    void WhyClose_Click(object? sender, RoutedEventArgs e) { WhyBox.IsVisible = false; WhyStatus.Text = ""; }
 
     /// <summary>Updates the save profile for the selected account based on the dropdown selection.</summary>
     void SaveFor_Changed(object? sender, SelectionChangedEventArgs e)

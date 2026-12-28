@@ -1244,6 +1244,7 @@ sealed class CoreTests(string tmp)
         Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: https://evil.example\r\n\r\n"), "tickets: Origin");
         Check(!TicketService.FromGame("GET /rpcn/friends HTTP/1.1\r\nHost: 127.0.0.1\r\nSec-Fetch-Site: cross-site\r\n\r\n"), "tickets: Sec-Fetch");
         RpcnKeys();
+        OnlineChecks();
         Check(!TicketService.FromGame("POST /rpcn/friendmsg HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"), "tickets: not a GET");
     }
 
@@ -1638,6 +1639,43 @@ sealed class CoreTests(string tmp)
         int port = ed.Port; var url = ed.Url; ed.Dispose();
         using var again = new TrackEditor(() => s);
         Eq((again.Port, again.Url), (port, url), "editor: an open window finds it again after a restart");
+    }
+
+    /// <summary>"Why isn't online working?": each thing that can be wrong gives its own answer.</summary>
+    void OnlineChecks()
+    {
+        Settings Good()
+        {
+            var s = new Settings { OnlineEnabled = true };
+            var a = Accounts.AddOrUpdate(s, "Tester", "derived-secret", "TOKEN123", ""); s.ActiveAccount = a.Id;
+            return s;
+        }
+        OnlineCheck.Result Run(Settings s, Action<OnlineCheck>? with = null)
+        {
+            var c = new OnlineCheck { SignIn = _ => true, CanConnect = (_, _) => true, PortFree = _ => true, GameRunning = () => false, LastSignIn = () => null,
+                                      ServerSays = _ => Task.FromResult<OnlinePlayers.List?>(new(0, Array.Empty<OnlinePlayers.Player>())) };
+            with?.Invoke(c);
+            return c.Run(s).GetAwaiter().GetResult();
+        }
+        var r = Run(Good()); Check(r.Good && r.Answer.StartsWith("Everything") && r.Steps.Count == 5 && r.Steps.All(x => x.State == OnlineCheck.State.Ok), "online check: all fine");
+        r = Run(new Settings { OnlineEnabled = true }); Check(!r.Good && r.Answer.Contains("no RPCN account"), "online check: no account");
+        var s = Good(); s.ActiveAccount = ""; Eq(Run(s).Fix, OnlineCheck.Fix.UseAccount, "online check: no account in use");
+        s = Good(); s.Accounts[0].RpcnPasswordProtected = ""; Check(Run(s).Answer.Contains("No password is saved"), "online check: no password");
+        s = Good(); s.OnlineEnabled = false; Eq(Run(s).Fix, OnlineCheck.Fix.TurnOnline, "online check: switched off");
+        foreach (var (code, says) in new (byte, string)[] { (5, "refused"), (6, "already signed in"), (7, "no account named"), (8, "password"), (9, "token"), (4, "too many"), (24, "RPCN") })
+            Check(Run(Good(), c => c.SignIn = _ => throw new RpcnException(code, "RPCN refused")).Answer.Contains(says), $"online check: RPCN error {code}");
+        Eq(Run(Good(), c => c.SignIn = _ => throw new RpcnException(9, "")).Fix, OnlineCheck.Fix.ResendToken, "online check: the token's button");
+        Eq(Run(Good(), c => c.SignIn = _ => throw new IOException("RPCN speaks protocol 35; the launcher speaks 34.")).Fix, OnlineCheck.Fix.Update, "online check: launcher too old");
+        Check(Run(Good(), c => c.SignIn = _ => throw new IOException("Couldn't reach np.rpcs3.net:31313.")).Answer.Contains("can't reach RPCN"), "online check: no way to RPCN");
+        Check(Run(Good(), c => c.SignIn = _ => throw new RpcnKeyException("x:1", "k")).Answer.Contains("certificate"), "online check: certificate");
+        Check(Run(Good(), c => { c.CanConnect = (_, _) => false; c.ServerSays = _ => Task.FromResult<OnlinePlayers.List?>(new(0, Array.Empty<OnlinePlayers.Player>(), false)); }).Answer.Contains("down"), "online check: server down");
+        Check(Run(Good(), c => c.CanConnect = (_, _) => false).Answer.Contains("this PC can't reach it"), "online check: blocked on the way");
+        Check(Run(Good(), c => c.CanConnect = (_, p) => p != 10501).Answer.Contains("port 10501)"), "online check: one port blocked");
+        s = Good(); s.ServerAddress = "example.test"; Eq(Run(s, c => c.CanConnect = (_, _) => false).Fix, OnlineCheck.Fix.DefaultServer, "online check: another server that is gone");
+        Check(Run(Good(), c => c.PortFree = _ => false).Answer.Contains("3658"), "online check: race port taken");
+        r = Run(Good(), c => { c.GameRunning = () => true; c.SignIn = _ => throw new Exception("not while playing"); c.PortFree = _ => false; }); Check(r.Good && r.Answer.Contains("while the game is running"), "online check: game running");
+        r = Run(Good(), c => c.LastSignIn = () => "2026-12-28 01:00:00 RPCN sign-in failed: RPCN refused the ticket."); Check(r.Good && r.Steps[^1].Text.EndsWith("RPCN refused the ticket."), "online check: the game's last try");
+        var text = OnlineCheck.AsText(Run(Good(), c => c.SignIn = _ => throw new RpcnException(8, ""))); Check(text.Contains("[PROBLEM]") && !text.Contains("derived-secret") && !text.Contains("TOKEN123"), "online check: nothing secret in the copied text");
     }
 
     /// <summary>RPCN's key: known, remembered, refused when it changes (a TLS server on this PC with certificates made here).</summary>
