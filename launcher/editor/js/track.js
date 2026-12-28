@@ -191,7 +191,7 @@ function writeStroke(s) {
 }
 
 // ---- sun, water, wind, themes ----
-const WORLD = { sunHeight: 64, sunTurn: 68, haze: 72, fog: 76, water: 80, a: 84, b: 88, windTurn: 92 };
+const WORLD = { sunHeight: 64, sunTurn: 68, haze: 72, fog: 76, water: 80, a: 84, b: 88, wind: 92 };
 function readWorld(d) { const v = view(d), w = { raw: d }; for (const k in WORLD) w[k] = v.getFloat32(WORLD[k]); w.min = vec(v, 104); w.themes = []; for (let i = 0; i < 16; i++) { const x = v.getInt32(116 + 4 * i); if (x > 0) w.themes.push(x); } return w; }
 function writeWorld(w) {
   const d = w.raw.slice(), v = view(d); for (const k in WORLD) if (!near(v.getFloat32(WORLD[k]), w[k])) v.setFloat32(WORLD[k], w[k]);

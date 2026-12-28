@@ -23,7 +23,7 @@ export function daylight(w) {
   const at = air.map((a, i) => { const r = a * 1.428, m = dust[i] * 1.428, e = r + m, far = (1 - Math.exp(-2100 * e)) * sun[i] * s1, a90 = (m * side + r * .0596831) / e, a45 = (m * near + r * .0596831 * 1.5) / e; return [.5 * a90 * ((1 - Math.exp(-700 * e)) * sun[i] * s1 + far), .5 * far * (a90 + a45)]; });
   const lum = i => .3 * at[0][i] + .6 * at[1][i] + .1 * at[2][i], far = i => at.map(v => v[i] * (1 - z) + lum(i) * z * 1.5), m = far(0).reduce((a, v) => a + v) / 3, fade = i => far(i).map(v => (v + (m - v) * .7) * .57), s = Math.sin(h);
   return new Float32Array([s * Math.cos(w.sunTurn), s * Math.sin(w.sunTurn), Math.cos(h), 1, ...sun, s1 * dim, ...fade(0), lum(0), ...fade(1), lum(1), at[0][1], at[1][1], at[2][1], top, ...sun, s2 * dim, ...dust, g, ...air, 0,
-    .42 - .05 * q, .59, .22 - .02 * p, 1.2, 3.28 * z, .9 - .493 * p, 2.2 - .76 * p, 1.24 + .047 * p, .81 - .5 * p, sky, 4 - 3.65 * p, .14 * p, ...low, 0, (w.windTurn || 0) / 3, .27, -.09, w.water, 0, 0, 0, 1, 0, 100, 200, 2049]);
+    .42 - .05 * q, .59, .22 - .02 * p, 1.2, 3.28 * z, .9 - .493 * p, 2.2 - .76 * p, 1.24 + .047 * p, .81 - .5 * p, sky, 4 - 3.65 * p, .14 * p, ...low, 0, (w.wind || 0) / 3, .27, -.09, w.water, 0, 0, 0, 1, 0, 100, 200, 2049]);
 }
 const { max, min } = Math, plain = n => 'u_' + n.replace(/\W+/g, '_'), KEEP = { SunColour2: 1 };
 
