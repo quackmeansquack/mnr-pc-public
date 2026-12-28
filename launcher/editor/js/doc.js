@@ -142,6 +142,33 @@ export class Land {
   open(x, z, y = this.at(x, z)) { return this.cuts.open(x, -z, y); }
 }
 
+// ---- ground above the road ----
+const SPOTS = 50, spotX = c => -8.8 + 4.4 * (c % 5), spotT = c => 1 + 2 * (c / 5 | 0);
+/** How high a road piece's surface lies above its lanes at those spots (NaN where it has none). Null until its model is there. */
+function surface(q) {
+  if (q.top || !q.src) return q.top || null; const s = q.top = new Float32Array(SPOTS).fill(NaN);
+  for (const m of q.src.meshes) if (!/shadow/i.test(m.material)) for (let k = 0, p = m.pos; k < m.index.length; k += 3) {
+    const a = 3 * m.index[k], b = 3 * m.index[k + 1], c = 3 * m.index[k + 2], bx = p[b] - p[a], by = p[b + 1] - p[a + 1], cx = p[c] - p[a], cy = p[c + 1] - p[a + 1], d = bx * cy - cx * by; if (abs(d) < 1e-6) continue;
+    for (let i = 0; i < SPOTS; i++) { const x = spotX(i) - p[a], t = spotT(i) - p[a + 1], u = (x * cy - cx * t) / d, v = (bx * t - x * by) / d; if (u < -.001 || v < -.001 || u + v > 1.001) continue; const z = p[a + 2] + u * (p[b + 2] - p[a + 2]) + v * (p[c + 2] - p[a + 2]); if (z < 2 && !(z <= s[i])) s[i] = z; }
+  }
+  for (let i = 0; i < SPOTS; i++) if (s[i] < -.05) s[i] = NaN; // (where a road goes over into a dirt one it dives under the ground)
+  return s;
+}
+/**
+ * The stretches where the ground lies above the road, as it will in the game: the road is drawn a little too high here, so small ones can't be seen.
+ * Returns [{ from, to: pieces, high: metres, x, y, z, s }]. Tunnels have ground above them and are left out, and so is the piece where the road ends or starts again at a gap (style 9).
+ */
+export function buried(g, list, P, land) {
+  const out = [], at = new Float32Array(3);
+  for (let i = 0; i < g.segs; i++) {
+    let n = 0, high = 0, X = 0, Y = 0, Z = 0;
+    for (const r of list[i] || []) { const q = P.byId.get(r.part); if (!q || q.style === 9 || q.to === 9 || !q.types.some(t => /^(ROAD|START_?LINE|BRIDGE|BRIDGE_START|BRIDGE_END)$/.test(t))) continue; const top = surface(q), dirt = q.src?.meshes.some(m => m.material === 'paint'), least = dirt ? .8 : .15; if (!top) continue; // (a dirt road is the ground itself: only what blocks it counts)
+      for (let c = 0; c < SPOTS; c++) { if (isNaN(top[c])) continue; at[0] = spotX(c); at[1] = spotT(c); at[2] = top[c]; bend(at, g.lanes, g.tangents, i, at, !!(r.flags & 1)); const y = land.g.at(at[0], at[1]), up = y - at[2]; if (up < least || up > 25 || land.cuts.open(at[0], at[1], y)) continue; n++; if (up > high) { high = up; X = at[0]; Y = y; Z = -at[1]; } } }
+    if (n < 3 || high < .25) continue; const l = out.at(-1); if (l && i - l.to < 2) { l.to = i; if (high > l.high) Object.assign(l, { high, x: X, y: Y, z: Z, s: g.ps[i] + 10 }); } else out.push({ from: i, to: i, high, x: X, y: Y, z: Z, s: g.ps[i] + 10 });
+  }
+  return out;
+}
+
 // ---- road editing ----
 const mix = (a, b, t) => a + (b - a) * t;
 /** Keeps the points about 20 m apart: long gaps get a point, crowded ones lose one. Returns where `keep` ended up. */
