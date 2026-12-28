@@ -125,16 +125,16 @@ static void rp_send(const char *tag, rp_buf *d, int pack, int end) {   /* takes 
 /* ---- the race */
 typedef struct {
     uint32_t player, obj, node[RP_NODES], pose[RP_POSES], body[RP_POSES], race, render, kart, cust, ccust; int nb[RP_POSES], n, type; uint32_t sig;
-    int32_t now[RP_MAXCH]; uint8_t raw[(40 + 4 * 8 + RP_MAXBONES) * 48]; int rawok[RP_POSES];   /* the bones as the game had them last: most drivers sit still */
+    int32_t now[RP_MAXCH]; uint8_t raw[(40 + 4 * 8 + RP_MAXBONES) * 48]; int rawok[RP_POSES], pipes; float pipe[4][3];   /* the bones as the game had them last: most drivers sit still */
 } rp_racer;
 typedef struct { uint32_t comp, uid, node; int32_t first[RP_PROPCH], last[RP_PROPCH]; uint8_t moves, gone; } rp_prop;
 static struct {
-    int armed, on, nr, np, frames, online, extreme; uint32_t clock, tick, scan; char track[300], date[32]; uint32_t setup, type, id;
+    float light[60]; int armed, on, nr, np, frames, online, extreme; uint32_t clock, tick, scan; char track[300], date[32]; uint32_t setup, type, id;
     rp_racer r[RP_MAXR]; rp_prop *p; uint32_t *hash; int *moving, nmoving, capmoving;
     rp_buf block; int nblock; uint32_t t, tstart; double dt, due, top; int64_t ticks; float clock_was, end_clock; double over, going; int ended; uint64_t hashes[RP_MAXR * 4]; int nhash;
 } rp;
 static uint32_t rp_ids[8];   /* class ids, in the order of the enum */
-enum { RPI_NODE, RPI_RENDER, RPI_ANIM, RPI_CUSTOM, RPI_STATE, RPI_RACER, RPI_BOOST };
+enum { RPI_NODE, RPI_RENDER, RPI_ANIM, RPI_CUSTOM, RPI_STATE, RPI_RACER, RPI_EFFECTS };
 static uint32_t rp_comp(uint32_t obj, int which) {
     uint32_t id = rp_ids[which], n, t; if (!rp_ok(obj)) return 0; n = ld_u32(obj + 0x44); t = ld_u32(obj + 0x4C); if (n > 64 || !rp_ok(t)) return 0;
     for (uint32_t i = 0; i < n; i++, t += 0x18) for (int k = 0; k < 4; k++) if (ld_u32(t + 8 + 4 * k) == id) { uint32_t c = ld_u32(t); return rp_ok(c) ? c : 0; }
@@ -214,6 +214,10 @@ static void rp_uids(rp_buf *b, uint32_t at) { rp_fmt(b, "["); for (int k = 0; k 
 static void rp_tint(rp_buf *b, uint32_t at) {
     uint32_t p = ld_u32(at); rp_fmt(b, "["); if (rp_ok(p) && ld_u32(p) == 0x0140F438u) for (uint32_t k = 0; k < 9; k++) { float v = ld_f32(p + 0x30 + 16 * (k / 3) + 4 * (k % 3)); rp_fmt(b, "%s%d", k ? "," : "", v > 0 ? v < 1 ? (int)(v * 255 + .5f) : 255 : 0); } rp_fmt(b, "]");
 }
+/* The rest of what the player chose for it: the shine of the three colours, how see-through it is (255: not at all) and its relief */
+static void rp_look(rp_buf *b, uint32_t at) {
+    uint32_t p = ld_u32(at); rp_fmt(b, "["); if (rp_ok(p) && ld_u32(p) == 0x0140F438u) for (uint32_t k = 0; k < 11; k++) { float v = ld_f32(p + (k < 9 ? 0x60 + 16 * (k / 3) + 4 * (k % 3) : 0x90 + 4 * (k - 9))); rp_fmt(b, "%s%d", k ? "," : "", v > 0 ? v < 1 ? (int)(v * 255 + .5f) : 255 : 0); } rp_fmt(b, "]");
+}
 static void rp_describe(rp_racer *r, rp_buf *b) {
     static const char *const part[RP_POSES] = {"kart", "lf", "rf", "lb", "rb", "driver"};
     rp_fmt(b, "{\"slot\":%d,\"type\":%d,\"name\":", (int)(r - rp.r), r->type); rp_str(b, (const char *)gp(r->player + 348), 32);
@@ -234,10 +238,15 @@ static void rp_describe(rp_racer *r, rp_buf *b) {
             if (rp_ok(st)) {
                 uint32_t h = st + 0x98, l = ld_u32(h + 4); for (int g = 0; rp_ok(l) && l != h && g < 40; g++, l = ld_u32(l + 4)) { if (g) rp_fmt(b, ","); rp_uids(b, l + 0x14); }
                 rp_fmt(b, "],\"tints\":["); l = ld_u32(h + 4); for (int g = 0; rp_ok(l) && l != h && g < 40; g++, l = ld_u32(l + 4)) { if (g) rp_fmt(b, ","); rp_tint(b, l + 0xAC); }
+                rp_fmt(b, "],\"looks\":["); l = ld_u32(h + 4); for (int g = 0; rp_ok(l) && l != h && g < 40; g++, l = ld_u32(l + 4)) { if (g) rp_fmt(b, ","); rp_look(b, l + 0xAC); }
+                /* where the player put it (spikes, ears, glasses ...), in the driver's resting pose; [] as it was made */
+                rp_fmt(b, "],\"places\":["); l = ld_u32(h + 4); for (int g = 0; rp_ok(l) && l != h && g < 40; g++, l = ld_u32(l + 4)) {
+                    int own = 0; for (int k = 0; k < 16; k++) own |= ld_f32(l + 0x4C + 4 * (uint32_t)k) != (k % 5 ? 0.f : 1.f);
+                    rp_fmt(b, "%s[", g ? "," : ""); if (own) for (int k = 0; k < 16; k++) rp_fmt(b, "%s%.6g", k ? "," : "", ld_f32(l + 0x4C + 4 * (uint32_t)k)); rp_fmt(b, "]"); }
                 rp_fmt(b, "],\"solids\":["); h = st + 0xA4; l = ld_u32(h + 4);
                 for (int g = 0, m = 0; rp_ok(l) && l != h && g < 60; g++, l = ld_u32(l + 4)) if (ld_u8(l + 0x4C)) {
                     rp_fmt(b, "%s{\"bone\":%d,\"ids\":", m++ ? "," : "", (int)ld_u32(l + 0x48)); rp_uids(b, l + 0x14); rp_fmt(b, ",\"at\":[");
-                    for (int k = 0; k < 16; k++) rp_fmt(b, "%s%.6g", k ? "," : "", ld_f32(l + 0x50 + 4 * (uint32_t)k)); rp_fmt(b, "],\"tint\":"); rp_tint(b, l + 0x90); rp_fmt(b, "}");
+                    for (int k = 0; k < 16; k++) rp_fmt(b, "%s%.6g", k ? "," : "", ld_f32(l + 0x50 + 4 * (uint32_t)k)); rp_fmt(b, "],\"tint\":"); rp_tint(b, l + 0x90); rp_fmt(b, ",\"look\":"); rp_look(b, l + 0x90); rp_fmt(b, "}");
                 }
             }
             rp_fmt(b, "]");
@@ -322,7 +331,7 @@ static void rp_props(rp_buf *b) {
     }
 }
 static void rp_ids_init(void) {
-    if (rp_ids[0]) return; static const char *const names[] = {"TransformNodeComponent", "KartRenderComponent", "CharacterAnimationComponent", "CustomizationComponent", "KartComponent", "RacerComponent", "BoostManComponent"};
+    if (rp_ids[0]) return; static const char *const names[] = {"TransformNodeComponent", "KartRenderComponent", "CharacterAnimationComponent", "CustomizationComponent", "KartComponent", "RacerComponent", "KartEffectsComponent"};
     for (int i = 6; i >= 0; i--) rp_ids[i] = rp_id(names[i]);
 }
 static void rp_start(void) {
@@ -347,16 +356,20 @@ static void rp_close(void) {
     if (!rp.on) return; rp.on = 0; rp_flush();
     if (rp.top < 10) { rp_send("STOP", NULL, 0, 2); return; }   /* nothing driven */
     char h[PLAT_PATH_MAX]; if (rp.track[0] && fs_host_path_read(rp.track, h, sizeof h)) { fs_ci_resolve(h, sizeof h); rp_file("TRCK", h, NULL); char *e = strrchr(h, '.'); if (e && strlen(e) == 4) { memcpy(e, ".CMD", 4); fs_ci_resolve(h, sizeof h); rp_file("TCMD", h, NULL); } }
-    for (int i = 0; i < rp.nhash; i++) for (int k = 0; k < 12; k++) {   /* its colours, bumps and shine, before and after the stickers, in either format */
-        static const char *const area[] = {"LOCAL_2", "ROM"}; char name[32] = {0}, g[200];
+    for (int i = 0; i < rp.nhash; i++) for (int k = 0; k < 12; k++) {   /* its colours, bumps and shine, before and after the stickers, in either format; the game's own racers' are on every disc */
+        char name[32] = {0}, g[200];
         snprintf(name, sizeof name, "%08X%08X_%s_%c_%c", (unsigned)(rp.hashes[i] >> 32), (unsigned)rp.hashes[i], k < 6 ? "FINAL" : "BASE", "DNS"[k % 3], k / 3 % 2 ? '5' : '1');
-        for (int a = 0; a < 2; a++) { snprintf(g, sizeof g, "/dev_hdd0/game/BCUS98167/USRDIR/DATA/COMPOSITES/%s/COMPRESSED/%s.BIN", area[a], name); if (fs_host_path_read(g, h, sizeof h) && fs_ci_resolve(h, sizeof h)) { rp_file("TEXT", h, name); break; } }
+        snprintf(g, sizeof g, "/dev_hdd0/game/BCUS98167/USRDIR/DATA/COMPOSITES/LOCAL_2/COMPRESSED/%s.BIN", name); if (fs_host_path_read(g, h, sizeof h)) rp_file("TEXT", h, name);
     }
     rp_buf b = {0}; rp_fmt(&b, "{\"version\":1,\"date\":\"%s\",\"track\":%u,\"file\":", rp.date, rp.id); rp_str(&b, rp.track, 280);
-    rp_fmt(&b, ",\"type\":%u,\"online\":%s,\"extreme\":%s,\"frames\":%d,\"length\":%.3f,\"start\":%.3f,\"racers\":[", rp.type, rp.online ? "true" : "false", rp.extreme ? "true" : "false", rp.frames, rp.t / 1e4, rp.tstart / 1e4);
+    rp_fmt(&b, ",\"type\":%u,\"online\":%s,\"extreme\":%s,\"frames\":%d,\"length\":%.3f,\"start\":%.3f", rp.type, rp.online ? "true" : "false", rp.extreme ? "true" : "false", rp.frames, rp.t / 1e4, rp.tstart / 1e4);
+    if (rp.frames > 30) { rp_fmt(&b, ",\"light\":["); for (int k = 0; k < 60; k++) rp_fmt(&b, "%s%.6g", k ? "," : "", rp.light[k]); rp_fmt(&b, "]"); }
+    rp_fmt(&b, ",\"racers\":[");
     for (int i = 0; i < rp.nr; i++) {
         rp_racer *r = &rp.r[i]; const int32_t *v = r->now;
-        rp_fmt(&b, "%s{\"slot\":%d,\"type\":%d,\"place\":%d,\"time\":%.3f,\"best\":%.3f,\"finished\":%s}", i ? "," : "", i, r->type, v[1], v[3] / 1e3, v[5] / 1e3, v[6] ? "true" : "false");
+        rp_fmt(&b, "%s{\"slot\":%d,\"type\":%d,\"place\":%d,\"time\":%.3f,\"best\":%.3f,\"finished\":%s", i ? "," : "", i, r->type, v[1], v[3] / 1e3, v[5] / 1e3, v[6] ? "true" : "false");
+        if (r->pipes) { rp_fmt(&b, ",\"pipes\":["); for (int k = 0; k < r->pipes; k++) rp_fmt(&b, "%s[%.3f,%.3f,%.3f]", k ? "," : "", r->pipe[k][0], r->pipe[k][1], r->pipe[k][2]); rp_fmt(&b, "]"); }
+        rp_fmt(&b, "}");
     }
     rp_fmt(&b, "]}"); rp_send("INFO", &b, 0, 0); rp_send("DONE", NULL, 0, 1);
 }
@@ -402,6 +415,27 @@ static void ni_read(uint32_t kart, int32_t *o) {   /* another player's: put wher
     o[8] = (int32_t)lrintf((float)st / .63f); o[9] = (int32_t)lrintf((float)gas / .15f); o[10] = (int32_t)lrintf((float)lean / .03f); o[11] = b & NI_SWIPE ? 100 : 0; o[12] = o[13] = 0;
     o[14] = NI_KNOWN | (b & NI_DRIFT ? 1 << 2 : 0) | (b & NI_BOOST ? 1 << 1 : 0) | (b & NI_ITEM ? 1 << 3 : 0) | (b & NI_SHIELD ? 1 << 15 : 0) | (b & NI_TRIGGER ? 1 << 5 : 0);
 }
+/* what comes out of the exhausts: 0 nothing, 1 flames, 2 and 3 the super charge's, 4 plain puffs. The effects component (+92) has an emitter for each pipe:
+   its place in the world (+0xC8), the running effect (+0xD8, -1: none) and which effect it is (+0xDC). Where the pipes are is kept with the racer: right, ahead, up */
+static int rp_exhaust(rp_racer *r) {
+    static const char *const names[] = {"KARTEXHAUSTFLAMEBOOST_EFFECT", "KARTEXHAUSTFLAMEBOOSTAI_EFFECT", "KARTEXHAUSTFLAME_SUPERCHARGELVLONE_EFFECT", "KARTEXHAUSTFLAME_SUPERCHARGELVLONEAI_EFFECT", "KARTEXHAUSTFLAME_SUPERCHARGELVLTWO_EFFECT", "KARTEXHAUSTFLAME_SUPERCHARGELVLTWOAI_EFFECT", "KARTEXHAUSTREGULAR_EFFECT"};
+    static uint32_t ids[7]; if (!ids[0]) for (int i = 6; i >= 0; i--) ids[i] = rp_id(names[i]);
+    uint32_t e = rp_comp(r->obj, RPI_EFFECTS), q = e ? ld_u32(e + 92) : 0, base = r->node[0], id; if (!rp_ok(q) || !base) return 0;
+    q += 0x4C; id = ld_u32(q + 0xDC); int kind = 0, n = 0; for (int i = 0; i < 7; i++) if (id == ids[i]) kind = i / 2 + 1;
+    if (!kind || ld_u32(q + 0xD8) == 0xFFFFFFFFu) return 0;
+    if (r->pipes == 4 || rp.t < 5000) return kind;   /* (the first frames: not in place yet; they don't all start at once) */
+    float at[4][3];
+    float b[3][3], l = 0; for (uint32_t i = 0; i < 3; i++) for (uint32_t k = 0; k < 3; k++) b[i][k] = ld_f32(base + 0xE0 + 16 * i + 4 * k);
+    for (int k = 0; k < 3; k++) l += b[0][k] * b[0][k];
+    for (; n < 4 && ld_u32(q + 0xDC) == id && ld_u32(q + 0xD8) != 0xFFFFFFFFu; q += 0x130) {
+        float d[3], v[3]; for (uint32_t k = 0; k < 3; k++) d[k] = ld_f32(q + 0xC8 + 4 * k) - ld_f32(base + 0x110 + 4 * k);
+        for (int i = 0; i < 3; i++) v[i] = (d[0] * b[i][0] + d[1] * b[i][1] + d[2] * b[i][2]) / (l > 1e-9f ? l : 1);
+        if (!(fabsf(v[0]) < 4 && fabsf(v[1]) < 4 && fabsf(v[2]) < 4)) break;
+        at[n][0] = -v[1]; at[n][1] = v[0]; at[n++][2] = v[2];
+    }
+    if (n > r->pipes) { memcpy(r->pipe, at, sizeof at); r->pipes = n; }
+    return kind;
+}
 static void rp_frame(void) {
     int64_t t0 = plat_ticks();
     if (rp.frames % 20 == 0) rp_racers();
@@ -416,8 +450,8 @@ static void rp_frame(void) {
             o[1] = (int32_t)ld_u32(q + 804); o[2] = pr > -100 && pr < 1000 ? (int32_t)lrint(pr * 1e5) : 0; float tm = ld_f32(q + 648), la = ld_f32(q + 672), be = ld_f32(q + 676);
             o[3] = rp_q(tm, 1000.f); o[4] = rp_q(la, 1000.f); o[5] = rp_q(be, 1000.f); o[6] = ld_u8(q + 813) != 0; if (tm > top && tm < 5000.f) top = tm;
         }
-        if (r->kart) {   /* drifting, boosting, bumping into a kart, hitting a wall */
-            uint32_t k = r->kart + 220, in = r->kart + 1240; o[7] = (ld_u8(k + 604) ? 1 : 0) | (ld_u8(k + 621) ? 2 : 0) | (ld_u8(k + 617) ? 4 : 0) | (ld_u8(k + 603) ? 8 : 0);
+        if (r->kart) {   /* drifting, boosting, bumping into a kart, hitting a wall, what the exhausts do */
+            uint32_t k = r->kart + 220, in = r->kart + 1240; o[7] = (ld_u8(k + 604) ? 1 : 0) | (ld_u8(k + 621) ? 2 : 0) | (ld_u8(k + 617) ? 4 : 0) | (ld_u8(k + 603) ? 8 : 0) | rp_exhaust(r) << 4;
             /* what the driver does: the stick left and right (+8), gas and brake (+4), the stick up and down (+0), the other stick, and a bit for each button */
             static const uint8_t axis[6] = {8, 4, 0, 0x2C, 0x30, 0x34}; for (int i = 0; i < 6; i++) { float v = ld_f32(in + axis[i]); o[8 + i] = v > -8 && v < 8 ? rp_q(v, 100.f) : 0; }
             uint32_t bits = 0; for (uint32_t i = 0; i < 24; i++) if (ld_u8(in + 0x10 + i)) bits |= 1u << i;
@@ -458,5 +492,6 @@ static void rp_tick(uint32_t clock, double dt) {   /* the game's clock is about 
     if (now > 0 && now == rp.clock_was && !fin) return;   /* the game is paused */
     rp.clock_was = now; rp.dt += was; rp.due -= was; if (rp.frames && rp.due > 0.002) return;   /* 60 a second are enough on faster screens */
     rp.due += 1.0 / 60; if (rp.due < -0.05) rp.due = 0;
+    if (rp.frames == 30) for (uint32_t k = 0; k < 60; k++) rp.light[k] = ld_f32(0x0143F440 + 4 * k);   /* (cbTimeOfDay: 15 x 4 numbers, the same for the whole race) */
     rp_frame(); if (rp.t > 45u * 60 * 10000) rp_leave();
 }

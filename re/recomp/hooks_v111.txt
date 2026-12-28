@@ -98,6 +98,7 @@ a59e0c prehook_game_printf pre
 # GameplaySetRaceFinished (L in r3) and the race component's set-finished (0x59da80): Last Kart Standing eliminations
 # rank after the karts still racing
 575b08 hook_gameplay_set_race_finished native
+576d38 hook_race_position native
 # The race's end (GameStateKart_PostRace_Screen: "RACE FINISHED"): a single-player Hot Lap's best lap goes to the server
 4a84a4 prehook_race_finished pre
 # The race setup screen's update: Time Trial and Hot Lap allow 0 AI (prehook_race_setup_update in host.c)

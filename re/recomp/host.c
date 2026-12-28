@@ -4565,6 +4565,7 @@ void prehook_enter_race_track(ctx_t *c) {   /* EnterRace_LoadTrack (helper): rac
  * the same way, for its banner and results time), and only progress below 1 counts towards the leader's laps.
  * Installed even with MNR_EXTRA_MODES=0, so a player who joins such a race runs the same rules. */
 static const char lks_lua[] =
+    "mnrLastKartSkip = nil\n"
     "if mnrLastKartLogic == nil then\n"
     "  local function fresh() return {seen = {}, out = {}, pos = {}, pct = {}, opct = {}, n = 0, nout = 0, laps = 0, done = 0, started = false, frames = 0, L = nil} end\n"
     "  mnrLastKart = fresh()\n"
@@ -4575,9 +4576,11 @@ static const char lks_lua[] =
     "    local started = GameplayIsRaceStarted(kart)\n"
     "    if started then s.started = true elseif s.started then s = fresh() mnrLastKart = s end\n"
     "    s.frames = s.frames + 1\n"
+    /* a Track Studio Test Race also has the studio's own test drive kart, left at the start: the game gives it no place */
+    "    local pos = GameplayGetRacePosition(kart, true)\n"   /* (its own place: see hook_race_position) */
+    "    if not s.seen[kart] and pos < 0 then return false end\n"
     "    if not s.seen[kart] then s.seen[kart] = true s.n = s.n + 1 end\n"
     "    if s.out[kart] then s.opct[kart] = pct return true end\n"
-    "    local pos = GameplayGetRacePosition(kart)\n"
     "    local prev = s.pct[kart]\n"
     "    s.pos[kart] = pos s.pct[kart] = pct\n"
     "    local lap = GameplayGetJustFinishedLap(kart, id)\n"
@@ -4607,10 +4610,11 @@ static const char lks_lua[] =
     "      target = per * s.laps\n"
     "      if target > s.n - 1 then target = s.n - 1 end\n"
     "    end\n"
+    "    if mnrLastKartSkip and target < s.n - 1 then target = s.n - 1 end\n"   /* the player is out and skips the rest */
     "    if started and target > s.done then\n"
     "      local last = nil\n"
     "      for k, p in pairs(s.pct) do\n"
-    "        if not s.out[k] and (last == nil or p < s.pct[last]) then last = k end\n"
+    "        if not s.out[k] and (last == nil or p < s.pct[last]) and not (mnrLastKartSafe and GameplayIsPlayerNum(k, 0)) then last = k end\n"
     "      end\n"
     "      if last == kart then\n"
     "        s.done = s.done + 1\n"
@@ -4732,8 +4736,10 @@ static const char lks_lua[] =
 /* Last Kart Standing eliminations (see hook_kart_set_finished) */
 static int lks_elim_pending;
 static uint32_t lks_elim_comp[64]; static uint8_t lks_elim_done[64]; static int lks_elim_n;
+static int lks_skip;   /* spectating after a knock-out: 1 Start pressed, 2 the logic knows */
 static void lks_fix_times(void);
 static uint64_t lks_last_init;
+static volatile unsigned pad1_digital;   /* player 1's first button byte (0x08 Start), as the game last read it */
 static int lks_race, lks_karts, lks_finished, lks_hold, thug_race;   /* this race is Last Kart Standing (1) or Hot Lap (2: one
                                                                       * lap each; a player who is done watches the rest too); karts; karts finished or out; spectating */
 static uint8_t lks_elim_lap[64]; static int lks_pending_lap;   /* the leader's lap when each was knocked out */
@@ -4943,6 +4949,11 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
     lks_last_init = plat_tick_ms64();
     ctx_t saved = *c;   /* the binding runs after this with its own arguments and stack */
     lua_run_chunk(c, L, src, sizeof lks_lua - 1, name, NULL, 0);
+    if (getenv("MNR_LKS_SAFE")) {   /* (tests) the player is never knocked out */
+        static volatile uint32_t safe; static const char yes[] = "mnrLastKartSafe = true";
+        if (!safe) safe = gstrdup(yes, sizeof yes - 1);
+        lua_run_chunk(c, L, safe, sizeof yes - 1, name, NULL, 0);
+    }
     static int nlog;
     char m[96] = "";
     if (lua_run_chunk(c, L, msrc, sizeof mode_name_lua - 1, name, m, sizeof m) == 0) {
@@ -4950,7 +4961,7 @@ void prehook_gameplay_init_driver(ctx_t *c) {   /* GameplayInitDriver(L): the Lu
         pcst_mode(m);   /* status file */
         static uint64_t last;   /* the karts of one race are set up together: a pause starts a new race */
         uint64_t now = plat_tick_ms64();
-        if (now - last > 5000) { rolling_restore(); lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); hl_nfin = 0; hl_dnf = 0; }
+        if (now - last > 5000) { rolling_restore(); lks_race = 0; lks_karts = 0; lks_finished = 0; lks_hold = 0; lks_skip = 0; lks_unhide_all(c); tt_collisions_restore(); tt_lapstart_reset(); hl_nfin = 0; hl_dnf = 0; }
         last = now;
         if (!strncmp(m, "LastKartStanding", 16)) { lks_race = 1; lks_karts++; }
         else if (!strncmp(m, "HotSeat", 7)) { lks_race = 2; lks_karts++; }   /* Hot Lap: the same waiting and spectating */
@@ -4978,6 +4989,12 @@ static uint32_t lks_component(ctx_t *c, uint32_t obj, uint32_t type_at);
 static int tt_remote_lap;   /* GameplayUpdateLapTimes(kart, id, true): a lap seen from the kart's progress */
 void prehook_gameplay_lap_times(ctx_t *c) {
     lks_fix_times();
+    if (lks_skip == 1 && c->r[3]) {   /* the player is out and pressed Start: the logic knocks out the rest */
+        static volatile uint32_t src, nm; static const char yes[] = "mnrLastKartSkip = true";
+        if (!src) { nm = gstrdup("=mnrLastKartSkip", 16); PLAT_FENCE(); src = gstrdup(yes, sizeof yes - 1); }
+        ctx_t sv = *c; lua_run_chunk(c, (uint32_t)c->r[3], src, sizeof yes - 1, nm, NULL, 0); *c = sv;
+        lks_skip = 2;
+    }
     tt_remote_lap = 0;
     if (tt_race && c->r[3]) {   /* (kart, id, true): from mnrWatchLap (Time Trial) */
         ctx_t sv = *c; call_guest(c, G_LUA_GETTOP); int top = (int)(int32_t)c->r[3]; *c = sv;
@@ -5032,6 +5049,22 @@ static int hotlap_humans_in(ctx_t *c) {
         if (!fin) return 0;
     }
     return humans > 0 && ai_left > 0 ? ai_left : 0;
+}
+/* GameplayGetRacePosition(kart) gives the first local player's place whichever kart is asked about. With a second argument
+ * (our logic) it is the kart's own: -1 for a kart the game doesn't rank. */
+void f_00576d38_orig(ctx_t *restrict c);
+void hook_race_position(ctx_t *c) {
+    uint32_t L = (uint32_t)c->r[3]; ctx_t sv = *c;
+    call_guest(c, G_LUA_GETTOP); int top = (int)(int32_t)c->r[3]; *c = sv;
+    if (top != 2) { f_00576d38_orig(c); return; }
+    c->r[1] = (sv.r[1] - 256) & ~(uint64_t)15;
+    c->r[3] = L; c->r[4] = 1; c->r[5] = 0; call_guest(c, G_LUA_TOLSTRING); uint32_t id = (uint32_t)c->r[3];
+    call_guest(c, 0x00477188u); c->r[4] = id; call_guest(c, 0x0047ACECu);
+    int32_t slot = (int32_t)c->r[3], pos = -1; uint32_t obj = 0;
+    if (slot >= 0) { c->r[3] = (uint32_t)slot; call_guest(c, 0x0047A69Cu); obj = (uint32_t)c->r[3]; }
+    if (obj) { uint32_t comp = lks_component(c, obj, 0x014F3D10u); if (comp >= 0x10000) pos = (int32_t)ld_u32(comp + 804); }
+    c->r[3] = L; c->r[4] = (uint64_t)(int64_t)pos; call_guest(c, 0x00010FA8u);   /* lua_pushinteger */
+    uint64_t r1 = sv.r[1]; *c = sv; c->r[1] = r1; c->r[3] = 1;
 }
 void f_00575b08_orig(ctx_t *restrict c);
 void hook_gameplay_set_race_finished(ctx_t *c) {   /* GameplaySetRaceFinished(L): the binding, then the time fix */
@@ -5169,26 +5202,42 @@ static uint32_t lks_race_info(void) {
     uint32_t a = ld_u32(g + 4 + 4 * ld_u32(g + 12)); if (a < 0x10000) return 0;
     a = ld_u32(a + 4); return a < 0x10000 ? 0 : a;
 }
+/* The karts in this race: a Track Studio Test Race also sets up the studio's own test drive kart, which stays at the start
+ * without a place (-1) and never finishes. (Hot Lap: every kart set up, ghosts too: they are finished with the AI.) */
+static int lks_live(uint32_t *out, int max);
+static int lks_total(void) {
+    if (lks_race != 1) return lks_karts;
+    uint32_t live[128]; int nl = lks_live(live, 128), n = lks_karts;
+    for (int i = 0; i < nl; i++) if ((int32_t)ld_u32(live[i] + 804) < 0) n--;
+    return n < 1 ? 1 : n;
+}
 void f_004be274_orig(ctx_t *restrict c);
 void hook_celebration_enter(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
     uint32_t info = lks_race_info();
     if (lks_race) printf("[modes] Last Kart Standing: race over for this player (%d of %d karts in; race info 0x%08x, online %u, split %u)\n",
-                         lks_finished, lks_karts, info, info ? ld_u32(info + 484) : 0, info ? ld_u8(info + 751) : 0);
-    if (!lks_race || lks_finished >= lks_karts || !info || ld_u32(info + 484) == 2 || ld_u8(info + 751)) { lks_hold = 0; f_004be274_orig(c); return; }
+                         lks_finished, lks_total(), info, info ? ld_u32(info + 484) : 0, info ? ld_u8(info + 751) : 0);
+    if (!lks_race || lks_finished >= lks_total() || !info || ld_u32(info + 484) == 2 || ld_u8(info + 751)) { lks_hold = 0; f_004be274_orig(c); return; }
     uint32_t was = ld_u32(info + 484);
     st_u32(info + 484, 2);
     f_004be274_orig(c);
     st_u32(info + 484, was);
     lks_hold = 1;
     printf("[modes] Last Kart Standing: out with %d of %d karts still racing: spectating (L1/R1 switch karts)%s\n",
-           lks_karts - lks_finished, lks_karts, ld_u32(self + 36) == info ? "" : " (race info differs!)");
+           lks_total() - lks_finished, lks_total(), ld_u32(self + 36) == info ? "" : " (race info differs!)");
+}
+static void lks_skip_check(void) {   /* Start while spectating: skip the rest of the race */
+    static unsigned was; unsigned d = pad1_digital;
+    if (lks_race == 1 && !lks_skip && (d & 8) && !(was & 8)) { lks_skip = 1; printf("[modes] Last Kart Standing: Start: skipping the rest\n"); }
+    was = d;
 }
 void f_004be480_orig(ctx_t *restrict c);
 void hook_celebration_update(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
     if (lks_hold) {
-        if (lks_race && lks_finished < lks_karts) return;   /* still racing: keep watching */
+        if (lks_race && lks_finished < lks_total()) {   /* still racing: keep watching, or skip to the results */
+            lks_skip_check(); return;
+        }
         lks_hold = 0;
         st_u32(self + 28, 0);   /* the local-players-finished count: makes the update start its 3 s countdown */
         printf("[modes] Last Kart Standing: every kart is in: results\n");
@@ -5205,6 +5254,7 @@ void f_004beadc_orig(ctx_t *restrict c);
 void hook_waiting_update(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
     f_004beadc_orig(c);
+    if (lks_hold && lks_finished < lks_total()) lks_skip_check();
     if (lks_hold && self && ld_u32(self + 28) == 1) {
         st_u32(self + 28, 2);
         lks_hold = 0;
@@ -5239,8 +5289,8 @@ void hook_finish_place(ctx_t *c) {
     for (i = 0; i < lks_elim_n; i++) if (lks_elim_comp[i] == comp) break;
     if (!comp || i == lks_elim_n) { f_0077ccc4_orig(c); return; }
     uint32_t was = ld_u32(comp + 804);
-    st_u32(comp + 804, (uint32_t)(lks_karts - i));
-    printf("[modes] Last Kart Standing: knocked out %d of %d: shown as place %d\n", i + 1, lks_karts, lks_karts - i);
+    st_u32(comp + 804, (uint32_t)(lks_total() - i));
+    printf("[modes] Last Kart Standing: knocked out %d of %d: shown as place %d\n", i + 1, lks_total(), lks_total() - i);
     f_0077ccc4_orig(c);
     st_u32(comp + 804, was);
 }
@@ -5477,7 +5527,7 @@ static uint8_t *head_icon_load(uint32_t id, int *w, int *h) {   /* RGBA, malloc'
 /* The knock-out announcements: knock-outs within 1.5 s of each other share one banner (up to 6 racers), each banner
  * shows 3 s (longer by 1 s for each racer added, at most 5 s), one after the other. */
 enum { BAN_N = 8, BAN_MAX = 6 };
-typedef struct { char name[40]; uint8_t *icon; int iw, ih; } ban_racer;
+typedef struct { char name[40]; uint8_t *icon; int iw, ih, skip; } ban_racer;   /* skip: the player, who can skip to the results */
 static struct { uint32_t at, first, len; int n, left, serial; ban_racer r[BAN_MAX]; } race_banners[BAN_N]; static int race_banner_next, ban_serial;
 static uint8_t *png_file_rgba(const char *path, int *w, int *h) {
     FILE *f = fopen(path, "rb"); if (!f) return NULL;
@@ -5523,7 +5573,7 @@ static uint8_t *player_portrait(ctx_t *c, uint32_t p, int *w, int *h) {
     printf("[modes] portrait for %.32s: %s (%s)\n", (const char *)gp(p + 348), path, px ? "found" : "not loaded");
     return px;
 }
-static void race_banner_add(const char *name, uint8_t *icon, int iw, int ih, int left) {
+static void race_banner_add(const char *name, uint8_t *icon, int iw, int ih, int left, int skip) {
     plat_rwlock_lock(&race_banner_lock);
     uint32_t now = plat_tick_ms32();
     int prev = (race_banner_next + BAN_N - 1) % BAN_N, slot;
@@ -5538,13 +5588,14 @@ static void race_banner_add(const char *name, uint8_t *icon, int iw, int ih, int
         race_banners[slot].at = at ? at : 1; race_banners[slot].first = now; race_banners[slot].len = 3000; race_banners[slot].n = 0;
     }
     ban_racer *r = &race_banners[slot].r[race_banners[slot].n++];
-    snprintf(r->name, sizeof r->name, "%s", name); r->icon = icon; r->iw = iw; r->ih = ih;
+    snprintf(r->name, sizeof r->name, "%s", name); r->icon = icon; r->iw = iw; r->ih = ih; r->skip = skip; if (skip) race_banners[slot].len = 6000;
     race_banners[slot].left = left; race_banners[slot].serial = ++ban_serial;
     plat_rwlock_unlock(&race_banner_lock);
 }
 static void lks_knocked_out(ctx_t *c, uint32_t comp) {
     char name[48] = "A racer";
-    int hid = 0, iw = 0, ih = 0; uint8_t *icon = NULL;
+    int hid = 0, iw = 0, ih = 0, skip = 0; uint8_t *icon = NULL;
+    if (lks_skip) return;   /* skipping to the results: no more announcements */
     for (int i = 0; i < 42; i++) {
         uint32_t p = lks_player(i); if (!p) continue;
         uint32_t obj = ld_u32(p + 20); if (obj < 0x10000) continue;
@@ -5553,6 +5604,7 @@ static void lks_knocked_out(ctx_t *c, uint32_t comp) {
         for (; k < sizeof name - 1 && nm[k]; k++) name[k] = nm[k] >= 32 && nm[k] < 127 ? nm[k] : '?';
         if (k) name[k] = 0;
         icon = player_portrait(c, p, &iw, &ih);
+        uint32_t info = lks_race_info(); skip = ld_u32(p + 344) == 1 && info && ld_u32(info + 484) != 2 && !ld_u8(info + 751);
         uint32_t r = lks_component(c, obj, 0x014F4534u);
         static int off = -1; if (off < 0) off = getenv("MNR_LKS_SHOW_OUT") != NULL;   /* (debug: leave them visible) */
         if (r >= 0x10000 && !off) {
@@ -5562,9 +5614,9 @@ static void lks_knocked_out(ctx_t *c, uint32_t comp) {
         }
         break;
     }
-    int left = lks_karts - lks_elim_n; if (left < 1) left = 1;
+    int left = lks_total() - lks_elim_n; if (left < 1) left = 1;
     printf("[modes] Last Kart Standing: %s is out (%d left)%s\n", name, left, hid ? ", kart hidden" : ", kart not found");
-    race_banner_add(name, icon, iw, ih, left);
+    race_banner_add(name, icon, iw, ih, left, skip);
 }
 static void lks_unhide_all(ctx_t *c) {
     if (!lks_nhidden) return;
@@ -5815,6 +5867,7 @@ int race_banner_paint(uint32_t *px, int w, int h, const char *name, int left) {
         int o = 0; for (int k = 0; k < n && o < 250; k++) o += snprintf(b + o, sizeof b - o, "%s%s", k ? (k == n - 1 ? " and " : ", ") : "", rs[k].name);
         snprintf(b + o, sizeof b - o, "  -  %d left", left);
     } else snprintf(b, sizeof b, "Last Kart Standing  -  %d kart%s left", left, left == 1 ? "" : "s");
+    for (int k = 0; k < n; k++) if (rs[k].skip) snprintf(b, sizeof b, "Start: skip to the results  -  %d kart%s left", left, left == 1 ? "" : "s");
     plat_rwlock_unlock_shared(&race_banner_lock);
     banner_text(&c, b, tx, h / 2 + h / 24, tw, h * 2 / 5 - h / 24, h * 3 / 10, 1, 0xFFAAB0BEu, OVL_LEFT | OVL_VCENTER | OVL_ELLIPSIS);
     if (cw != w || ch != h || !cache) { free(cache); cache = malloc((size_t)w * h * 4); cw = w; ch = h; }
@@ -6640,6 +6693,7 @@ void prehook_debugcam_input(ctx_t *c) {
     st_f32(tn + 4, ld_f32(tn + 4) - dyaw);   /* and its yaw is positive turning right (keys and mouse) */
 }
 static void pad_write(uint32_t d, unsigned d1, unsigned d2, const xi_pad_t *xpp, const input_state_t *jsp);
+static void test_drive(ctx_t *c, unsigned *d1, unsigned *d2);
 static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 button[64]}) */
     uint32_t d = ARG32(1);
     mem_zero(d, 0x84);
@@ -6700,6 +6754,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
         }
     }
 #endif
+    test_drive(c, &d1, &d2);
     if (pad_script(0, &d1, &d2)) ;   /* MNR_PAD_SCRIPT: scripted presses only */
     else if (hold) ;
     else if (autodrive_file_tick && plat_tick_ms64() < autodrive_file_tick) ;   /* MNR_AUTODRIVE_AFTER: waiting, no presses */
@@ -6725,6 +6780,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
     }
     input_state_t js; int jy = input_read(0, &js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
     pad_write(d, d1, d2, xi ? &xp : NULL, jy ? &js : NULL);
+    pad1_digital = ld_u16(d + 4 + 2 * 2);
     RET(0);
 }
 /* CellPadData for one pad: buttons already pressed (keyboard, scripts), an XInput controller and a wheel, if any. */
@@ -9028,6 +9084,43 @@ static void booth_downloaded(ctx_t *t, uint32_t screen, int ok) {
     if (ok && booth_have(t, booth_cid)) { booth_race(t, screen); return; }
     booth_call(t, 0x002540D4u, ld_u32(0x013819D0u), 1, 0, 0, 0);   /* close the "downloading" message */
     booth_failed(t, screen);
+}
+/* Test Drive (the track editor's button): MNR_TEST_FILE=<path>; the launcher writes a track's creation id there. A game that
+ * starts with one pressed through its title screen by itself; once the player is in the ModSpot, the race is set up as the
+ * Hot Lap booth sets up its own (0x70C524): the player's race setup (0x478DE4), sent to the session (0x474FAC), and on to
+ * the race (0x474040, state 3). Also later: the file is looked at whenever the player is in the ModSpot. */
+static void test_drive(ctx_t *c, unsigned *d1, unsigned *d2) {
+    static const char *path; static int init, boot, id; static uint64_t next, since;
+    uint64_t now = plat_tick_ms64();
+    if (!init) { init = 1; const char *e = getenv("MNR_TEST_FILE"); path = e && *e ? e : NULL; FILE *f = path ? fopen(path, "rb") : NULL; if (f) { boot = 1; fclose(f); } }
+    if (!path) return;
+    int spot = pcst_in_modspot();
+    if (boot && !spot && !race_track_opened) {   /* the title screen: Start, then Cross, as MNR_AUTOPRESS */
+        uint32_t t = (uint32_t)now % 3000;
+        if (t < 200) *d1 |= 0x08; else if (t >= 1500 && t < 1700) *d2 |= 0x40;
+    }
+    if (!spot) { since = 0; return; }
+    boot = 0; if (!since) since = now;
+    if (now < next || now - since < 1500) return;
+    next = now + 500;
+    FILE *f = fopen(path, "rb"); if (!f) return;
+    char line[32] = ""; size_t n = fread(line, 1, sizeof line - 1, f); fclose(f); line[n] = 0; id = atoi(line);
+    if (id <= 0) { remove(path); return; }
+    ctx_t t = *c; t.r[1] = (t.r[1] - 2048) & ~15ULL;
+    uint32_t me = booth_call(&t, 0x00477420u, 0, 0, 0, 0, 0), sid = me >= 0x10000 ? ld_u32(me + 476) : 0;
+    if (!sid) return;
+    remove(path);
+    if (!booth_have(&t, (uint32_t)id)) { printf("[testdrive] track %d: the game doesn't know it\n", id); np_notice("Restart the game to test drive a track saved since it started."); return; }
+    uint32_t rs = booth_call(&t, 0x00478DE4u, me, sid, 1, 0, 0);
+    if (rs < 0x10000) { printf("[testdrive] no race setup\n"); return; }
+    printf("[testdrive] track %d, setup %08x, thread %lu\n", id, rs, plat_thread_id());
+    /* What the track menus hand over (100 bytes, 0x481240): +64 the track, +68 how many race, +76 laps, +80 speed (2 the
+     * fastest), +84 the kind of race (1 action), +88 board, +92, +96. Alone on the track, three laps. */
+    static uint32_t info; if (!info) info = gmalloc(112);
+    memset(gp(info), 0, 112); st_u32(info + 64, (uint32_t)id); st_u32(info + 68, 1); st_u32(info + 76, 3); st_u32(info + 80, 2); st_u32(info + 84, 1); st_u32(info + 92, 1); st_u32(info + 96, 1);
+    booth_call(&t, 0x00481240u, rs, info, 0, 0, 0);
+    booth_call(&t, 0x00471EC8u, 0, 0, 0, 0, 0); booth_call(&t, 0x00474FACu, (uint32_t)t.r[3], sid, 0, 0, 0);
+    booth_call(&t, 0x00471EC8u, 0, 0, 0, 0, 0); booth_call(&t, 0x00474040u, (uint32_t)t.r[3], 3, 0, 0, 0);
 }
 void f_0070b4cc_orig(ctx_t *restrict c);
 /* An open booth shows the movie's "active" page, whose texts and picture are the clip offlineScreen: 617 frames that

@@ -11,13 +11,19 @@ static void sp_tick(double dt) {
     static uint32_t obj, kart, race; static int n; static float shown; static double since;
     uint32_t live[1]; if (!lks_live(live, 1)) { obj = 0; sp_value = -1; return; }
     if (!obj || n++ % 30 == 0) {   /* the player's kart, looked up again twice a second */
-        rp_ids_init(); uint32_t o = 0; int mine = 0;
-        for (int i = 0; i < 42; i++) { uint32_t p = lks_player(i); if (p && ld_u32(p + 344) == 1 && rp_ok(ld_u32(p + 20))) { mine++; o = ld_u32(p + 20); } }
-        obj = mine == 1 ? o : 0; kart = obj ? rp_comp(obj, RPI_STATE) : 0; race = obj ? rp_comp(obj, RPI_RACER) : 0;
+        /* A Track Studio Test Race has two karts of the player's: the studio's own test drive kart waits at the start, without a
+         * place (-1). The one with a place is theirs; in a Test Drive there is only the studio's. */
+        rp_ids_init(); uint32_t o = 0, spare = 0; int mine = 0, spares = 0;
+        for (int i = 0; i < 42; i++) { uint32_t p = lks_player(i), q = p && ld_u32(p + 344) == 1 ? ld_u32(p + 20) : 0; if (!q || !rp_ok(q)) continue;
+            uint32_t rc = rp_comp(q, RPI_RACER); if (rc && (int32_t)ld_u32(rc + 804) >= 0) { mine++; o = q; } else { spares++; spare = q; } }
+        obj = mine == 1 ? o : !mine && spares == 1 ? spare : 0; kart = obj ? rp_comp(obj, RPI_STATE) : 0; race = obj ? rp_comp(obj, RPI_RACER) : 0;
     }
     if (!obj || !kart || !race || ld_u8(race + 813)) { sp_value = -1; return; }   /* (over the line: the results come) */
-    float x = ld_f32(kart + 772), y = ld_f32(kart + 776), z = ld_f32(kart + 780), v = sqrtf(x * x + y * y + z * z);
-    if (!(v < 1000.f)) v = 0;
+    /* the way it went since the last step over the time that took, as the replays do: the kart's own number (+772) stops at 57 m/s */
+    uint32_t nd = rp_comp(obj, RPI_NODE); if (!nd) { sp_value = -1; return; }
+    static float p0[3]; static uint32_t p_of; static double pdt; float p[3], d = 0; for (int k = 0; k < 3; k++) { p[k] = ld_f32(nd + 0x110 + 4 * (uint32_t)k); d += (p[k] - p0[k]) * (p[k] - p0[k]); }
+    float v = p_of == obj && pdt > 0 ? sqrtf(d) / (float)pdt : 0; pdt = dt; p_of = obj; memcpy(p0, p, sizeof p);
+    if (!(v < 400.f)) v = shown;   /* (put back on the track) */
     shown += (v - shown) * (float)(1 - exp(-dt * 12)); since += dt;   /* a steady number: the last digit does not flicker */
     if (since < 0.066 && sp_value >= 0) { sp_at = plat_tick_ms32(); return; }
     since = 0; sp_value = (int32_t)(shown * (sp_unit() == 2 ? 2.23694f : 3.6f) + 0.5f); sp_at = plat_tick_ms32();
