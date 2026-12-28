@@ -8653,6 +8653,19 @@ static int lay_count;
  * again: test drives and races ran at double speed after it. Its destructor (0x359D74) does that now. */
 #include "replay.h"
 #include "speedo.h"
+/* The main thread works on the next frame while the render thread still draws the last one. Before the game unloads a mesh it
+ * waits for the render thread (0x7CCE9C), but not where it throws away parts of karts and characters: when a new look is put
+ * on (0x5D3C90, 0x5CBFA4, 0x5CD140, 0x458168; the player's own character on the way back from Track Studio) and in 0x4546F8,
+ * their shader settings. The render thread and its jobs then went on with memory that was already used for something else.
+ * Same wait there. Not one level up, in 0x5D49C8 and 0x2E4D80: those run all through a race without throwing anything away
+ * that is drawn, and each wait can take most of a frame.
+ * 0x155C0D0: the render thread's messages, +56 how many were sent, +60 how many are done. */
+void prehook_wait_draw(ctx_t *c) {
+    if (c->thread_id != 0 || ld_u32(0x155C0D0u + 56) == ld_u32(0x155C0D0u + 60)) return;
+    ctx_t t = *c; t.r[1] = (c->r[1] - 512) & ~(uint64_t)15;
+    call_guest(&t, 0x7CCE9Cu);
+}
+void prehook_wait_set(ctx_t *c) { if (c->r[3]) prehook_wait_draw(c); }
 #define FIXED_STEP 0x1478065u
 uint32_t fixed_step_on;   /* what 0x1B0B7C compares the byte with: equal = no fixed step there */
 void prehook_clock_step(ctx_t *c) {   /* 0x1B0B74(clock; f2 = this frame's time, also at +36) */

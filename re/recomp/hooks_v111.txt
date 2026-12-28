@@ -215,3 +215,9 @@ b64e28 prehook_height_field pre
 299a38 hook_crumb_progress native
 # the small block allocator: a free block that was written to (host.c)
 1d64e8 prehook_small_block pre
+# parts of karts and characters thrown away while the render thread draws them (host.c)
+5d3c90 prehook_wait_draw pre
+5cbfa4 prehook_wait_draw pre
+5cd140 prehook_wait_draw pre
+458168 prehook_wait_draw pre
+4546f8 prehook_wait_set pre
