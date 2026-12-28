@@ -160,7 +160,7 @@ karts and drivers with their own parts, paint and stickers, and the track's movi
 - Follow any racer from behind, from on board or from the trackside, look at the whole track from above, or fly the
   camera yourself (W A S D, Q and E, Shift to go faster, drag to look).
 - **Inputs** shows what the followed racer does: stick, gas, brake and buttons, and the last seconds as a graph. It works
-  for every racer; for other players online it shows what their game sends.
+  for every racer; for other players online, both of you need this version or newer.
 - The game keeps the last 10 races and clears older ones. **Save** keeps a race for good. Settings > Game > Record races
   changes the number or turns recording off. A race takes a few megabytes.
 - A replay is one file (`.mnrreplay` in the `replays` folder). To watch a friend's, use **Import** on the page; you both need the game's

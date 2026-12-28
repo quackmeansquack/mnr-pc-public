@@ -281,11 +281,17 @@ def main():
     if args.host_only: sys.exit(host_only(args, g))
     OUT = g['out'] + tg['suffix']
     os.makedirs(OUT, exist_ok=True)
-    if args.regen or not any(f.startswith('recomp_') for f in os.listdir(OUT)):
+    # again whenever the translator or the hook list changes: a new hook would silently be left out
+    ppu_stamp, ppu_hash = os.path.join(OUT, 'ppu2c.stamp'), hashlib.sha256()
+    for f in ('ppu2c.py', 'ppu_regs.py', g['hooks']):
+        with open(os.path.join(HERE, f), 'rb') as h: ppu_hash.update(h.read())
+    ppu_old = open(ppu_stamp).read().strip() if os.path.exists(ppu_stamp) else ''
+    if args.regen or ppu_old != ppu_hash.hexdigest() or not any(f.startswith('recomp_') for f in os.listdir(OUT)):
         print('[stage] translating the game code to C', flush=True)   # ([stage]/[compile] lines: the launcher's progress)
         env = dict(os.environ, MNR_HOOKS=os.path.join(HERE, g['hooks']))
         subprocess.run([sys.executable, '-I', os.path.join(HERE, 'ppu2c.py'), g['elf'], g['funcs'], OUT, '10000', g['text_hi']],
                        check=True, env=env)
+        with open(ppu_stamp, 'w') as f: f.write(ppu_hash.hexdigest())
     # SPU programs compiled ahead of time: again whenever spu2c.py changes (its output and table layout change with it,
     # and the launcher's update builds don't pass --spu)
     spu_stamp = os.path.join(OUT, 'spu2c.stamp')

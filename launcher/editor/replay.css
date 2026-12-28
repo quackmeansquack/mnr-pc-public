@@ -14,7 +14,7 @@
 #board b{font-variant-numeric:tabular-nums;text-align:right}#board i{width:9px;height:9px;border-radius:50%}#board .n{overflow:hidden;text-overflow:ellipsis}#board .g{color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums}#board .gone{opacity:.45}
 #pad{right:14px;bottom:122px;border-radius:10px;padding:12px 14px;width:358px}
 #pad .who{display:flex;justify-content:space-between;margin-bottom:9px}#pad .who span{color:var(--sub);font-variant-numeric:tabular-nums}
-#pad .ctl{display:flex;gap:14px;align-items:center}#stick{width:92px;height:92px;flex:none}
+#pnone{margin:0;color:var(--sub)}#pad.none .ctl,#pad.none #trace{display:none}#pad .ctl{display:flex;gap:14px;align-items:center}#stick{width:92px;height:92px;flex:none}
 .bars{display:flex;gap:9px}.bars div{width:26px;height:92px;position:relative;background:var(--bg);border:1px solid var(--line);border-radius:5px;overflow:hidden}.bars i{position:absolute;left:0;right:0;bottom:0;height:0;background:var(--good)}.bars #bbrake{background:var(--bad)}.bars span{position:absolute;left:0;right:0;bottom:4px;text-align:center;font-size:9.5px;color:var(--text);text-shadow:0 0 3px var(--bg)}.bars div:last-child span{font-size:8.5px}
 .keys{display:grid;grid-template-columns:1fr 1fr;gap:6px;flex:1}.keys span{border:1px solid var(--line);border-radius:5px;padding:5px 4px;text-align:center;color:var(--sub);background:var(--bg);font-size:12px}.keys span.on{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:600}
 #trace{width:100%;height:42px;margin-top:10px;display:block;background:var(--bg);border-radius:5px}

@@ -108,6 +108,10 @@ a59e0c prehook_game_printf pre
 481240 prehook_race_settings_copy pre
 # Online: the room's settings as the server sent them (NET_OBJECT_RACE_SETTINGS)
 4f5128 prehook_room_settings pre
+# Replays: what a rival does with the stick and the buttons, in the spare bits of the kart message (replay.h)
+5802c8 prehook_kart_net_out pre
+4fa704 prehook_net_unreliable pre
+5ab760 prehook_kart_net_in pre
 # Braking in a drift slows and tightens it (host.c): the pad, the physics step, the drift's state and forces
 5f3ff8 prehook_kart_pad pre
 80ac40 prehook_kart_step pre

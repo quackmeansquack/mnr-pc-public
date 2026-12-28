@@ -362,6 +362,46 @@ static void rp_close(void) {
 }
 static void rp_arm(const char *track) { rp_close(); rp.ended = 0; if (!rp_keep()) return; rp.armed = 1; snprintf(rp.track, sizeof rp.track, "%s", track ? track : ""); }
 static void rp_leave(void) { rp_close(); rp.armed = 0; }
+/* What the other players do. The game's own kart message (48 bytes, ten a second) has the kart's place, speed and
+   acceleration but not the stick or the buttons, so they go along in the lowest bits of the speed (2 of 16 each) and
+   the acceleration (5 of 16 each): far below what the game can show (0.01 m/s, 0.1 m/s2), and older versions just read
+   them as part of the number. Bit 15 of the flags at +38, always 0 in the game, says they are there. */
+enum { NI_DRIFT = 1, NI_BOOST = 2, NI_ITEM = 4, NI_SHIELD = 8, NI_TRIGGER = 16, NI_SWIPE = 32, NI_KNOWN = 1 << 25 };
+typedef struct { uint32_t kart, bits; int item, trigger; int64_t when; } ni_kart;
+static ni_kart ni_out[16], ni_in[16], *ni_cur;
+static ni_kart *ni_find(ni_kart *t, uint32_t kart, int make) {
+    ni_kart *old = t; for (int i = 0; i < 16; i++) { if (t[i].kart == kart) return &t[i]; if (t[i].when < old->when) old = &t[i]; }
+    if (!make) return NULL; memset(old, 0, sizeof *old); old->kart = kart; return old;
+}
+static inline int ni_step(uint32_t at, int top) { float v = ld_f32(at); return v > -8 && v < 8 ? (int)lrintf(fmaxf(-1, fminf(1, v)) * (float)top) : 0; }
+void prehook_kart_net_out(ctx_t *c) {   /* 0x5802C8 (component, ?, kart + 220): every frame, sends every tenth of a second */
+    uint32_t k = ARG32(2); ni_cur = NULL; if (!rp_ok(k)) return;
+    uint32_t in = k - 220 + 1240, b = 0; for (uint32_t i = 0; i < 16; i++) if (ld_u8(in + 0x10 + i)) b |= 1u << i;
+    ni_kart *n = ni_cur = ni_find(ni_out, k - 220, 1); n->when = plat_ticks();
+    /* item and trigger: held, or pressed for one frame and later released for one; a short press isn't lost between two messages */
+    n->item = b & 1 << 14 ? 0 : b & 1 ? 60 : n->item ? n->item - 1 : 0; n->trigger = b & 1 << 6 ? 0 : b & 1 << 4 ? 60 : n->trigger ? n->trigger - 1 : 0;
+    n->bits |= (b & 1 << 2 ? NI_DRIFT : 0) | (b & 1 << 1 ? NI_BOOST : 0) | (b & 1 << 3 || n->item ? NI_ITEM : 0) | (b & 1 << 15 ? NI_SHIELD : 0) | (b & 1 << 5 || n->trigger ? NI_TRIGGER : 0);
+    for (uint32_t i = 0x2C; i <= 0x34; i += 4) if (fabsf(ld_f32(in + i)) > .5f) n->bits |= NI_SWIPE;
+}
+void prehook_net_unreliable(ctx_t *c) {   /* 0x4FA704 (session, type, message, size) */
+    uint32_t m = ARG32(2); ni_kart *n = ni_cur; if (!n || ARG32(1) != 2 || ARG32(3) != 48 || !rp_ok(m & ~3u)) return;
+    uint32_t in = n->kart + 1240, v = (uint32_t)(ni_step(in + 8, 63) & 127) | (uint32_t)(ni_step(in + 4, 15) & 31) << 7 | (uint32_t)(ni_step(in, 3) & 7) << 12 | (n->bits & 63) << 15; n->bits = 0;
+    for (uint32_t i = 0; i < 3; i++) { uint32_t s = m + 16 + 2 * i, a = m + 22 + 2 * i; st_u16(a, (uint16_t)((ld_u16(a) & ~31u) | (v >> 5 * i & 31))); st_u16(s, (uint16_t)((ld_u16(s) & ~3u) | (v >> (15 + 2 * i) & 3))); }
+    st_u16(m + 38, (uint16_t)(ld_u16(m + 38) | 0x8000));
+}
+void prehook_kart_net_in(ctx_t *c) {   /* 0x5AB760 (KartNetMoverComponent, message) */
+    uint32_t q = ARG32(0), m = ARG32(1); if (!rp_ok(q) || m < 0x10000 || !(ld_u16(m + 38) & 0x8000)) return;
+    uint32_t kart = ld_u32(q + 136), v = 0;
+    for (uint32_t i = 0; i < 3; i++) { uint32_t s = m + 16 + 2 * i, a = m + 22 + 2 * i, x = ld_u16(a), y = ld_u16(s); v |= (x & 31) << 5 * i | (y & 3) << (15 + 2 * i); st_u16(a, (uint16_t)((x & ~31u) | 16)); st_u16(s, (uint16_t)((y & ~3u) | 2)); }
+    st_u16(m + 38, (uint16_t)(ld_u16(m + 38) & 0x7FFF)); if (!rp_ok(kart)) return;
+    ni_kart *n = ni_find(ni_in, kart, 1); n->bits = v; n->when = plat_ticks();
+}
+static void ni_read(uint32_t kart, int32_t *o) {   /* another player's: put where the recorder has everyone's */
+    const ni_kart *n = ni_find(ni_in, kart, 0); if (!n || plat_ticks() - n->when > plat_ticks_freq()) return;
+    uint32_t v = n->bits, b = v >> 15; int st = (int)(v & 127), gas = (int)(v >> 7 & 31), lean = (int)(v >> 12 & 7); if (st > 63) st -= 128; if (gas > 15) gas -= 32; if (lean > 3) lean -= 8;
+    o[8] = (int32_t)lrintf((float)st / .63f); o[9] = (int32_t)lrintf((float)gas / .15f); o[10] = (int32_t)lrintf((float)lean / .03f); o[11] = b & NI_SWIPE ? 100 : 0; o[12] = o[13] = 0;
+    o[14] = NI_KNOWN | (b & NI_DRIFT ? 1 << 2 : 0) | (b & NI_BOOST ? 1 << 1 : 0) | (b & NI_ITEM ? 1 << 3 : 0) | (b & NI_SHIELD ? 1 << 15 : 0) | (b & NI_TRIGGER ? 1 << 5 : 0);
+}
 static void rp_frame(void) {
     int64_t t0 = plat_ticks();
     if (rp.frames % 20 == 0) rp_racers();
@@ -383,6 +423,7 @@ static void rp_frame(void) {
             uint32_t bits = 0; for (uint32_t i = 0; i < 24; i++) if (ld_u8(in + 0x10 + i)) bits |= 1u << i;
             if (ld_u8(in + 0x38)) bits |= 1u << 24;
             o[14] = (int32_t)bits;
+            if (r->type != 1) ni_read(r->kart, o);
         }
         int at = RP_STATE;
         for (int i = 0; i < RP_NODES; i++, at += 8) rp_node(o + at, was + at, r->node[i], i ? r->node[0] : 0);
