@@ -58,7 +58,7 @@ public interface IUpdatePage { void CheckNow(); }
 public interface IShotPage { Task PrepareForShot(); }
 
 /// <summary>The sidebar entries.</summary>
-public enum NavPage { Play, Creations, Editor, Mods, Profiles, Settings, Updates, Setup }
+public enum NavPage { Play, Creations, Editor, Replays, Mods, Profiles, Settings, Updates, Setup }
 
 /// <summary>The launcher's main window: sidebar navigation, shared settings, and the update notice. How pages plug in:
 /// see the comment above.</summary>
@@ -234,6 +234,12 @@ public partial class MainWindow : Window
             p.Editing += on => SlimSidebar(on && NavEditor.IsChecked == true);
             return p;
         },
+        [NavReplays] = () =>
+        {
+            var p = new ReplaysPage(shot);
+            p.Watching += on => SlimSidebar(on && NavReplays.IsChecked == true);
+            return p;
+        },
         // ---- 5.3b-3
         [NavMods] = () => new ModsPage(),
         // ---- 5.3b-3
@@ -281,7 +287,7 @@ public partial class MainWindow : Window
 
     RadioButton Button_(NavPage p) => p switch
     {
-        NavPage.Play => NavPlay, NavPage.Creations => NavCreations, NavPage.Editor => NavEditor, NavPage.Mods => NavMods, NavPage.Profiles => NavProfiles,
+        NavPage.Play => NavPlay, NavPage.Creations => NavCreations, NavPage.Editor => NavEditor, NavPage.Replays => NavReplays, NavPage.Mods => NavMods, NavPage.Profiles => NavProfiles,
         NavPage.Settings => NavSettings, NavPage.Updates => NavUpdate, _ => NavSetup,
     };
 

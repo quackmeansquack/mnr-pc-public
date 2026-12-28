@@ -1,0 +1,203 @@
+// The replay viewer: a recorded race on its own track, with the real karts, drivers and objects.
+import { makeGL } from './gl.js';
+import { Game } from './game.js';
+import { Scene } from './scene.js';
+import * as M from './doc.js';
+import * as K from './track.js';
+import { World, LAUNCHER, sky } from './world.js';
+import { Replay, STATE, NSTATE, PROP } from './replay.js';
+import { Res, Cars, seen } from './cars.js';
+
+const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
+const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';'), post = (p, o) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o || {}) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; });
+const file = new URLSearchParams(location.search).get('file') || '', C = {}, NODE = NSTATE, HUES = ['#ffb300', '#3fa7ff', '#ff5d5d', '#57d168', '#c77dff', '#ff8f3f', '#3fd8d0', '#ff6fb5', '#b8d43a', '#8f9bff', '#e0c08a', '#7fd0ff'];
+const S = window.replay = { t: 0, on: false, speed: 1, who: 0, cam: 'chase', names: true, pad: false, yaw: 0, pit: .19, dist: 4.4, free: null, zoom: 1 };
+let Q, gl, scene, world, cars, res, dirty = true, last = 0, sets = [], ends = null, PM = null, cam = null;
+
+// ---- start ----
+const say = s => $('#bootmsg').textContent = s;
+const fail = e => { console.error(e); $('#boot').hidden = false; say(e.message || String(e)); $('#bootback').hidden = false; };
+const leave = () => post('/api/replay/close').catch(() => { }); $('#back').onclick = $('#bootback').onclick = leave;
+function colours(name) { const t = LAUNCHER.find(t => t[0] === name) || LAUNCHER[0], v = t[2].split(' '), r = document.documentElement.style; 'bg panel hi line text sub acc on acc2'.split(' ').forEach((k, i) => { r.setProperty('--' + k, v[i]); C[k] = v[i]; }); Object.assign(C, t[1] ? { good: '#2e8b57', bad: '#c23b2c' } : { good: '#4cc38a', bad: '#ef6a5b' }); r.setProperty('--good', C.good); r.setProperty('--bad', C.bad); r.colorScheme = t[1] ? 'light' : 'dark'; }
+
+(async () => {
+  try {
+    const game = new Game(), [b] = await Promise.all([fetch('/api/replay?file=' + encodeURIComponent(file)).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The replay could not be read.'); return r.arrayBuffer(); }), game.load(say)]);
+    colours(game.info.theme); S.mph = game.info.mph === true; say('Reading the race'); Q = await Replay.open(b, k => say(`Reading the race, ${round(k * 100)}%`));
+    gl = makeGL($('#cv')); if (!gl) throw new Error('The 3D view needs WebGL 2. Update your graphics driver.'); size();
+    say('Building the track'); await new Promise(r => setTimeout(r, 30)); scene = new Scene(game, gl, () => { dirty = true; if (scene.again && world && !scene.busy) { scene.again = false; world.cover(); } }); scene.lift = .012; res = new Res(gl);
+    let info = null; if (Q.track) try { info = Q.cmd ? K.readInfo(Q.cmd) : null; const D = M.fromTrack(K.read(Q.track), game.pieces, info || {}); D.name = info?.name || 'Track'; world = new World(game, gl, scene, D); world.build(); } catch (e) { console.warn('track', e); }
+    Object.assign(S, { Q, gl, scene, world, spot }); S.D = world?.D; $('#title').textContent = tidy(info?.name) || (Q.info.track ? 'Track ' + Q.info.track : 'Race'); const d = new Date(Q.info.date); $('#about').textContent = [info?.creator && 'by ' + info.creator, Q.info.extreme && 'Extreme', Q.info.online && 'online', isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })].filter(Boolean).join(', '); document.title = $('#title').textContent;
+    say('Loading karts and drivers'); S.cars = cars = new Cars(gl, res, Q); cars.load().then(() => dirty = true); prepare(); await props();
+    if (/[\\/]saved[\\/]|^saved/.test(file)) saved();
+    S.who = Math.max(0, Q.racers.findIndex(r => r?.type === 1)); S.t = Q.start; ui(); $('#boot').hidden = true; S.on = true; last = performance.now(); requestAnimationFrame(tick); addEventListener('resize', () => { size(); dirty = true; });
+  } catch (e) { fail(e); }
+})();
+function size() { const r = min(2, devicePixelRatio || 1); for (const c of [$('#cv'), $('#ov')]) { c.width = round(innerWidth * r); c.height = round(innerHeight * r); } S.r = r; }
+
+// ---- what is known of the whole race before it is shown ----
+const at = (i, s) => Q.sum.at[i][s], X = 1 / 4096;
+/** Where a racer is at any time, from the frames' own numbers: view axes, turn of the kart, or null. */
+function spot(s, t) {
+  const i = Q.index(t), j = min(i + 1, Q.sum.n - 1), a = at(i, s), b = at(j, s); if (!a || !a[0]) return null; let k = j > i ? clamp((t - Q.sum.t[i]) / (Q.sum.t[j] - Q.sum.t[i] || 1), 0, 1) : 0, c = b && b[0] ? b : a; if (abs(a[NODE] - c[NODE]) + abs(a[NODE + 1] - c[NODE + 1]) > 4096 * 6) k = 0;
+  const q = n => lerp(a[NODE + n], c[NODE + n], k); let x = q(3), y = q(4), z = q(5), w = q(6); const l = hypot(x, y, z, w) || 1; x /= l; y /= l; z /= l; w /= l;
+  return { x: q(0) * X, y: q(2) * X, z: -q(1) * X, f: [1 - 2 * (y * y + z * z), 2 * (x * z - y * w), -2 * (x * y + z * w)], u: [2 * (x * z + y * w), 1 - 2 * (x * x + y * y), -2 * (y * z - x * w)], v: a };
+}
+function prepare() {
+  const T = Q.sum.t, n = Q.sum.n; S.laps = []; S.best = [];
+  S.way = Q.racers.map((r, s) => { const w = new Float32Array(n); let d = 0; for (let i = 1; i < n; i++) { const a = at(i - 1, s), b = at(i, s); if (a && b && a[0] && b[0]) { const e = hypot(a[NODE] - b[NODE], a[NODE + 1] - b[NODE + 1], a[NODE + 2] - b[NODE + 2]) * X; if (e < 6) d += e; } w[i] = d; } return w; });
+  S.speedOf = (s, t) => { const i = Q.index(t), a = max(0, i - 6), b = min(n - 1, i + 6); return b > a ? (S.way[s][b] - S.way[s][a]) / (T[b] - T[a] || 1) : 0; };
+  Q.racers.forEach((r, s) => { const l = []; let was = null; for (let i = 0; i < n; i++) { const a = at(i, s); if (!a || !a[0]) continue; if (was !== null && a[STATE.last] !== was && a[STATE.last] > 0) l.push({ t: T[i], ms: a[STATE.last] }); was = a[STATE.last]; } S.laps.push(l); });
+  S.go = 0; for (let i = 0; i < n; i++) if (Q.sum.at[i].some(a => a && a[STATE.time] > 0)) { S.go = T[i]; break; }
+  S.done = Q.racers.map((r, s) => { let t = 0; for (let i = n - 1; i >= 0; i--) { const a = at(i, s); if (!a || !a[0]) continue; if (!a[STATE.done]) break; t = T[i]; } return t; });   // (it also blinks at the end of each lap)
+}
+
+// ---- the track's objects, where they were in the race ----
+async function props() {
+  const by = new Map(); Q.props.forEach((p, i) => { const k = p.id + (Q.moves.has(i) ? 'm' : ''); (by.get(k) || by.set(k, { id: p.id, moves: Q.moves.has(i), l: [] }).get(k)).l.push(i); }); let left = by.size, all = by.size; S.missing = []; const jobs = [];
+  for (const g of by.values()) jobs.push((async () => {
+    const m = await res.model(g.id); if (!m) { S.missing.push(g.id); return; }
+    m.done ||= Promise.all(m.meshes.map(async x => { const c = x.textures.find(t => t.slot === 0xdce06689)?.id, t = c && await res.picture(c); if (c && !t && x.textures.some(t => t.slot === 0x19410f73)) return null; return gl.mesh(x, t?.t, /_trans/i.test(x.material) ? -2 : t ? t.cut : 0); })).then(l => l.filter(Boolean));
+    const e = { key: 'p' + g.id + (g.moves ? 'm' : ''), meshes: await m.done, l: g.l, moves: g.moves, mats: new Float32Array(12 * g.l.length) }; if (!e.meshes.length) return; sets.push(e); if (!g.moves) stand(e, i => Q.props[i].first); dirty = true;
+  })().finally(() => { left--; if (all > 40) say(`Loading the track's objects, ${all - left} of ${all}`); }));
+  await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 6000))]); Promise.all(jobs).then(() => dirty = true);
+}
+const R12 = new Float32Array(12);
+function row(o, at, v, a, w, b, k) { // (13 numbers: three rows of the turn and size, the place, whether it is shown)
+  const g = i => (v[a + i] + (w[b + i] - v[a + i]) * k); for (let r = 0; r < 3; r++) { R12[4 * r] = g(r) / 16384; R12[4 * r + 1] = g(3 + r) / 16384; R12[4 * r + 2] = g(6 + r) / 16384; R12[4 * r + 3] = g(9 + r) / 4096; } seen(o, at, R12);
+}
+function stand(e, of) { let n = 0; for (const i of e.l) { const v = of(i); if (!v || !v[12]) continue; row(e.mats, 12 * n++, v, 0, v, 0, 0); } gl.put(e.key, e.meshes, e.mats.subarray(0, 12 * n)); }
+function move(a, b, k) {
+  const A = a.block, B = b.block, ia = A.where ||= new Map(A.moving.map((m, i) => [m, i])), ib = B.where ||= new Map(B.moving.map((m, i) => [m, i])), na = A.moving.length * PROP, nb = B.moving.length * PROP;
+  for (const e of sets) { if (!e.moves) continue; let n = 0; for (const i of e.l) { const x = ia.get(i), y = ib.get(i); let v = A.props, p = x * PROP + a.f * na, w = B.props, q = y * PROP + b.f * nb; if (x === undefined) { v = rest(a, i); p = 0; } if (y === undefined || B !== A && x === undefined) { w = v; q = p; }
+    if (!v[p + 12]) continue; let h = k; if (abs(v[p + 9] - w[q + 9]) + abs(v[p + 10] - w[q + 10]) + abs(v[p + 11] - w[q + 11]) > 4096 * 8) h = 0; row(e.mats, 12 * n++, v, p, w, q, h); } gl.put(e.key, e.meshes, e.mats.subarray(0, 12 * n)); }
+}
+/** Where an object that hasn't moved so far stands. (Once it has, every later part of the file has it.) */
+const rest = (a, i) => Q.props[i].first;
+
+// ---- cameras (each from the time alone, so jumping about gives the same picture) ----
+const under = (x, z) => world ? world.floor(x, z) : -1e4, ground = (x, z) => world ? world.land.at(x, z) : -1e4;
+function mean(s, t, back, ahead, n = 9) { const p = { x: 0, y: 0, z: 0, f: [0, 0, 0] }, now = spot(s, t); let c = 0; if (!now) return null; for (let i = 0; i < n; i++) { const q = spot(s, clamp(t - back + (back + ahead) * i / (n - 1), Q.start, Q.end)); if (!q || hypot(q.x - now.x, q.z - now.z) > 60 * (back + ahead) + 3) continue; c++; p.x += q.x; p.y += q.y; p.z += q.z; for (let k = 0; k < 3; k++) p.f[k] += q.f[k]; } if (!c) return now; p.x /= c; p.y /= c; p.z /= c; const l = hypot(...p.f) || 1; p.f = p.f.map(v => v / l); return p; }
+const sides = new Map();
+/** A place beside the track for one stretch of a racer's way. */
+function stand_(s, n) {
+  const key = s + ':' + n; let c = sides.get(key); if (c) return c; const w = S.way[s], want = (n + .5) * 62; let l = 0, h = w.length - 1; while (l < h) { const m = l + h >> 1; w[m] < want ? l = m + 1 : h = m; } const T = Q.sum.t, p = spot(s, T[l]) || spot(s, Q.start), pts = [-34, -20, -8, 0, 8, 20, 34].map(d => { let i = l; const step = d < 0 ? -1 : 1; while (i > 0 && i < w.length - 1 && abs(w[i] - w[l]) < abs(d)) i += step; return spot(s, T[i]); }).filter(Boolean); let best = null;
+  for (const side of n % 2 ? [1, -1] : [-1, 1]) for (const out of [7, 11, 16]) for (const up of [1.4, 3.2, 7]) {
+    const fl = hypot(p.f[0], p.f[2]) || 1, x = p.x - p.f[2] / fl * side * out, z = p.z + p.f[0] / fl * side * out, y = max(under(x, z), p.y - 3) + up; let seen_ = 0; if (y - p.y > 22) continue; for (const q of pts) { let ok = 1; for (let k = .1; k < .95; k += .1) if (ground(lerp(x, q.x, k), lerp(z, q.z, k)) > lerp(y, q.y + 1, k) + .1) { ok = 0; break; } seen_ += ok; } const v = seen_ * 10 - out * .12 - abs(up - 3) * .5 + (side === (n % 2 ? 1 : -1) ? 1 : 0); if (!best || v > best.v) best = { v, e: [x, y, z] };
+  } c = best || { e: [p.x, p.y + 6, p.z] }; sides.set(key, c); return c;
+}
+function look(t) {
+  const s = S.who, p = spot(s, t) || Q.racers.map((_, i) => spot(i, t)).find(Boolean), far = 9000; if (!p) return cam || { e: [0, 60, 90], t: [0, 0, 0], fov: .9, near: .3, far, sr: 90 }; const base = { fov: .95, near: .1, far, sr: 38, st: [p.x, p.y, p.z] };
+  if (S.cam === 'free') { const f = S.free; return { ...base, e: f.e, t: [f.e[0] - sin(f.yaw) * cos(f.pit), f.e[1] + sin(f.pit), f.e[2] - cos(f.yaw) * cos(f.pit)], fov: f.fov, sr: 110, st: [f.e[0] - sin(f.yaw) * 70, p.y, f.e[2] - cos(f.yaw) * 70] }; }
+  if (S.cam === 'side') { const c = stand_(s, floor(S.way[s][Q.index(t)] / 62)), q = mean(s, t, .12, .18) || p, d = hypot(q.x - c.e[0], q.y - c.e[1], q.z - c.e[2]); return { ...base, e: c.e, t: [q.x, q.y + .45, q.z], fov: clamp(2 * Math.atan(3.3 / max(d, 3)) / S.zoom, .09, 1.15), sr: 55 }; }
+  if (S.cam === 'driver') { const u = p.u, f = p.f, e = [0, 1, 2].map(i => [p.x, p.y, p.z][i] + u[i] * .98 - f[i] * .3); return { ...base, e, t: e.map((v, i) => v + f[i] * 6 - u[i] * 1.5), fov: 1.15 / S.zoom, near: .06 }; }
+  if (S.cam === 'map') { const L = S.D ? S.D.size / 2 : 500, b = S.bounds ||= bounds(), w = innerWidth, h = innerHeight - 120, d = max(b.d / h * innerHeight, b.w / w * innerHeight) * .56 / S.zoom, c = S.zoom > 1.3 ? [p.x, p.z] : [b.x, b.z]; return { ...base, e: [c[0], b.y + d / Math.tan(.3), c[1] + .01], t: [c[0], b.y, c[1]], fov: .6, near: 5, far: 14000, sr: L, st: [c[0], b.y, c[1]] }; }
+  const q = mean(s, t, .42, .06), a = atan2(q.f[0], q.f[2]) + S.yaw, y = lerp(p.y, q.y, .75), d = S.dist, e = [p.x - sin(a) * cos(S.pit) * d, y + .55 + sin(S.pit) * d, p.z - cos(a) * cos(S.pit) * d]; e[1] = max(e[1], under(e[0], e[2]) < y + 5 ? under(e[0], e[2]) + .5 : -1e4, ground(e[0], e[2]) < y + 6 ? ground(e[0], e[2]) + .4 : -1e4); return { ...base, e, t: [p.x + sin(a) * .8, y + .6 - .07 * d, p.z + cos(a) * .8] };
+}
+function bounds() { let a = 1e9, b = -1e9, c = 1e9, d = -1e9, y = 0, n = 0; for (let i = 0; i < Q.sum.n; i += 30) for (const v of Q.sum.at[i]) if (v && v[0]) { const x = v[NODE] * X, z = -v[NODE + 1] * X; a = min(a, x); b = max(b, x); c = min(c, z); d = max(d, z); y += v[NODE + 2] * X; n++; } return { x: (a + b) / 2, z: (c + d) / 2, w: b - a + 60, d: d - c + 60, y: y / max(1, n) }; }
+const cut = c => { S.cam = c; S.zoom = 1; if (c === 'free') { const k = cam || look(S.t), d = k.t.map((v, i) => v - k.e[i]), l = hypot(...d); S.free = { e: k.e.slice(), yaw: atan2(-d[0], -d[2]), pit: Math.asin(d[1] / l), fov: clamp(k.fov, .5, 1.1) }; } dirty = true; ui(); };
+
+// ---- flames, sparks, smoke and marks, from what the game said the kart was doing ----
+const rnd = n => { let x = Math.imul(n ^ n >>> 15, 0x2c1b3c6d); x = Math.imul(x ^ x >>> 12, 0x297a2d39); return ((x ^ x >>> 15) >>> 0) / 4294967296; };
+function effects(t) {
+  const fire = [], smoke = [], marks = [], T = Q.sum.t, e = cam.e, HZ = 90;
+  Q.racers.forEach((r, s) => {
+    const p = spot(s, t); if (!p) return; const near = hypot(p.x - e[0], p.y - e[1], p.z - e[2]) * cam.fov; if (near > 110) return; const wheels = cars.cars[s]?.nodes, rear = wheels && cars.cars[s].on;
+    const back = rear ? [wheels[4], wheels[5]].map(m => { const a = [m[3] - p.x, m[11] - p.y, -m[7] - p.z], f = a[0] * p.f[0] + a[1] * p.f[1] + a[2] * p.f[2], u = a[0] * p.u[0] + a[1] * p.u[1] + a[2] * p.u[2], q = cross(p.f, p.u); return [a[0] * q[0] + a[1] * q[1] + a[2] * q[2], f, u]; }) : [[-.35, -.46, 0], [.35, -.46, 0]];
+    const from = (q, l) => { const x = cross(q.f, q.u); return [0, 1, 2].map(i => [q.x, q.y, q.z][i] + x[i] * l[0] + q.f[i] * l[1] + q.u[i] * l[2]); };
+    const n1 = floor(t * HZ); for (let n = n1; n > n1 - HZ * .9; n--) {
+      const u = n / HZ, age = t - u, i = Q.index(u); if (u < Q.start) break; const a = at(i, s); if (!a || !a[0]) continue; const g = a[STATE.flags]; if (!g) continue; const q = spot(s, u); if (!q) continue; const h = n * 64 + s * 7919;
+      if (g & 2 && age < .22) for (const x of [-.28, .28]) { const c = from(q, [x * .45 + (rnd(h) - .5) * .05, back[0][1] - .12 - age * 3.2, .2 + (rnd(h + 1) - .5) * .04]), k = 1 - age / .22; fire.push(...c, .05 + .1 * k, 1.1 * k, (.35 + .5 * k * k) * k, .5 * k * k * k, .85 * k); }
+      if (g & 1) { for (const [j, w] of back.entries()) { if (rnd(h + 9 * j) < .5 && age < .34) { const v = [(rnd(h + 2 + j) - .5) * 2.4, -1.5 - rnd(h + 3 + j) * 2.5, 1.1 + rnd(h + 4 + j) * 1.8], c = from(q, [w[0] + v[0] * .6 * age, w[1] + v[1] * .6 * age, w[2] - .12 + v[2] * .7 * age - 4.9 * age * age]), k = 1 - age / .34; fire.push(...c, .01 + .016 * k, 1 * k, .72 * k, .3 * k, k); } if (n % 5 === j) { const c = from(q, [w[0] + (rnd(h + 6) - .5) * .3, w[1] - .1 - age * .5, w[2] - .05 + age * .45]), k = 1 - age / .9; smoke.push(...c, .1 + age * .6, .5 * .17 * k, .5 * .17 * k, .52 * .17 * k, .17 * k); } } }
+      if (g & 12 && age < .4) for (let j = 0; j < 2; j++) { const v = [(rnd(h + 11 + j) - .5) * 6, (rnd(h + 13 + j) - .2) * 4, rnd(h + 15 + j) * 3.4], c = from(q, [v[0] * .6 * age + (g & 8 ? 0 : .3), .55 + v[1] * .6 * age, .2 + v[2] * .6 * age - 4.9 * age * age]), k = 1 - age / .4; fire.push(...c, .01 + .018 * k, 1.1 * k, .85 * k, .5 * k, k); }
+    }
+    // tyre marks of the last seconds
+    if (near < 80) { const end = Q.index(t); for (const w of back) { let was = null; for (let i = max(0, Q.index(t - 9)); i <= end; i += i > end - 6 ? 1 : 3) { const a = at(i, s); if (!a || !(a[STATE.flags] & 1)) { was = null; continue; } const q = spot(s, T[i]); if (!q) { was = null; continue; } const c = from(q, [w[0], w[1], w[2] - .15]), x = cross(q.f, q.u), k = min(1, (9 - (t - T[i])) / 3), now = [c.map((v, j) => v - x[j] * .045), c.map((v, j) => v + x[j] * .045), k]; if (was && hypot(c[0] - was[3][0], c[2] - was[3][2]) < 5) marks.push(...was[0], was[2], ...was[1], was[2], ...now[0], k, ...was[1], was[2], ...now[1], k, ...now[0], k); was = [...now, c]; } } }
+  });
+  gl.fire = new Float32Array(fire); gl.smoke = new Float32Array(smoke); gl.marks = new Float32Array(marks);
+}
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+// ---- drawing ----
+let busy = false, tickUi = 0; S.redraw = () => { dirty = true; };
+async function tick(now) {
+  requestAnimationFrame(tick); const dt = min(.1, (now - last) / 1000); last = now; if (S.on) { S.t += dt * S.speed; if (S.t >= Q.end) { S.t = Q.end; S.on = false; ui(); } dirty = true; } if (S.cam === 'free' && fly(dt)) dirty = true; if (!dirty || busy) return; busy = true; dirty = false;
+  try { await draw(S.t); if (now - tickUi > 90 || !S.on) { tickUi = now; live(); } } catch (e) { console.error(e); } busy = false;
+}
+async function draw(t) {
+  const { a, b, k } = await Q.around(t); cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = look(t); effects(t); const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
+  if (S.cam === 'map') o.fog = null; PM = gl.draw(cam, { ...o, small: S.cam !== 'map', grid: 0, lim: world ? world.D.size / 2 : 1e9 }).P; over(t);
+}
+/** Names over the karts; everybody as a dot on the map. */
+function over(t) {
+  const c = $('#ov'), x = c.getContext('2d'), r = S.r; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); const map = S.cam === 'map'; if (!S.names && !map) return; x.setTransform(r, 0, 0, r, 0, 0); x.font = '600 13px "Segoe UI",system-ui,sans-serif'; x.textBaseline = 'middle'; const l = [];
+  Q.racers.forEach((q, s) => { if (s === S.who && !map && (S.cam === 'driver' || S.cam === 'chase')) return; const p = spot(s, t); if (!p) return; const y = p.y + (map ? 0 : 1.35), w = PM[3] * p.x + PM[7] * y + PM[11] * p.z + PM[15]; if (w < 1) return; const d = hypot(p.x - cam.e[0], p.y - cam.e[1], p.z - cam.e[2]) * cam.fov; if (!map && d > 240) return; l.push({ s, q, d, px: (PM[0] * p.x + PM[4] * y + PM[8] * p.z + PM[12]) / w * innerWidth / 2 + innerWidth / 2, py: innerHeight / 2 - (PM[1] * p.x + PM[5] * y + PM[9] * p.z + PM[13]) / w * innerHeight / 2, v: p.v }); });
+  l.sort((a, b) => b.d - a.d); for (const n of l) { const on = n.s === S.who, text = map && !S.names ? '' : `${n.v[STATE.place] || ''}  ${name(n.q)}`.trim(), w = x.measureText(text).width; x.globalAlpha = map ? 1 : clamp((240 - n.d) / 90, .15, 1) * .95; if (map) { x.beginPath(); x.arc(n.px, n.py, on ? 8 : 6, 0, 7); x.fillStyle = HUES[n.s % HUES.length]; x.fill(); x.lineWidth = 2; x.strokeStyle = on ? '#fff' : '#111'; x.stroke(); if (!text) continue; n.px += 14 + w / 2; }
+    x.fillStyle = 'rgba(12,12,14,.68)'; x.beginPath(); x.roundRect(n.px - w / 2 - 13, n.py - 11, w + 21, 22, 5); x.fill(); x.fillStyle = HUES[n.s % HUES.length]; x.fillRect(n.px - w / 2 - 9, n.py - 6, 3, 12); x.fillStyle = '#fff'; x.fillText(text, n.px - w / 2 - 1, n.py + .5); } x.globalAlpha = 1;
+}
+const tidy = s => /^T\d+_/.test(s || '') ? s.replace(/^T\d+_/, '').replace(/_/g, ' ').replace(/([a-z])(?=[A-Z\d])/g, '$1 ') : s;   // (the game's own tracks: T1_ModCircuit)
+const name = r => r?.name || 'Racer', clock = v => { const s = max(0, v); return `${floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}`; };
+
+// ---- the panels ----
+const PLAY = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M7 4l13 8-13 8z"/></svg>', PAUSE = '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>', CAMS = [['chase', 'Follow', '1'], ['driver', 'On board', '2'], ['side', 'Trackside', '3'], ['map', 'Map', '4'], ['free', 'Free', '5']], SPEEDS = [.1, .25, .5, 1, 2];
+/** The game's buttons as it keeps them for every kart: held, or pressed for one frame and later released for one. */
+const KEYS = [['Drift', 1 << 2], ['Boost', 1 << 1], ['Item', 1 << 3, 1, 1 << 14], ['Shield', 1 << 15], ['Trigger', 1 << 5, 1 << 4, 1 << 6], ['Sideswipe']];
+function down(i, s, [, hold, press, up]) {
+  const v = at(i, s); if (!v || !v[0]) return false; if (!hold) { for (let j = i; j >= 0 && Q.sum.t[i] - Q.sum.t[j] < .15; j--) { const a = at(j, s); if (a && (abs(a[STATE.spinX]) > 50 || abs(a[STATE.spinY]) > 50 || abs(a[STATE.spinZ]) > 50)) return true; } return false; }
+  if (v[STATE.buttons] & hold) return true; if (!press) return false; for (let j = i; j >= 0 && Q.sum.t[i] - Q.sum.t[j] < 1; j--) { const b = at(j, s)?.[STATE.buttons] || 0; if (b & up && Q.sum.t[i] - Q.sum.t[j] > .12) return false; if (b & press) return true; } return false;
+}
+function ui() {
+  $('#play').innerHTML = S.on ? PAUSE : PLAY; $('#play').setAttribute('aria-label', S.on ? 'Pause' : 'Play');
+  $('#speeds').innerHTML = SPEEDS.map(v => `<button data-v="${v}" class="${v === S.speed ? 'on' : ''}" aria-pressed="${v === S.speed}">${v}x</button>`).join(''); $('#cams').innerHTML = CAMS.map(([k, n, h]) => `<button data-v="${k}" class="${k === S.cam ? 'on' : ''}" aria-pressed="${k === S.cam}" title="${n} (${h})">${n}</button>`).join('');
+  $('#tnames').classList.toggle('on', S.names); $('#tpad').classList.toggle('on', S.pad); $('#tnames').setAttribute('aria-pressed', S.names); $('#tpad').setAttribute('aria-pressed', S.pad); $('#pad').hidden = !S.pad; $('#keys').innerHTML = KEYS.map(([n]) => `<span>${n}</span>`).join(''); if (Q) live(); dirty = true;
+}
+$('#speeds').onclick = e => { const v = e.target.dataset.v; if (v) { S.speed = +v; ui(); } }; $('#cams').onclick = e => { const v = e.target.dataset.v; if (v) cut(v); };
+$('#tnames').onclick = () => { S.names = !S.names; ui(); }; $('#tpad').onclick = () => { S.pad = !S.pad; ui(); };
+const go = t => { S.t = clamp(t, Q.start, Q.end); dirty = true; }, play = () => { if (!S.on && S.t >= Q.end - .01) S.t = Q.start; S.on = !S.on; ui(); }, step = d => { S.on = false; go(Q.sum.t[clamp(Q.index(S.t + 1e-6) + d, 0, Q.sum.n - 1)]); ui(); };
+$('#play').onclick = play; $('#b5').onclick = () => go(S.t - 5); $('#f5').onclick = () => go(S.t + 5); $('#bf').onclick = () => step(-1); $('#ff').onclick = () => step(1);
+const saved = () => { const b = $('#save'); b.textContent = 'Saved'; b.disabled = true; }; $('#save').onclick = async () => { try { await post('/api/replay/save', { file }); saved(); note('Saved. It stays in your list until you delete it.'); } catch (e) { note(e.message); } };
+let noteT; const note = s => { const n = $('#note'); n.textContent = s; n.hidden = false; clearTimeout(noteT); noteT = setTimeout(() => n.hidden = true, 4000); };
+const bare = on => { document.body.classList.toggle('bare', on); if (on) note('Press H to bring the controls back.'); }; $('#hide').onclick = () => bare(true);
+/** How far behind the racer in front of all others somebody is, in seconds. */
+function behind(s, lead, i) { if (s === lead) return 0; const want = at(i, s)?.[STATE.progress]; if (!want) return null; let l = 0, h = i; while (l < h) { const m = l + h >> 1; (at(m, lead)?.[STATE.progress] || 0) < want ? l = m + 1 : h = m; } return Q.sum.t[i] - Q.sum.t[l]; }
+let boardKey = '';
+function live() {
+  const i = Q.index(S.t), l = Q.racers.map((r, s) => ({ r, s, v: at(i, s) })).filter(o => o.r).sort((a, b) => (a.v?.[STATE.place] || 99) - (b.v?.[STATE.place] || 99) || a.s - b.s), lead = l[0]?.s;
+  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] || ''}</b><i style="background:${HUES[s % HUES.length]}"></i><span class="n">${esc(name(r))}</span><span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
+  $('#clock').innerHTML = `${clock(max(0, S.t - S.go))} <span>/ ${clock(Q.end - S.go)}</span>`; line(); if (S.pad) pad(i);
+}
+$('#board').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (b) { S.who = +b.dataset.s; dirty = true; live(); } }); $('#board').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !e.detail) { S.who = +b.dataset.s; dirty = true; live(); } });
+
+// the line of time: laps, and where the followed racer drifted, boosted and hit something
+const tl = $('#tl'); let strip = null;
+function line() {
+  const r = tl.getBoundingClientRect(), k = S.r, w = round(r.width * k), h = round(r.height * k); if (!w) return; if (tl.width !== w || tl.height !== h) { tl.width = w; tl.height = h; strip = null; } const x = tl.getContext('2d'), P = t => (t - Q.start) / (Q.end - Q.start || 1) * w;
+  if (!strip || strip.who !== S.who || strip.c.width !== w) {
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const y = c.getContext('2d'); y.fillStyle = C.line; y.fillRect(0, h * .46, w, h * .3); const n = Q.sum.n; let a = 0; for (let i = 1; i <= n; i++) { const g = j => { const v = at(min(j, n - 1), S.who), f = v ? v[STATE.flags] : 0; return f & 8 ? 3 : f & 2 ? 2 : f & 1 ? 1 : 0; }; if (i < n && g(i) === g(a)) continue; const v = g(a); if (v) { y.fillStyle = [0, C.acc2, C.good, C.bad][v]; y.globalAlpha = v === 1 ? .55 : 1; y.fillRect(P(Q.sum.t[a]), h * .46, max(k, P(Q.sum.t[min(i, n - 1)]) - P(Q.sum.t[a])), h * .3); y.globalAlpha = 1; } a = i; }
+    y.font = `${11 * k}px "Segoe UI",sans-serif`; y.textBaseline = 'top'; y.fillStyle = C.sub; const l = S.laps[S.who] || []; let from = S.go; const mark = (t, s) => { y.fillStyle = C.text; y.fillRect(P(t) - k / 2, h * .36, k, h * .46); y.fillStyle = C.sub; if (s) y.fillText(s, P(t) + 4 * k, 1); }; l.forEach((q, i) => { mark(from, `Lap ${i + 1}  ${clock(q.ms / 1000)}`); from = q.t; }); const f = S.done[S.who]; if (f && from >= f - .5) mark(from, `Finish  ${clock(f - S.go)}`); else { mark(from, from > Q.end - 12 && l.length ? '' : `Lap ${l.length + 1}`); if (f) mark(f, `Finish  ${clock(f - S.go)}`); } strip = { c, who: S.who };
+  }
+  x.clearRect(0, 0, w, h); x.drawImage(strip.c, 0, 0); const p = P(S.t); x.fillStyle = C.acc; x.globalAlpha = .28; x.fillRect(0, h * .46, p, h * .3); x.globalAlpha = 1; x.fillRect(p - 1.5 * k, h * .34, 3 * k, h * .54); x.beginPath(); x.arc(p, h * .61, 6.5 * k, 0, 7); x.fill();
+  tl.setAttribute('aria-valuemin', 0); tl.setAttribute('aria-valuemax', round(Q.end - Q.start)); tl.setAttribute('aria-valuenow', round(S.t - Q.start)); tl.setAttribute('aria-valuetext', clock(S.t - S.go));
+}
+{ let was = false; const to = e => { const r = tl.getBoundingClientRect(); go(Q.start + clamp((e.clientX - r.left) / r.width, 0, 1) * (Q.end - Q.start)); }; tl.addEventListener('pointerdown', e => { if (e.button) return; tl.setPointerCapture(e.pointerId); was = S.on; S.on = false; to(e); }); tl.addEventListener('pointermove', e => { if (tl.hasPointerCapture(e.pointerId)) to(e); }); tl.addEventListener('pointerup', () => { S.on = was; last = performance.now(); ui(); }); }
+
+// what the followed driver does
+function pad(i) {
+  const v = at(i, S.who), has = v && v[0]; $('#pname').textContent = name(Q.racers[S.who]); $('#pspeed').textContent = `${round(S.speedOf(S.who, S.t) * (S.mph ? 2.23694 : 3.6))} ${S.mph ? 'mph' : 'km/h'}`; const x = $('#stick').getContext('2d'), sx = has ? v[STATE.steer] / 100 : 0, sy = has ? v[STATE.lean] / 100 : 0, g = has ? v[STATE.gas] / 100 : 0;
+  x.clearRect(0, 0, 184, 184); x.lineWidth = 3; x.strokeStyle = C.line; x.fillStyle = C.bg; x.beginPath(); x.arc(92, 92, 82, 0, 7); x.fill(); x.stroke(); x.beginPath(); x.moveTo(92, 22); x.lineTo(92, 162); x.moveTo(22, 92); x.lineTo(162, 92); x.stroke(); x.fillStyle = C.acc; x.beginPath(); x.arc(92 + S.steerSign * clamp(sx, -1, 1) * 58, 92 - clamp(sy, -1, 1) * 58, 24, 0, 7); x.fill();
+  $('#bgas').style.height = clamp(-g, 0, 1) * 100 + '%'; $('#bbrake').style.height = clamp(g, 0, 1) * 100 + '%'; [...$('#keys').children].forEach((e, n) => e.classList.toggle('on', down(i, S.who, KEYS[n])));
+  const c = $('#trace').getContext('2d'), W = 660, H = 84, t0 = S.t - 6; c.clearRect(0, 0, W, H); const plot = (col, f, w = 3) => { c.strokeStyle = col; c.lineWidth = w; c.beginPath(); let up = true; for (let j = max(0, Q.index(t0)); j <= i; j += 2) { const a = at(j, S.who); if (!a || !a[0]) { up = true; continue; } const X_ = (Q.sum.t[j] - t0) / 6 * W, Y = f(a); up ? c.moveTo(X_, Y) : c.lineTo(X_, Y); up = false; } c.stroke(); }; c.strokeStyle = C.line; c.lineWidth = 1; c.beginPath(); c.moveTo(0, H / 2); c.lineTo(W, H / 2); c.stroke(); plot(C.good, a => H - 5 - clamp(-a[STATE.gas] / 100, 0, 1) * (H - 10), 2); plot(C.bad, a => H - 5 - clamp(a[STATE.gas] / 100, 0, 1) * (H - 10), 2); plot(C.acc, a => H / 2 - S.steerSign * clamp(a[STATE.steer] / 100, -1, 1) * (H / 2 - 5));
+}
+S.steerSign = 1;
+
+// ---- mouse and keys ----
+const cv = $('#cv'), held = new Set(); let drag = null;
+cv.addEventListener('contextmenu', e => e.preventDefault()); cv.addEventListener('pointerdown', e => { cv.focus(); cv.setPointerCapture(e.pointerId); drag = [e.clientX, e.clientY]; });
+cv.addEventListener('pointermove', e => { if (!drag) return; const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; drag = [e.clientX, e.clientY]; if (S.cam === 'free') { S.free.yaw += dx * .004 * S.free.fov; S.free.pit = clamp(S.free.pit + dy * .004 * S.free.fov, -1.5, 1.5); } else if (S.cam === 'chase') { S.yaw -= dx * .006; S.pit = clamp(S.pit + dy * .004, -.05, 1.35); } dirty = true; });
+cv.addEventListener('pointerup', () => drag = null); cv.addEventListener('dblclick', () => { S.yaw = 0; S.pit = .19; S.dist = 4.4; S.zoom = 1; dirty = true; });
+cv.addEventListener('wheel', e => { e.preventDefault(); const k = exp(clamp(e.deltaY, -240, 240) * .0012); if (S.cam === 'chase') S.dist = clamp(S.dist * k, 1.4, 90); else if (S.cam === 'free') S.free.fov = clamp(S.free.fov * k, .12, 1.4); else S.zoom = clamp(S.zoom / k, S.cam === 'map' ? .7 : .35, 14); dirty = true; }, { passive: false });
+function fly(dt) { const f = S.free, k = (a, b) => (held.has(a) ? 1 : 0) - (held.has(b) ? 1 : 0), x = k('KeyD', 'KeyA'), z = k('KeyW', 'KeyS'), y = k('KeyE', 'KeyQ'); if (!x && !y && !z) return false; const v = (held.has('ShiftLeft') || held.has('ShiftRight') ? 70 : 20) * dt; f.e[0] += (-sin(f.yaw) * cos(f.pit) * z + cos(f.yaw) * x) * v; f.e[2] += (-cos(f.yaw) * cos(f.pit) * z - sin(f.yaw) * x) * v; f.e[1] += (sin(f.pit) * z + y) * v; return true; }
+addEventListener('keydown', e => {
+  if (!Q || !$('#boot').hidden) return; held.add(e.code); if (e.ctrlKey || e.altKey || e.metaKey) return; const other = d => { const l = Q.racers.map((r, s) => ({ s, p: at(Q.index(S.t), s)?.[STATE.place] || 99 })).sort((a, b) => a.p - b.p), i = l.findIndex(o => o.s === S.who); S.who = l[(i + d + l.length) % l.length].s; dirty = true; live(); };
+  const on = { Space: play, KeyP: play, ArrowLeft: () => go(S.t - 5), ArrowRight: () => go(S.t + 5), ArrowUp: () => other(-1), ArrowDown: () => other(1), Comma: () => step(-1), Period: () => step(1), Home: () => go(Q.start), End: () => go(Q.end), KeyN: () => $('#tnames').click(), KeyI: () => $('#tpad').click(), KeyH: () => bare(!document.body.classList.contains('bare')), Escape: () => document.body.classList.contains('bare') ? bare(false) : null, Minus: () => { S.speed = SPEEDS[max(0, SPEEDS.indexOf(S.speed) - 1)]; ui(); }, Equal: () => { S.speed = SPEEDS[min(SPEEDS.length - 1, SPEEDS.indexOf(S.speed) + 1)]; ui(); } }[e.code] || (/^Digit[1-5]$/.test(e.code) ? () => cut(CAMS[e.code[5] - 1][0]) : null); if (!on) return; if (e.code === 'Space' && document.activeElement?.tagName === 'BUTTON') document.activeElement.blur(); e.preventDefault(); on();
+}); addEventListener('keyup', e => held.delete(e.code)); addEventListener('blur', () => held.clear());

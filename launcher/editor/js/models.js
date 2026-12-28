@@ -1,15 +1,15 @@
 // Reads the player's own model and texture packs, so the editor can show the real props.
 import { records, half, view } from './pack.js';
 
-const MODEL = 0x6df963b3, BUFFER = 0x7a971479, MATERIAL = 0xf5f8516f, TEXTURE = 0xcdbfa090, PIXELS = 0x5e73cdd7;
+const MODEL = 0x6df963b3, BUFFER = 0x7a971479, MATERIAL = 0xf5f8516f, PALETTE = 0x982456db, TEXTURE = 0xcdbfa090, PIXELS = 0x5e73cdd7;
 const name = (d, o) => { let s = ''; for (; d[o]; o++) s += String.fromCharCode(d[o]); return s; };
 
 /** Index of a ...MODELPACKSTREAMING.BIN: models, buffers and materials by id. */
 export function modelPack(file) {
-  const p = { models: new Map(), buffers: new Map(), materials: new Map() };
+  const p = { models: new Map(), buffers: new Map(), materials: new Map(), palettes: new Map() };
   for (const { id, data } of records(file)) {
     const uid = view(data).getUint32(12);
-    if (id === MODEL) p.models.set(uid, data); else if (id === BUFFER) p.buffers.set(uid, data); else if (id === MATERIAL) p.materials.set(uid, data);
+    if (id === MODEL) p.models.set(uid, data); else if (id === BUFFER) p.buffers.set(uid, data); else if (id === MATERIAL) p.materials.set(uid, data); else if (id === PALETTE) p.palettes.set(uid, data);
   }
   return p;
 }
@@ -31,19 +31,28 @@ export function readModel(p, uid) {
     if (!done.has(key)) done.set(key, vertices(vb));
     const s = done.get(key); if (!s) continue;
     const w = view(ib), count = Math.min(tris * 3, w.getUint32(0x50) - first), index = new Uint32Array(Math.max(0, count)); for (let k = 0; k < count; k++) index[k] = w.getUint16(0xc0 + 2 * (first + k));
-    out.meshes.push({ ...s, index, textures: mat ? textures(mat) : [], material: mat ? name(mat, 0x1c) : '' });
+    out.meshes.push({ ...s, index, textures: mat ? textures(mat) : [], shader: mat && mat.length > 0x7c ? view(mat).getUint32(0x78) : 0, material: mat ? name(mat, 0x1c) : '' });
   }
   return out;
 }
 // Three streams: position (3 half floats), normal and tangent (11, 11 and 10 bits), and two texture coordinates with a colour.
+// Some parts of karts have one texture coordinate (8 bytes, after the others). What bends with bones has the position (16 bits,
+// 4096 a metre) with normal and tangent, then four bones and their weights, then one texture coordinate and the colour.
 function vertices(list) {
-  const s = {}; for (const b of list) s[view(b).getUint32(0x4c)] = b;
-  const P = s[6], C = s[12], T = s[8]; if (!P) return null;
-  const v = view(P), n = v.getUint32(0x50), pos = new Float32Array(n * 3), normal = new Float32Array(n * 3), uv = new Float32Array(n * 2), color = new Uint8Array(n * 4).fill(255);
-  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) pos[3 * i + k] = half(v.getUint16(0xc0 + 6 * i + 2 * k));
-  if (T) { const w = view(T); for (let i = 0; i < n; i++) { const x = w.getUint32(0xc0 + 8 * i); normal[3 * i] = (x << 21 >> 21) / 1023; normal[3 * i + 1] = (x << 10 >> 21) / 1023; normal[3 * i + 2] = (x >> 22) / 511; } }
-  if (C) { const w = view(C); for (let i = 0; i < n; i++) { uv[2 * i] = half(w.getUint16(0xc0 + 12 * i)); uv[2 * i + 1] = half(w.getUint16(0xc0 + 12 * i + 2)); color.set(C.subarray(0xc0 + 12 * i + 8, 0xc0 + 12 * i + 12), 4 * i); } }
-  return { pos, normal, uv, color };
+  const code = list.map(b => view(b).getUint32(0x4c)), bent = code[0] === 16, P = bent ? list[0] : list[code.indexOf(6)], C = list[code.indexOf(12)] || (code[2] === 8 && (bent || code.filter(c => c === 8).length > 1) ? list[2] : null), T = bent ? P : list.find((b, i) => code[i] === 8 && b !== C), W = bent ? list[1] : null; if (!P) return null;
+  const v = view(P), n = v.getUint32(0x50), pos = new Float32Array(n * 3), normal = new Float32Array(n * 3), tangent = new Float32Array(n * 3), uv = new Float32Array(n * 2), color = new Uint8Array(n * 4).fill(255);
+  const ps = bent ? 16 : 6, ts = bent ? 16 : 8, to = bent ? 0xc8 : 0xc0, cs = C ? view(C).getUint32(0x4c) : 0;
+  for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) { const o = 0xc0 + ps * i + 2 * k; pos[3 * i + k] = bent ? v.getInt16(o) / 4096 : half(v.getUint16(o)); }
+  if (T) { const w = view(T); for (let i = 0; i < n; i++) for (const [a, o] of [[normal, 0], [tangent, 4]]) { const x = w.getUint32(to + ts * i + o); a[3 * i] = (x << 21 >> 21) / 1023; a[3 * i + 1] = (x << 10 >> 21) / 1023; a[3 * i + 2] = (x >> 22) / 511; } }
+  if (C) { const w = view(C); for (let i = 0; i < n; i++) { const o = 0xc0 + cs * i; uv[2 * i] = half(w.getUint16(o)); uv[2 * i + 1] = half(w.getUint16(o + 2)); color.set(C.subarray(o + cs - 4, o + cs), 4 * i); } }
+  if (!W) return { pos, normal, tangent, uv, color };
+  const bone = new Uint8Array(n * 4), weight = new Uint8Array(n * 4); for (let i = 0; i < n; i++) { const o = 0xc0 + 8 * i; bone.set(W.subarray(o, o + 4), 4 * i); weight.set(W.subarray(o + 4, o + 8), 4 * i); }
+  return { pos, normal, tangent, uv, color, bone, weight };
+}
+/** The names of the bones a bent model's points count, in their order; null for a solid one. */
+export function boneNames(p, uid) {
+  const d = p.models.get(uid), q = d && p.palettes.get(view(d).getUint32(0x78)); if (!q) return null; const n = view(q).getUint32(0x44);
+  return Array.from({ length: n }, (_, i) => name(q, 0xf0 + 0x40 * i));
 }
 /** Index of a ...TEXTUREPACK.PERM.BIN: id -> { name, w, h, mips, dxt, at, size }, without keeping the pack itself. */
 export function texturePack(idx, bin) {

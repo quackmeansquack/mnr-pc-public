@@ -6,6 +6,7 @@ import { makeView } from './view.js';
 import * as M from './doc.js';
 import * as K from './track.js';
 import * as U from './actions.js';
+import { LAUNCHER, sky } from './world.js';
 
 export const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), icon = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
 const { abs, max, min, round } = Math, clamp = M.clamp, mod = M.mod, RAD = M.RAD;
@@ -16,7 +17,7 @@ export const TOOLS = [['sel', 'V', 'sel', 'Select', 'Click a prop to select it, 
   ['sculpt', 'S', 'sculpt', 'Shape ground', 'Hold or drag to raise the ground. Alt lowers it.'], ['paint', 'B', 'paint', 'Paint ground', 'Paint the ground with the surfaces of the theme.'], ['cover', 'G', 'grass', 'Ground cover', 'Grow grass and small plants.'], 0,
   ['place', 'T', 'props', 'Place prop', 'Click to put down the prop chosen in the library.'], ['row', 'Y', 'row', 'Row along the road', 'Drag along the road for an even row of props.'], ['spray', 'U', 'brush', 'Spray props', 'Drag to scatter props.'], ['erase', 'E', 'erase', 'Erase props', 'Drag over props to delete them.'], 0,
   ['pip', 'I', 'pip', 'Eyedropper', 'Click a prop, a road piece or painted ground to use the same.'], ['meas', 'K', 'meas', 'Measure', 'Drag from one place to another.'], ['pic', 'J', 'pic', 'Picture', 'Lay a map or a sketch under the track to trace it.'], ['hand', 'H', 'hand', 'Hand', 'Drag to move the view.']];
-export const LAUNCHER = [['Pit lane', 0, '#1f1f21 #19191b #2a2a2d #3a3a3e #f3f1ec #a9a6a0 #f59a00 #2b1800 #ffc94a'], ['Checkered red', 0, '#1b1a1e #151418 #26252a #38363d #f5f4f7 #a3a0aa #e0352b #ffffff #ff5a4f'], ['Boost', 0, '#181c18 #131613 #232823 #343b34 #eef3ec #9ca79a #7cc243 #142406 #96d95d'], ['Kart park night', 0, '#141c30 #101727 #1d2840 #2c3a57 #eef2fa #9aa6bf #ffb300 #2a1c00 #ffc845'], ['Studio light', 1, '#f5f0e7 #ece5d8 #ffffff #ddd3c2 #2b2118 #7a6c5c #e87500 #ffffff #c96500']];
+export { LAUNCHER };
 
 export const A = {
   D: null, g: null, land: null, view: '3d', tool: 'sel', sel: new Set(), selP: new Set(), selS: new Set(), PIC: null, C: {}, accent: [1, .4, 0], matrix, panel1: 'props', panel2: 'library', dirty: new Set(), undo: [], redo: [], lane: 'h',
@@ -62,11 +63,7 @@ A.update = () => {
   if (d.has('world')) A.scene.theme(D.theme, D.size); if (A.coverDirty || d.has('world') || A.scene.again) { A.scene.again = A.coverDirty = false; A.scene.cover(D, A.g, A.V.floor); } d.clear(); A.navDirty = true;
 };
 A.after = () => { if (A.navDirty) { A.navDirty = false; drawNav(); } else drawNav(true); if (A.set.prof && A.profDirty !== undefined) drawProf(); };
-A.sky = cam => {
-  const D = A.D, w = D.world, L = A.scene.look || {}, h = clamp(w.sunHeight, .03, 1.5), t = w.sunTurn, low = clamp(1 - h / .55, 0, 1), day = SKY[D.theme] || SKY[1], mix = (a, b, k) => a.map((v, i) => v + (b[i] - v) * k), hor = mix(day[1], [.85, .5, .28], low * .75), top = mix(day[0], [.10, .13, .30], low * .8);
-  return { sun: [Math.cos(t) * Math.cos(h), Math.sin(h), -Math.sin(t) * Math.cos(h)], sunC: mix([1, .92, .78], [1, .55, .28], low), sky: { top, hor, clouds: clamp(w.a, 0, 1) }, fog: hor, fd: 4200 + (cam.up || 0) * 6, base: L.base || day[2], cliff: L.cliff || null, rock: day[3], ground: L.detail || null, water: w.water > -49.5 ? w.water : undefined, waterR: D.size / 2 + 40, sea: day[4] };
-};
-const SKY = { 1: [[.16, .36, .66], [.62, .74, .82], [.17, .27, .06], [.2, .17, .14], [.03, .2, .3]], 2: [[.2, .42, .68], [.86, .74, .56], [.55, .33, .16], [.34, .15, .08], [.05, .25, .3]], 3: [[.12, .36, .7], [.7, .82, .88], [.6, .5, .32], [.3, .24, .17], [.02, .27, .34]], 4: [[.18, .4, .58], [.7, .8, .68], [.1, .2, .05], [.16, .13, .1], [.04, .22, .2]], 5: [[.2, .4, .66], [.85, .78, .72], [.2, .26, .08], [.2, .18, .15], [.05, .2, .25]], 6: [[.2, .42, .72], [.8, .87, .93], [.75, .8, .86], [.35, .4, .47], [.05, .2, .3]], 7: [[.14, .26, .5], [.62, .66, .74], [.2, .2, .2], [.2, .2, .2], [.04, .14, .2]] };
+A.sky = cam => sky(A.D, A.scene.look || {}, cam);
 
 // ---- themes and packs ----
 const inUse = D => { const s = new Set(), add = t => { t = Math.floor(t || 0); if (t > 0 && t < 99) s.add(t); }; for (const p of D.props) add(A.game.kind(p.type)?.theme); for (const k of D.strokes) add(A.game.brushes.parts.get(k.brush)?.a.Theme); for (const p of D.pts) add(p.s?.theme); return s; };

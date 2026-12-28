@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Replay</title>
+<meta name="viewport" content="width=device-width">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="replay.css">
+</head>
+<body class="rp">
+<canvas id="cv" tabindex="0" aria-label="The race"></canvas>
+<canvas id="ov"></canvas>
+
+<header id="top">
+  <button id="back" title="Back to the list"><svg class="i" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg>Replays</button>
+  <div class="grow"><b id="title"></b><span id="about" class="sub"></span></div>
+  <button id="hide" title="Hide everything but the race (H)">Hide</button>
+  <button id="save" class="pri" title="Saved replays are never cleared away">Save</button>
+</header>
+
+<ol id="board" aria-label="Racers, by place"></ol>
+
+<section id="pad" hidden aria-label="What the driver does">
+  <div class="who"><b id="pname"></b><span id="pspeed"></span></div>
+  <div class="ctl"><canvas id="stick" width="184" height="184" aria-label="Left stick"></canvas>
+    <div class="bars"><div><i id="bgas"></i><span>Gas</span></div><div><i id="bbrake"></i><span>Brake</span></div></div>
+    <div class="keys" id="keys"></div></div>
+  <canvas id="trace" width="660" height="84" aria-label="Steering, gas and brake over the last seconds"></canvas>
+</section>
+
+<footer id="bar">
+  <div id="line"><canvas id="tl" role="slider" tabindex="0" aria-label="Time in the race"></canvas></div>
+  <div class="row">
+    <button id="play" class="round" title="Play or pause (Space)" aria-label="Play"></button>
+    <button class="quiet" id="b5" title="5 seconds back (Left)">-5 s</button><button class="quiet" id="bf" title="One frame back (,)" aria-label="One frame back"><svg class="i" viewBox="0 0 24 24"><path d="M14 6l-6 6 6 6M17 6v12"/></svg></button><button class="quiet" id="ff" title="One frame on (.)" aria-label="One frame on"><svg class="i" viewBox="0 0 24 24"><path d="M10 6l6 6-6 6M7 6v12"/></svg></button><button class="quiet" id="f5" title="5 seconds on (Right)">+5 s</button>
+    <span id="clock"></span>
+    <div class="seg" id="speeds" role="group" aria-label="Speed"></div>
+    <span class="grow"></span>
+    <div class="seg" id="cams" role="group" aria-label="Camera"></div>
+    <button id="tnames" title="Names over the karts (N)">Names</button>
+    <button id="tpad" title="What the followed driver does (I)">Inputs</button>
+  </div>
+</footer>
+
+<div id="boot"><b>Replay</b><span id="bootmsg" class="sub">Opening</span><button id="bootback" hidden>Back to the list</button></div>
+<div id="note" class="sub" hidden></div>
+<script type="module" src="js/replayview.js"></script>
+</body>
+</html>

@@ -54,7 +54,7 @@ export class Scene {
       const meshes = []; for (const b of by.values()) { let nv = 0, ni = 0; for (const [m] of b.list) { nv += m.pos.length / 3; ni += m.index.length; } const P = new Float32Array(nv * 3), N = new Float32Array(nv * 3), U = new Float32Array(nv * 2), C = new Uint8Array(nv * 4), I = new Uint32Array(ni); let v = 0, w = 0;
         for (const [m, i, mir] of b.list) { const c = m.pos.length / 3; bend(m.pos, g.lanes, g.tangents, i, P.subarray(3 * v), mir); const e = new Float32Array(m.pos.length); for (let j = 0; j < e.length; j++) e[j] = m.pos[j] + m.normal[j] * .3; bend(e, g.lanes, g.tangents, i, e, mir); for (let j = 0; j < c; j++) { const o = 3 * (v + j), x = e[3 * j] - P[o], y = e[3 * j + 1] - P[o + 1], z = e[3 * j + 2] - P[o + 2], l = Math.hypot(x, y, z) || 1; N[o] = x / l; N[o + 1] = y / l; N[o + 2] = z / l; } U.set(m.uv, 2 * v); C.set(m.color, 4 * v); for (let j = 0; j < m.index.length; j++) I[w + j] = m.index[j] + v; v += c; w += m.index.length; }
         const t = await this.texture(b.id, b.pack); if (run !== this.roadRun) { meshes.forEach(m => this.gl.drop(m)); return; } meshes.push(this.gl.mesh({ pos: P, normal: N, uv: U, color: C, index: I }, t && t.t, b.soft ? -2 : t ? t.cut : 0)); }
-      this.road[k] = { key: s, meshes }; this.gl.still('road' + k, meshes, { lift: .14, dim: .74 }); if (old) old.meshes.forEach(m => this.gl.drop(m));
+      this.road[k] = { key: s, meshes }; this.gl.still('road' + k, meshes, { lift: this.lift ?? .14, dim: .74 }); if (old) old.meshes.forEach(m => this.gl.drop(m));
     }
     this.changed('road');
   }
@@ -99,7 +99,7 @@ export class Scene {
 const rgba = t => { if (t.dxt) return unpackDxt(t.data, t.w, t.h, t.dxt); const n = t.w * t.h, d = new Uint8Array(4 * n); for (let i = 0; i < n; i++) { d[4 * i] = t.data[4 * i + 1]; d[4 * i + 1] = t.data[4 * i + 2]; d[4 * i + 2] = t.data[4 * i + 3]; d[4 * i + 3] = t.data[4 * i]; } return d; };
 const average = t => { const d = rgba(t), c = [0, 0, 0]; let n = 0; for (let i = 0; i < d.length; i += 16) { for (let k = 0; k < 3; k++) c[k] += (d[i + k] / 255) ** 2; n++; } return c.map(v => v / n); };
 /** How a picture uses its alpha: holes, see-through, or not at all. */
-const cutOf = q => /TRANSPARENT/i.test(q.name) ? -1 : q.dxt === 5 && leafy(q) ? .42 : 0;
+export const cutOf = q => /TRANSPARENT/i.test(q.name) ? -1 : q.dxt === 5 && leafy(q) ? .42 : 0;
 /** Pictures with holes in them (leaves, fences): alpha is nearly always all or nothing. */
 function leafy(t) { let lo = 0, hi = 0, n = 0; const d = t.data, e = Math.min(d.length, t.w * t.h); for (let o = 0; o + 16 <= e; o += 16 * 3) { const a = d[o], b = d[o + 1], m = Math.max(a, b), k = Math.min(a, b); n++; if (m < 24) lo++; else if (k > 225) hi++; else if (m > 225 && k < 24) { lo += .5; hi += .5; } } return lo / n > .04 && hi / n > .08 && (lo + hi) / n > .72; }
 

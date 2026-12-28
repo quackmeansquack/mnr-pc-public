@@ -117,6 +117,10 @@ public class GameSettings : SettingsSection
              Choice(new[] { ("30 fps", 30), ("60 fps (experimental)", 60), ("Unlocked (experimental)", 0) },
                     S.FpsCap == 0 ? 0 : S.FpsCap <= 30 ? 30 : 60, v => S.FpsCap = v));
         Card("Show the frame rate", "In the window title.", Toggle(S.ShowFps, v => S.ShowFps = v));
+        Card("Speedometer", "Your speed on the screen while you race. Not in split screen.",
+             Choice(new[] { ("Off (as on the console)", ""), ("km/h", "kmh"), ("mph", "mph") }, S.Speedometer is "kmh" or "mph" ? S.Speedometer : "", v => S.Speedometer = v, 200));
+        Card("Record races", "For the Replays page. The oldest go when there are more; the ones you save stay.",
+             Choice(new[] { ("Off", 0), ("Keep the last 10", 10), ("Keep the last 25", 25), ("Keep the last 100", 100) }, S.Replays is 0 or 10 or 25 or 100 ? S.Replays : 10, v => S.Replays = v, 200));
         Card("Use a game controller", "Xbox layout: A = Cross, B = Circle, X = Square, Y = Triangle. Wheels and other devices: the Controls tab.",
              Toggle(S.UseController, v => S.UseController = v));
         Card("Unlock all career tracks", "Any track an online room picks will load; a save keeps them unlocked once it saves.",

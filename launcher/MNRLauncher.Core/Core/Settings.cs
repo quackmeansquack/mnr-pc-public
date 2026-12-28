@@ -16,6 +16,10 @@ public class Settings
     // ==================== Game Settings ====================
     /// <summary>Frame rate cap. Default 30 matches the PS3 console; 60 is experimental and may cause stutter; 0 = unlocked (experimental).</summary>
     public int FpsCap { get; set; } = 30;
+    /// <summary>How many races the game keeps as replays (0: it records none); saved ones don't count.</summary>
+    public int Replays { get; set; } = 10;
+    /// <summary>The speed on the screen while racing: "" (off), "kmh" or "mph".</summary>
+    public string Speedometer { get; set; } = "";
 
     /// <summary>Show FPS overlay in the top-left corner of the game window.</summary>
     public bool ShowFps { get; set; } = true;

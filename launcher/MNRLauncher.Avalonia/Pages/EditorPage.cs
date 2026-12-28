@@ -88,6 +88,8 @@ public sealed class EditorPage : UserControl
     /// <summary>Unloads the editor (out of the window, the control closes its web view).</summary>
     public void Unload() { if (view == null) return; view = null; editing = false; Say("Track editor", "Starting"); }
 
+    /// <summary>The editor's server, which also hands out the replay viewer (<see cref="ReplaysPage"/>).</summary>
+    internal static TrackEditor TheServer => server ??= Server();
     static TrackEditor Server()
     {
         var s = new TrackEditor(() => MainWindow.Settings)
@@ -107,7 +109,7 @@ public sealed class EditorPage : UserControl
     }
 
     /// <summary>Its own data (nothing worth keeping: tracks, drafts and settings go through the launcher) and no developer tools.</summary>
-    static void Environment_(WebViewEnvironmentRequestedEventArgs e)
+    internal static void Environment_(WebViewEnvironmentRequestedEventArgs e)
     {
         var dir = Path.Combine(Paths.LauncherData, "track-editor", "webview");
         e.EnableDevTools = false;
@@ -121,12 +123,12 @@ public sealed class EditorPage : UserControl
     }
 
     /// <summary>What to install when the system has no web view; null when it has one.</summary>
-    static string? Missing()
+    internal static string? Missing()
     {
         static bool Has(WebViewAdapterType t) { try { return WebViewAdapterInfo.GetAdapterInfo(t) is { IsSupported: true, IsInstalled: true }; } catch (Exception) { return false; } }
-        if (OperatingSystem.IsWindows()) return Has(WebViewAdapterType.WebView2) ? null : "The launcher shows the editor with Microsoft Edge WebView2, which is part of Windows 11 and of most Windows 10 PCs, but missing on this one. Install the WebView2 Runtime from Microsoft, then try again.";
+        if (OperatingSystem.IsWindows()) return Has(WebViewAdapterType.WebView2) ? null : "The launcher shows this with Microsoft Edge WebView2, which is part of Windows 11 and of most Windows 10 PCs, but missing on this one. Install the WebView2 Runtime from Microsoft, then try again.";
         if (OperatingSystem.IsLinux()) return Has(WebViewAdapterType.WebKitGtk) || Has(WebViewAdapterType.WpeWebKit) ? null :
-            "The launcher shows the editor with WebKitGTK, which is missing on this PC. Install it, then try again.\n\nUbuntu, Debian:  sudo apt install libwebkit2gtk-4.1-0\nFedora:  sudo dnf install webkit2gtk4.1\nArch, SteamOS:  sudo pacman -S webkit2gtk-4.1";
+            "The launcher shows this with WebKitGTK, which is missing on this PC. Install it, then try again.\n\nUbuntu, Debian:  sudo apt install libwebkit2gtk-4.1-0\nFedora:  sudo dnf install webkit2gtk4.1\nArch, SteamOS:  sudo pacman -S webkit2gtk-4.1";
         return null;
     }
 

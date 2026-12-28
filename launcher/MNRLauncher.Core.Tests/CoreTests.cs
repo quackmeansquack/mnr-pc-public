@@ -94,6 +94,7 @@ sealed class CoreTests(string tmp)
             DiscordJoinTests(); Reset();
             OnlinePlayersTests(); Reset();
             TrackEditorTests(); Reset();
+            ReplayTests(); Reset();
         }
         finally { Platform.Use(real); }
     }
@@ -584,7 +585,7 @@ sealed class CoreTests(string tmp)
     {
         var s = new Settings { ServerAddress = "" };
         var env = GameRunner.Environment(s, []);
-        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_JOIN_FILE", "MNR_STATUS_FILE" }, "runner: default environment");
+        Eq(env.Keys.OrderBy(k => k).ToArray(), new[] { "MNR_ALLOW_REMIX", "MNR_JOIN_FILE", "MNR_REPLAYS", "MNR_STATUS_FILE" }, "runner: default environment");
         Eq(env["MNR_STATUS_FILE"], Path.Combine(root, "launcher", "data", "status.json"), "runner: status file for the Discord status");
         s = new Settings { ServerAddress = "", FpsCap = 60, ShowFps = false, Mute = true, DetailedLog = true, UseController = false, Resolution = 1080, Anisotropy = 16, Fxaa = true,
                            UnlockAllTracks = true, AllowRemix = false, ExtraEnvironment = "# comment\r\nMNR_LOW_DETAIL=1\r\n FOO = bar baz \r\n\r\nnoequals" };
@@ -1555,6 +1556,41 @@ sealed class CoreTests(string tmp)
         Put(0, 0xBFDB1ACD, 4); Put(0x60, id, 4); Put(0x84, 1, 4); Put(0x98, 0xB8 - 0x98, 4); n.CopyTo(cmd, 0xB8);
         Put(0x50, CreationDownload.Crc64(trk), 8); Put(0x58, CreationDownload.CmdCheck(cmd), 8);
         return (trk, cmd);
+    }
+
+    /// <summary>The recorded races: reading the list, keeping, importing and handing one to the viewer; the settings that go with them.</summary>
+    void ReplayTests()
+    {
+        static byte[] Race(string track, string date, bool done = true)
+        {
+            var m = new MemoryStream(); void Part(string tag, object o) { var b = JsonSerializer.SerializeToUtf8Bytes(o); m.Write(Encoding.ASCII.GetBytes(tag)); m.Write(BitConverter.GetBytes(b.Length)); m.Write(b); }
+            m.Write("MNRP"u8); m.Write([1, 0, 0, 0]);
+            for (int i = 0; i < 2; i++) Part("RACR", new { slot = i, name = "Racer " + i });
+            Part("DATA", 1);
+            if (done) Part("INFO", new { file = @"DATA\TRACKS\" + track + ".TRK", track = 288, date, length = 61.5, type = 1, online = false, extreme = true, racers = Enumerable.Range(0, 2).Select(i => new { slot = i, type = i == 0 ? 1 : 3, place = 2 - i, time = 60.0 + i, best = 30.0, finished = true }) });
+            return m.ToArray();
+        }
+        void Put(string path, byte[] d) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); File.WriteAllBytes(path, d); }
+        var dir = Replays.Folder; Eq(Replays.List().Count, 0, "replays: none yet");
+        Put(Path.Combine(dir, "race_a.mnrreplay"), Race("T1_DriftParadise", "2026-12-28 10:00:00")); Put(Path.Combine(dir, "race_b.mnrreplay"), Race("00000120_T1_ModCircuit", "2026-12-28 11:00:00"));
+        Put(Path.Combine(dir, "race_c.mnrreplay"), Race("X", "2026-12-28 12:00:00", done: false)); Put(Path.Combine(dir, "race_d.mnrreplay"), "not one"u8.ToArray()); Put(Path.Combine(dir, "race_e.mnrreplay.part"), Race("X", "2026-12-28 13:00:00"));
+        var l = Replays.List(); Eq(l.Count, 2, "replays: only the complete ones"); Eq(l[0].Track, "Mod Circuit", "replays: newest first, plain track name"); Eq(l[1].Track, "Drift Paradise", "replays: words apart");
+        Eq(l[0].Racers[0].Name, "Racer 1", "replays: by place"); Eq(l[0].Extreme, true, "replays: extreme"); Eq(l[0].Length, 61.5, "replays: length"); Eq(l[0].Saved, false, "replays: not kept yet");
+        Eq(Replays.Save("race_a.mnrreplay", "My: best/lap?"), "My bestlap.mnrreplay", "replays: a safe file name"); Eq(Replays.List().Single(i => i.Saved).Name, "My bestlap", "replays: its name"); Check(!File.Exists(Path.Combine(dir, "race_a.mnrreplay")), "replays: moved, not copied");
+        Eq(Replays.Save("race_b.mnrreplay", "My bestlap"), "My bestlap (2).mnrreplay", "replays: never over another"); Eq(Replays.Save("My bestlap.mnrreplay", "My bestlap"), "My bestlap.mnrreplay", "replays: the same name again");
+        Eq(Replays.Find(@"..\settings.json"), null, "replays: no way out of the folder"); Eq(Replays.Find("race_d.txt"), null, "replays: only replays");
+        var friend = Path.Combine(Paths.Root, "friend", "Nice.mnrreplay"); Put(friend, Race("T2_FarmYard", "2026-12-01 10:00:00")); Eq(Replays.Import(friend), "Nice.mnrreplay", "replays: import"); Eq(Replays.Import(friend), "Nice (2).mnrreplay", "replays: import twice"); Check(File.Exists(friend), "replays: the friend's file stays");
+        Put(friend, Race("X", "", done: false)); var threw = false; try { Replays.Import(friend); } catch (InvalidDataException) { threw = true; } Check(threw, "replays: an incomplete one is refused");
+        Replays.Delete("Nice (2).mnrreplay"); Eq(Replays.List().Count, 3, "replays: deleted");
+        var s = new Settings(); using (var ed = new TrackEditor(() => s))
+        {
+            using var web = new HttpClient(new HttpClientHandler { UseCookies = true }); using var stranger = new HttpClient(); var at = $"http://127.0.0.1:{ed.Port}";
+            Check(web.GetStringAsync(ed.ReplayUrl("Nice.mnrreplay")).GetAwaiter().GetResult().Contains("replayview.js"), "replays: the viewer's page");
+            Eq(web.GetByteArrayAsync(at + "/api/replay?file=Nice.mnrreplay").GetAwaiter().GetResult().Length, Race("T2_FarmYard", "2026-12-01 10:00:00").Length, "replays: handed to the viewer");
+            using var no = stranger.GetAsync(at + "/api/replay?file=Nice.mnrreplay").GetAwaiter().GetResult(); Eq((int)no.StatusCode, 403, "replays: no key, no file");
+        }
+        Eq(GameRunner.Environment(s, [])["MNR_REPLAYS"], "10", "replays: the last ten by default"); Check(!GameRunner.Environment(s, []).ContainsKey("MNR_SPEEDO"), "speedometer: off by default");
+        Eq(GameRunner.Environment(new Settings { Speedometer = "mph" }, [])["MNR_SPEEDO"], "mph", "speedometer: mph"); Check(!GameRunner.Environment(new Settings { Speedometer = "knots" }, []).ContainsKey("MNR_SPEEDO"), "speedometer: only the two units");
     }
 
     /// <summary>The 3D track editor's server: who it answers, what of the game it hands out, and how it saves a track.</summary>

@@ -139,7 +139,9 @@ public static class GameRunner
         var profile = Profiles.Active(s);
         if (!profile.IsDefault) env["MNR_SAVEDATA_DIR"] = profile.Folder;
         if (s.FpsCap != 30) env["MNR_FPS_CAP"] = Math.Max(0, s.FpsCap).ToString();   // 0 = unlocked (host.c, rsx.c wait_vblank)
+        env["MNR_REPLAYS"] = Math.Max(0, s.Replays).ToString();   // races kept for the Replays page, 0 = none (replay.h)
         if (!s.ShowFps) env["MNR_NO_FPS"] = "1";
+        if (s.Speedometer is "kmh" or "mph") env["MNR_SPEEDO"] = s.Speedometer;   // (speedo.h)
         if (s.Mute) env["MNR_MUTE"] = "1";
         if (s.DetailedLog) { env["MNR_GAME_LOG"] = "1"; env["MNR_SAVEDATA_LOG"] = "1"; }
         if (!s.UseController) env["MNR_NO_XINPUT"] = "1";

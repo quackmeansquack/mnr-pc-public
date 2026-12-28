@@ -169,6 +169,9 @@ public abstract class CardPage : UserControl, IRefresh, IShotPage
     List<string> Dropped(DragEventArgs e) => (e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>()
         .Where(f => Takes.Any(t => f.EndsWith(t.TrimStart('*'), StringComparison.OrdinalIgnoreCase))).ToList();
 
+    /// <summary>What a double click on a card does; null: nothing.</summary>
+    protected virtual Func<Task>? Open(Card c) => null;
+
     /// <summary>Adds a button at the top right (shown with the page, not with Recently deleted).</summary>
     protected Button AddButton(string label, Func<Task> run, bool danger = false)
     {
@@ -532,6 +535,7 @@ public abstract class CardPage : UserControl, IRefresh, IShotPage
             if (e.Handled) return;
             var b = e.GetCurrentPoint(this).Properties;
             if (b.IsRightButtonPressed) { e.Handled = true; page.Menu(this, Card); }
+            else if (b.IsLeftButtonPressed && e.ClickCount == 2 && page.Open(Card) is { } open) { e.Handled = true; _ = page.Try(open); }
             else if (b.IsLeftButtonPressed) { e.Handled = true; page.Hold(this, e.GetPosition(page.scroll)); }
         }
         protected override void OnPointerMoved(PointerEventArgs e) { base.OnPointerMoved(e); if (page.held == this) page.Drag(e); }

@@ -71,6 +71,11 @@ public sealed class TrackEditor : IDisposable
     /// <summary>What came of leaving the page. Stay: the player had changes that aren't saved, was asked, and stays. Resume: there is a track to go on with the next time.</summary>
     public sealed record Left(bool Ok, bool Stay = false, bool Resume = false, string? Name = null, string? Error = null);
     TaskCompletionSource<Left>? leaving;
+
+    /// <summary>The address of the replay viewer (the same page files and game data) for one replay.</summary>
+    public string ReplayUrl(string file) => Url + "&replay=" + Uri.EscapeDataString(file);
+    /// <summary>The replay viewer wants to go back to the list (not on the UI thread).</summary>
+    public event Action? ReplayClosed;
     /// <summary>Asks the page whether it can go, and waits for its answer.</summary>
     /// <param name="leave">Runs editor.leave() on the page: "ask" when it asks the player about changes, "wait" when it only
     /// notes what is open, else nothing is loaded yet.</param>
@@ -128,6 +133,14 @@ public sealed class TrackEditor : IDisposable
     {
         var dir = PathCase.Resolve(TracksOf(from));
         return Directory.Exists(dir) ? PathCase.Files(dir, $"{id:X8}_*.TRK").FirstOrDefault() : null;
+    }
+
+    /// <summary>The picture of a track, wherever it is; null if there is none.</summary>
+    public static string? PictureOf(uint id)
+    {
+        foreach (var from in new[] { "mine", "downloaded", "game" })
+            try { if (FindTrack(from, id) is { } f) foreach (var end in new[] { ".PNG", "_SMALL.PNG" }) { var p = PathCase.Resolve(f[..^4] + end); if (File.Exists(p)) return p; } } catch (Exception) { }
+        return null;
     }
 
     /// <summary>Every track there is, as the page lists them.</summary>
@@ -288,6 +301,7 @@ public sealed class TrackEditor : IDisposable
     /// <summary>What stays in the page's address once the key is out of it.</summary>
     static string PageQuery(Request q)
     {
+        if (q.Query.GetValueOrDefault("replay") is { Length: > 0 } r) return "replay.html?file=" + Uri.EscapeDataString(r);
         var l = new List<string>();
         foreach (var k in new[] { "app", "resume" }) if (q.Query.GetValueOrDefault(k) == "1") l.Add(k + "=1");
         if (Regex.IsMatch(q.Query.GetValueOrDefault("open") ?? "", @"^(mine|downloaded|game)-\d{1,10}$")) l.Add("open=" + q.Query["open"]);
@@ -314,7 +328,14 @@ public sealed class TrackEditor : IDisposable
                 var left = JsonSerializer.Deserialize<Left>(q.Body, Json);
                 await Ok(new { ok = true }); if (left != null) leaving?.TrySetResult(left); return;
             }
-            case ("GET", "/api/info"): await Ok(new { player = Accounts.ExportName(s), playerId = PlayerId(), theme = Themes.Get(s.Theme).Name, version = AppInfo.LauncherVersion, remix = s.AllowRemix, packs = Packs() }); return;
+            case ("GET", "/api/info"): await Ok(new { player = Accounts.ExportName(s), playerId = PlayerId(), theme = Themes.Get(s.Theme).Name, mph = s.Speedometer == "mph", version = AppInfo.LauncherVersion, remix = s.AllowRemix, packs = Packs() }); return;
+            case ("GET", "/api/replay"):
+            {
+                if (Replays.Find(q.Query.GetValueOrDefault("file") ?? "") is { } f) { await SendFile(net, q, f); return; }
+                throw new IOException("That replay is gone. The game keeps the last few races; save the ones you like.");
+            }
+            case ("POST", "/api/replay/save"): await Ok(new { file = Replays.Save(JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("file").GetString() ?? "", null) }); return;
+            case ("POST", "/api/replay/close"): await Ok(new { ok = true }); ReplayClosed?.Invoke(); return;
             case ("GET", "/api/clipboard"): await Ok(new { text = Clipboard == null ? null : await Clipboard() }); return;
             case ("GET", "/api/tracks"): await Ok(Tracks()); return;
             case ("GET", "/api/nextid"): await Ok(new { id = NextId() }); return;
@@ -355,6 +376,11 @@ public sealed class TrackEditor : IDisposable
             {
                 var f = FindTrack(m.Groups[1].Value, id); if (f != null) f = PathCase.Resolve(f[..^3] + m.Groups[3].Value.ToUpperInvariant());
                 if (f != null && File.Exists(f)) { await SendFile(net, q, f); return; }
+            }
+            else if ((m = Regex.Match(p, "^/api/res/(model|picture)/(\\d{1,10})$")).Success && uint.TryParse(m.Groups[2].Value, out var res))
+            {   // one model or picture of a kart, a driver or a prop
+                var d = m.Groups[1].Value == "model" ? await GameModels.ModelOf(res) : await GameModels.PictureOf(res);
+                if (d != null) { await Send(net, 200, "application/octet-stream", d); return; }
             }
             else if (p.StartsWith("/game/")) { var f = GameFile(p["/game/".Length..]); if (f != null) { await SendFile(net, q, f); return; } }
             else if (Page(p == "/" ? "index.html" : p[1..]) is { } page) { await Send(net, 200, Mime(p == "/" ? ".html" : Path.GetExtension(p)), page); return; }

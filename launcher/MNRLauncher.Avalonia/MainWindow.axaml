@@ -23,6 +23,7 @@
                     <RadioButton x:Name="NavPlay" Theme="{StaticResource NavButton}" Classes="nav" Content="Play" Tag="{StaticResource Icon.Play}" GroupName="nav"/>
                     <RadioButton x:Name="NavCreations" Theme="{StaticResource NavButton}" Classes="nav" Content="Creations" Tag="{StaticResource Icon.Car}" GroupName="nav"/>
                     <RadioButton x:Name="NavEditor" Theme="{StaticResource NavButton}" Classes="nav" Content="Track editor" Tag="{StaticResource Icon.Track}" GroupName="nav"/>
+                    <RadioButton x:Name="NavReplays" Theme="{StaticResource NavButton}" Classes="nav" Content="Replays" Tag="{StaticResource Icon.Replay}" GroupName="nav"/>
                     <RadioButton x:Name="NavMods" Theme="{StaticResource NavButton}" Classes="nav" Content="Mods" Tag="{StaticResource Icon.PuzzlePiece}" GroupName="nav"/>
                     <RadioButton x:Name="NavProfiles" Theme="{StaticResource NavButton}" Classes="nav" Content="Profiles" Tag="{StaticResource Icon.People}" GroupName="nav"/>
                     <RadioButton x:Name="NavSettings" Theme="{StaticResource NavButton}" Classes="nav" Content="Settings" Tag="{StaticResource Icon.Settings}" GroupName="nav"/>
