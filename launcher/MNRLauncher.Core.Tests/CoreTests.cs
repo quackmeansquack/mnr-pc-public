@@ -1043,9 +1043,10 @@ sealed class CoreTests(string tmp)
             if (patch != null) File.WriteAllText(Path.Combine(d, "patches.txt"), patch);
             return new Mod { Folder = d, Enabled = true };
         }
-        foreach (var f in new[] { "DATA/FE_KART/HUD.GFX", "data/movies/na/intro.bik", "DATA/AUDIO/SONYKART_PROTOTYPE/X.BNK", "DATA/FX/FX_TEXTUREPACK.PERM.BIN", "DATA/VEHICLES/KART/TEXTURES/RESHI/A.IDX" })
+        foreach (var f in new[] { "DATA/FE_KART/HUD.GFX", "data/movies/na/intro.bik", "DATA/AUDIO/SONYKART_PROTOTYPE/X.BNK", "DATA/FX/FX_TEXTUREPACK.PERM.BIN", "DATA/VEHICLES/KART/TEXTURES/RESHI/A.IDX",
+                                  "DATA/GLOBAL-KART/FE/GLOBAL/TEXTUREPACKBUTTONS_SWAPPED.TEMP.BIN", "DATA/GLOBAL-KART/FE/RACE/TEXTUREPACK_TUTORIALS.PERM.IDX", "DATA/LOCALIZATION/ENGLISH.XML", "DATA/MOVIES/NA/GT5.XML", "DATA/AUDIO/SONYKART_PROTOTYPE/SANTA.PCK" })
             Eq(Made("l" + f.Replace('/', '_'), f).KindLabel, "Looks only", "mods: looks only: " + f);
-        foreach (var f in new[] { "DATA/WORLD/THEMEDEFS.XML", "DATA/PHYSICS-KART/A.XML", "DATA/LUA/A.LBIN", "DATA/GLOBAL/TEXTUREPACK.PERM.BIN", "data/global-kart/texturepack.temp.bin", "DATA/ROM/TRACK/A.TRK", "DATA/NEW.THING" })
+        foreach (var f in new[] { "DATA/WORLD/THEMEDEFS.XML", "DATA/PHYSICS-KART/A.XML", "DATA/LUA/A.LBIN", "DATA/GLOBAL/TEXTUREPACK.PERM.BIN", "data/global-kart/texturepack.temp.bin", "DATA/GLOBAL/TEXTUREPACK.PERM.IDX", "DATA/GLOBAL-KART/FE/TEXTUREPACKS.XML", "DATA/VEHICLES/KART/KARTMODELPACKSTREAMING.IDX", "DATA/ROM/TRACK/A.TRK", "DATA/NEW.THING" })
             Eq(Made("g" + f.Replace('/', '_'), f).GameplayReason, f, "mods: changes gameplay: " + f);
         Mod looks = Made("looks", "DATA/A.PNG", "# be32 0x100 1\n\n"), patched = Made("patched", null, "be32 0x900000 1 # faster\n");
         Check(!looks.ChangesGameplay, "mods: a patches.txt of comments changes nothing"); Eq(patched.GameplayReason, "patches.txt", "mods: patches change gameplay");

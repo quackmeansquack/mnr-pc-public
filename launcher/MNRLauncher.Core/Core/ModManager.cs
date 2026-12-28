@@ -134,16 +134,17 @@ public static class ModManager
         return dest;
     }
 
-    // Looks and sound: pictures, menus and HUD, movies, sound banks, shaders, texture packs. Everything not known to be harmless
+    // Looks and sound: pictures, menus and HUD, the game's texts, movies and their subtitles, sound banks, shaders, texture packs. Everything not known to be harmless
     // (tuning, physics, scripts, models, world files, tracks, file types nobody has looked at) counts as gameplay.
-    static readonly HashSet<string> LooksOnly = new(StringComparer.OrdinalIgnoreCase) { ".PNG", ".GFX", ".BIK", ".BNK", ".CGV", ".CGF" };
+    static readonly HashSet<string> LooksOnly = new(StringComparer.OrdinalIgnoreCase) { ".PNG", ".GFX", ".BIK", ".BNK", ".PCK", ".CGV", ".CGF" };
 
     static bool OnlyLooks(string rel)
     {
         var p = rel.Replace('\\', '/').ToUpperInvariant();
         if (LooksOnly.Contains(Path.GetExtension(p))) return true;
-        if (p.StartsWith("DATA/VEHICLES/KART/TEXTURES/")) return true;
-        if (!Path.GetFileName(p).Contains("TEXTUREPACK") || !p.EndsWith(".BIN")) return false;
+        if (p.StartsWith("DATA/VEHICLES/KART/TEXTURES/") || p.StartsWith("DATA/LOCALIZATION/") || p.StartsWith("DATA/MOVIES/")) return true;
+        // a pack's pictures, and the index beside it that says where each one is
+        if (!Path.GetFileName(p).Contains("TEXTUREPACK") || Path.GetExtension(p) is not (".BIN" or ".IDX" or ".PCIDX")) return false;
         // these two hold the pictures the game shapes a track's ground with (TERRAINBLEND, NOISEMAP)
         return Path.GetDirectoryName(p)!.Replace('\\', '/') is not ("DATA/GLOBAL" or "DATA/GLOBAL-KART");
     }

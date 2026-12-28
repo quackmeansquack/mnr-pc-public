@@ -23,7 +23,7 @@ moves it to Recently deleted, and **Open mods folder** opens `MNR\mods`.
 
 The launcher marks each mod "Looks only" or "Changes gameplay", from the files in it. While Play online is on, mods that
 change gameplay are left out, so races and the Hot Lap boards stay fair. They load again once Play online is off.
-Pictures, menus, videos and sounds are looks only; anything else, and a `patches.txt` with patches, is gameplay.
+Pictures, menus, the game's texts, videos and sounds are looks only; anything else, and a `patches.txt` with patches, is gameplay.
 
 Mods change only your own game. Online, other players don't see your replaced files; their game uses its own.
 
