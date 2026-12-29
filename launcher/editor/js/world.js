@@ -20,9 +20,11 @@ export class World {
   constructor(game, gl, scene, D) { Object.assign(this, { game, gl, scene, D }); this.g = M.compute(D); this.pcs = M.pieces(D, this.g, game.pieces, () => { }); this.land = new M.Land(D, game.brushes); }
   build() {
     const { D, g, game, land, gl, scene, pcs } = this; land.strokes(D.strokes.filter(s => game.brushes.get(s.brush))); land.road(D, g, pcs, game.pieces); if (land.level(this.pads())) land.road(D, g, pcs, game.pieces);
-    const cut = land.holes(D, g, pcs, game.pieces); if (cut) gl.cuts(land.cuts, cut); gl.land(land.g.H, land.g.w, land.half, land.g.cell); scene.bends(D, g, pcs); scene.paint(D); scene.theme(D.theme, D.size); this.cover();
+    const cut = land.holes(D, g, pcs, game.pieces); if (cut) gl.cuts(land.cuts, cut); gl.land(land.g.H, land.g.w, land.half, land.g.cell); scene.relay(land); scene.bends(D, g, pcs); scene.paint(D); scene.theme(D.theme, D.size); this.cover(); this.painted();
   }
   cover() { this.scene.cover(this.D, this.g, this.floor); }
+  /** Boost pads, puddles, the start line: painted on the road, so no model of theirs is in a race. */
+  painted() { const gate = M.placeGate(this.D, this.g); this.scene.painted(gate ? [...this.D.props, gate] : this.D.props); }
   pads() { const l = [], m = new Float32Array(12); for (const p of this.D.props) { const k = this.game.kind(p.type); if (!k || !k.pieces.some(q => q.pin && q.pad)) continue; for (const q of k.pieces) { const b = q.pin && q.pad && this.game.brushes.get(M.hashU(q.pin)); if (!b) continue; matrix(m, 0, p, p.y, k.group ? q : null); l.push({ b, x: m[3], y: -m[11], z: m[7], size: q.pad * Math.hypot(m[0], m[4], m[8]), turn: Math.atan2(-m[8], m[0]) }); } } return l; }
   /** What stands under a place: the ground, or the road above it. */
   floor = (x, z) => { let y = this.land.at(x, z); const g = this.g; if (g.M > 2) { const r = M.nearRoad(g, x, z); if (r && r.dist < r.s.w / 2 + .5 && abs(r.off) <= r.s.w / 2 + .5) { const s = this.D.pts[r.s.seg]?.s, q = M.roadY(r.s, r.off); if (s && s.tunnel && this.land.open(x, z, y)) y = q; else if (s && s.bridge && !s.tunnel ? true : q > y - 3) y = max(y, q); } } return y; };

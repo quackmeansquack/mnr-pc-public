@@ -65,7 +65,7 @@ export class TestKarts {
   /** What stands on the track that karts use, looked up again now and then since it can be edited while they drive. */
   things() {
     const { A } = this, now = performance.now(); if (this.use && now - this.looked < 500) return; this.looked = now; this.use = []; const ramps = new Set();
-    for (const p of A.D.props) { const k = p.kind || A.game.kind(p.type); if (!k || k.group) continue; k.use ??= USE(k); if (!k.use) continue; const r = A.g.M > 4 ? M.nearRoad(A.g, p.x, p.z) : null, b = A.scene.box(k), size = hypot(b[3] - b[0], b[4] - b[1]) / 2 * p.s; if (!r || r.dist > r.s.w / 2 + size + 1) continue; if (k.use === 'smack' && size > 2.5) continue;
+    for (const p of A.D.props) { const k = p.kind || A.game.kind(p.type); if (!k || k.group) continue; k.use ??= USE(k); if (!k.use) continue; const r = A.g.M > 4 ? M.nearRoad(A.g, p.x, p.z) : null, b = A.scene.box(k, true), size = hypot(b[3] - b[0], b[4] - b[1]) / 2 * p.s; if (!r || r.dist > r.s.w / 2 + size + 1) continue; if (k.use === 'smack' && size > 2.5) continue;
       if (k.use === 'deck') ramps.add(p); else { const m = new Float32Array(12); matrix(m, 0, p, p.y); this.use.push({ p, k, use: k.use, m, b, size }); } }
     this.ramps = ramps;
   }

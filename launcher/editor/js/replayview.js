@@ -11,6 +11,7 @@ import { Res, Cars, seen } from './cars.js';
 import { readActing } from './acting.js';
 import { readParts, Faces } from './faces.js';
 import { Watch, readMiens, mienAt } from './gestures.js';
+import { unseen } from './decals.js';
 import { effects as around, wheels, follow, chase, cross, MARKS, PIT, DIST } from './fx.js';
 
 const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
@@ -73,7 +74,7 @@ async function props() {
   const by = new Map(); Q.props.forEach((p, i) => { const k = p.id + (Q.moves.has(i) ? 'm' : ''); (by.get(k) || by.set(k, { id: p.id, moves: Q.moves.has(i), l: [] }).get(k)).l.push(i); }); let left = by.size, all = by.size; S.missing = []; const jobs = [];
   for (const g of by.values()) jobs.push((async () => {
     const m = await res.model(g.id); if (!m) { S.missing.push(g.id); return; }
-    m.done ||= Promise.all(m.meshes.map(async x => { const c = x.textures.find(t => t.slot === 0xdce06689)?.id, t = c && await res.picture(c); if (c && !t && x.textures.some(t => t.slot === 0x19410f73) || /^GEN_TRANSPARENT/i.test(t?.name)) return null; const f = x.shader === SHINES && x.textures.find(t => t.slot === 0x19410f73)?.id, s = f && await res.picture(f), made = Object.assign(gl.mesh(x, t?.t, t?.cut || (/_trans/i.test(x.material) ? -2 : 0)), { anim: x.anim, glow: s?.t }); if (gl.real) made.real = await gl.real.material(x, id => res.picture(id), 'inst').catch(e => (console.warn(x.material, e), null)); return made; })).then(l => l.filter(Boolean));
+    m.done ||= Promise.all(m.meshes.map(async x => { if (unseen(x)) return null; const c = x.textures.find(t => t.slot === 0xdce06689)?.id, t = c && await res.picture(c); if (c && !t && x.textures.some(t => t.slot === 0x19410f73) || /^GEN_TRANSPARENT/i.test(t?.name)) return null; const f = x.shader === SHINES && x.textures.find(t => t.slot === 0x19410f73)?.id, s = f && await res.picture(f), made = Object.assign(gl.mesh(x, t?.t, t?.cut || (/_trans/i.test(x.material) ? -2 : 0)), { anim: x.anim, glow: s?.t }); if (gl.real) made.real = await gl.real.material(x, id => res.picture(id), 'inst').catch(e => (console.warn(x.material, e), null)); return made; })).then(l => l.filter(Boolean));
     const e = { key: 'p' + g.id + (g.moves ? 'm' : ''), meshes: await m.done, l: g.l, moves: g.moves, mats: new Float32Array(12 * g.l.length) }; if (!e.meshes.length) return; sets.push(e); if (!g.moves) { stand(e, i => Q.props[i].first); wall(e, m); } else { const f = new Float32Array(e.mats.length); g.l.forEach((i, n) => row(f, 12 * n, Q.props[i].first, 0, Q.props[i].first, 0, 0)); wall({ mats: f, l: g.l }, m); } /* (what moves, where it starts) */ dirty = true;
   })().finally(() => { left--; if (all > 40) say(`Loading the track's objects, ${all - left} of ${all}`); }));
   await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 6000))]); Promise.all(jobs).then(() => dirty = true);

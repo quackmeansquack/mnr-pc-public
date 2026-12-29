@@ -6,6 +6,7 @@ import { modelPack, readModel, splitPack, texturePack, unpackDxt } from './model
 import { Pieces } from './road.js';
 import { GATE } from './track.js';
 import { Brushes, channel } from './ground.js';
+import { readDecals, decalOf } from './decals.js';
 
 const DIR = 'WORLD/TRACKSTUDIO/', STYLES = ['STUNT', 'CARNIVAL', 'CONSTRUCTION', 'PREHISTORIC', 'MOONCOLONY', 'CHRISTMAS', 'WATERWORLD', 'JUNKYARD', 'GLADIATOR', 'HAUNTED', 'PROGRESSIVE'], SETS = ['WESTERN', 'PIRATE', 'ALIEN', 'MEDIEVAL'];
 export const THEME_NAMES = { 1: 'Alpine', 2: 'Desert', 3: 'Seaside', 4: 'Jungle', 5: 'Asian', 6: 'Arctic', 7: 'Metropolis' };
@@ -27,7 +28,7 @@ export class Game {
     const g = this.packs.get('GLOBAL').now, b = this.bins.get('GLOBAL').now, wall = this.packs.get('THEME05')?.now; // (the ground under the Great Wall is the one shape that isn't shared)
     const noise = splitPack(perm, temp), mask = b.index.get(hashU('TERRAINBLEND')); // (the noise pictures of the brushes are with the karts' textures)
     this.brushes = new Brushes(this.parts, n => readModel(g, hashU(n)) || wall && readModel(wall, hashU(n)), (n, k) => { const u = hashU(n), t = b.index.get(u), o = t ? null : noise.get(u); return t || o ? channel(t || o, t ? b.data : temp, k) : null; }, mask && channel(mask, b.data));
-    say('Sorting the props'); await this.lists(); return this;
+    this.decals = await get('/game/GLOBAL/EFFECTS.BIN').then(readDecals).catch(() => new Map()); say('Sorting the props'); await this.lists(); return this;
   }
   text(k, d) { return this.texts.get(k.toLowerCase()) ?? d; }
   label(p) { return this.text(p.name + (/_chunk$/i.test(p.name) ? '' : '_CHUNK')) || this.text(p.name) || pretty(p.name); }
@@ -65,7 +66,9 @@ export class Game {
     q = { p: Promise.all([get(this.path(p, 'TEXTUREPACK.PERM.IDX')), get(this.path(p, 'TEXTUREPACK.PERM.BIN'))]).then(([i, d]) => q.now = { index: texturePack(i, d), data: d }).catch(() => q.now = { index: new Map(), data: new Uint8Array() }) };
     this.bins.set(p, q); for (const k of this.bins.keys()) { if (this.bins.size <= 5) break; if (k !== 'GLOBAL' && k !== p) this.bins.delete(k); } return q.p;
   }
-  model(name, pack) { const id = typeof name === 'number' ? name : hashU(name), k = pack + id; let q = this.models.get(k); if (!q) { q = (async () => { for (const p of new Set([pack, 'GLOBAL', 'THEME99'])) { if (!this.have.has(p)) continue; const q = await this.pack(p); let m = readModel(q, id); if (!m) continue; if (typeof name !== 'number' && !m.meshes.some(solid)) for (const e of ['_GEO', '01_GEO', '_01_GEO']) { const g = readModel(q, hashU(name + e)); if (g) { m = { ...g, min: m.min, max: m.max }; break; } } return { ...m, pack: p }; } return null; })(); this.models.set(k, q); } return q; }
+  model(name, pack) { const id = typeof name === 'number' ? name : hashU(name), k = pack + id; let q = this.models.get(k); if (!q) { q = (async () => { for (const p of new Set([pack, 'GLOBAL', 'THEME99'])) { if (!this.have.has(p)) continue; const q = await this.pack(p); let m = readModel(q, id); if (!m) continue; if (typeof name !== 'number' && !m.meshes.some(solid)) { const clear = m.meshes.some(x => x.textures.length && x.textures.every(t => CLEAR.has(t.id))), own = clear && (await this.moves.whole(name))?.bones.some(b => /_GEO$/i.test(b.name)); if (!own) for (const e of ['_GEO', '01_GEO', '_01_GEO']) { const g = readModel(q, hashU(name + e)); if (g) { m = { ...g, min: m.min, max: m.max, ...clear ? { min: g.min.map((v, i) => Math.min(v, m.min[i])), max: g.max.map((v, i) => Math.max(v, m.max[i])), touch: { min: m.min, max: m.max } } : {} }; break; } } } return { ...m, pack: p }; } return null; })(); this.models.set(k, q); } return q; }
+  /** What the game paints on the ground for a model, if it does (decals.js). */
+  decal(model) { return typeof model === 'string' ? decalOf(this.decals, model) : undefined; }
   /** Everything you see of a road piece. Most are made of several models, dirt roads are only painted on. */
   async roadModel(part, pack) {
     const a = part.a, out = { meshes: [], pack, min: [-14, 0, -1], max: [14, 20, 2] }; let first = true;
@@ -73,7 +76,9 @@ export class Game {
     const b = a.Brush && this.byName.get(a.Brush)?.a; if (b?.DiffuseTexture && /DirtRoad/i.test(b.DiffuseTexture)) out.meshes.push({ ...strip(), textures: [{ slot: 0xdce06689, id: b.DiffuseTexture + '|' + b.MaskTexture }], material: 'paint' });
     return out;
   }
-  async texture(id, pack) { for (const p of new Set([pack, 'GLOBAL', 'THEME99'])) { if (!this.have.has(p)) continue; const b = await this.bin(p), t = b.index.get(id); if (t) return { ...t, data: b.data.subarray(t.at, t.at + t.size) }; } return null; }
+  async texture(id, pack) { for (const p of new Set([pack, 'GLOBAL', 'THEME99'])) { if (!this.have.has(p)) continue; const b = await this.bin(p), t = b.index.get(id); if (t) return { ...t, data: b.data.subarray(t.at, t.at + t.size) }; } return this.common(id); }
+  /** A picture that is in no track's pack: plain black for chrome, reflections and such. */
+  async common(id) { const d = await get('/api/res/picture/' + id).catch(() => null); if (!d) return null; const v = view(d), n = d.subarray(16, 64); return { w: v.getInt32(0, true), h: v.getInt32(4, true), mips: v.getInt32(8, true), dxt: v.getInt32(12, true), name: String.fromCharCode(...n.subarray(0, Math.max(0, n.indexOf(0)))), kind: d[57], cut: [0, .42, -1, -3][d[58]] || 0, data: d.subarray(64) }; }
   /** Any prop a track may hold, also ones the menus leave out. */
   kind(id) {
     let k = this.kinds.get(id); if (k !== undefined) return k; const p = this.byChunk.get(id) || this.parts.find(q => hashU(q.name) === id && q.a.NumProps); k = null;
@@ -83,7 +88,7 @@ export class Game {
   def(k) { return { name: k.part.name, id: k.id, pieces: k.pieces, values: k.settings.map(s => [s.key, s.def]) }; }
 }
 /** Trees and some others keep only a simple block for collisions under their own name, and what you see under a second one. */
-const solid = x => x.textures.length > 1 || x.textures.length > 0 && !/collision/i.test(x.material); // (collision shapes have no pictures, or one)
+const CLEAR = new Set(['GEN_TRANSPARENT_1_D', 'GEN_TRANSPARENT_RED_D'].map(hashU)), solid = x => x.textures.length > 1 || x.textures.length > 0 && !/collision/i.test(x.material) && !CLEAR.has(x.textures[0].id); // (and jumps, vents and trampolines the place where they catch a kart) (collision shapes have no pictures, or one)
 /** A flat stretch of road, 20 m long, for the painted ones. */
 function strip() { const X = 10, Y = 10, n = (X + 1) * (Y + 1), pos = new Float32Array(3 * n), normal = new Float32Array(3 * n), uv = new Float32Array(2 * n), index = []; for (let j = 0, k = 0; j <= Y; j++) for (let i = 0; i <= X; i++, k++) { pos.set([(i / X - .5) * 25, j / Y * 20, .02], 3 * k); normal[3 * k + 2] = 1; uv.set([i / X, j / Y], 2 * k); if (i < X && j < Y) index.push(k, k + 1, k + X + 1, k + 1, k + X + 2, k + X + 1); } return { pos, normal, uv, color: new Uint8Array(4 * n).fill(200), index: new Uint32Array(index) }; }
 const cap = s => s[0] + s.slice(1).toLowerCase().replace('colony', ' Colony').replace('world', ' World').replace('yard', 'yard');
