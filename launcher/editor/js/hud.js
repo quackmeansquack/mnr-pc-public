@@ -26,9 +26,9 @@ export class Hud {
     const p = this.pics[n]; if (!p || !c) return p; const k = n + c; let t = this.tints.get(k); if (t) return t; t = document.createElement('canvas'); t.width = p.width; t.height = p.height; const x = t.getContext('2d'); x.drawImage(p, 0, 0); x.globalCompositeOperation = 'multiply'; x.fillStyle = css(c); x.fillRect(0, 0, t.width, t.height); x.globalCompositeOperation = 'destination-in'; x.drawImage(p, 0, 0); this.tints.set(k, t); return t;
   }
   text(x, s, X, Y, size, col, side = 'left') { x.font = `${size}px ${FONT}`; x.textAlign = side; x.textBaseline = 'alphabetic'; x.shadowColor = 'rgba(0,0,0,.85)'; x.shadowBlur = 5 * this.k; x.fillStyle = col; x.fillText(s, X, Y); x.shadowBlur = 0; }
-  /** Draws it for racer s at t. x: a picture's context, wide: how wide that is, from and to: the lines it may use. The bar and the map stay at the left end, the rest at the right one. */
-  draw(x, t, s, wide, from, to) {
-    this.hits = []; const i = this.index(t), v = this.at(i, s); if (!v?.[0]) return; const k = min(wide / 1280, (to - from) / 720); this.box = { x: 0, y: from, k }; this.k = k * x.getTransform().a; x.save(); x.translate(0, from); x.scale(k, k); x.imageSmoothingQuality = 'high';
+  /** Draws it for racer s at t. x: a picture's context, wide: how wide that is, from and to: the lines it may use, left: where it begins. The bar and the map stay at the left end, the rest at the right one. */
+  draw(x, t, s, wide, from, to, left = 0) {
+    this.hits = []; const i = this.index(t), v = this.at(i, s); if (!v?.[0]) return; const k = min(wide / 1280, (to - from) / 720); this.box = { x: left, y: from, k }; this.k = k * x.getTransform().a; x.save(); x.translate(left, from); x.scale(k, k); x.imageSmoothingQuality = 'high';
     this.bar(x, t, i, s, v); if (this.path) this.map(x, t, s); x.translate(wide / k - 1280 - EDGE[0], EDGE[1]); this.top(x, t, i, s, v); x.translate(0, -EDGE[1]); this.boost(x, t, v); x.translate(0, -EDGE[1]); this.weapon(x, t, i, s, v); x.restore();
   }
   top(x, t, i, s, v) {

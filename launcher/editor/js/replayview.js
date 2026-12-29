@@ -18,10 +18,10 @@ import { Tags } from './tags.js';
 import { Wrecks } from './wrecks.js';
 import { Hud } from './hud.js';
 
-const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
+const $ = s => document.querySelector(s), { min, max, abs, floor, ceil, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
 const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';'), post = (p, o) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o || {}) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; });
 const file = new URLSearchParams(location.search).get('file') || '', C = {}, NODE = NSTATE;
-const S = window.replay = { t: 0, on: false, speed: 1, who: 0, cam: 'chase', names: true, hud: false, pad: false, yaw: 0, pit: .272, dist: 3.13, free: null, zoom: 1 };
+const S = window.replay = { t: 0, on: false, speed: 1, who: 0, cam: 'chase', names: true, hud: false, split: false, picks: null, pad: false, yaw: 0, pit: .272, dist: 3.13, free: null, zoom: 1 };
 let Q, gl, scene, world, cars, res, dirty = true, last = 0, sets = [], ends = null, PM = null, cam = null;
 
 // ---- start ----
@@ -164,8 +164,8 @@ function stand_(s, n) {
 }
 /** The shot a moment falls in. */
 function shotAt(s, t) { const c = shots(s), i = Q.index(t); let l = 0, h = c.length - 2; while (l < h) { const m = l + h + 1 >> 1; c[m] <= i ? l = m : h = m - 1; } return max(0, l); }
-function look(t) {
-  const s = S.who, p = spot(s, t) || Q.racers.map((_, i) => spot(i, t)).find(Boolean), far = 9000; if (!p) return cam || { e: [0, 60, 90], t: [0, 0, 0], fov: .9, near: .3, far, sr: 90 }; const base = { fov: .95, near: .1, far, sr: 38, st: [p.x, p.y, p.z] };
+function look(t, s = S.who) {
+  const p = spot(s, t) || Q.racers.map((_, i) => spot(i, t)).find(Boolean), far = 9000; if (!p) return cam || { e: [0, 60, 90], t: [0, 0, 0], fov: .9, near: .3, far, sr: 90 }; const base = { fov: .95, near: .1, far, sr: 38, st: [p.x, p.y, p.z] };
   if (S.cam === 'free') { const f = S.free; return { ...base, e: f.e, t: [f.e[0] - sin(f.yaw) * cos(f.pit), f.e[1] + sin(f.pit), f.e[2] - cos(f.yaw) * cos(f.pit)], fov: f.fov, sr: 110, st: [f.e[0] - sin(f.yaw) * 70, p.y, f.e[2] - cos(f.yaw) * 70] }; }
   if (S.cam === 'side') { const c = stand_(s, shotAt(s, t)), q = mean(s, t, .1, .1) || p; let d = 0, m = 0; for (let i = -4; i <= 4; i++) { const r = spot(s, clamp(t + i * .1, Q.start, Q.end)); if (!r || hypot(r.x - p.x, r.z - p.z) > 60) continue; d += Math.log(max(4, hypot(r.x - c.e[0], r.y - c.e[1], r.z - c.e[2]))); m++; } d = m ? Math.exp(d / m) : 12; /* (the zoom follows the way there over most of a second, so it doesn't snap as a fast kart goes by, and a faster kart gets a wider picture, so the background rushes past no quicker) */ return { ...base, e: c.e, t: [q.x, q.y + .45, q.z], fov: clamp(2 * Math.atan(3.3 * (c.g || 1) / d) / S.zoom, .09, 1.15), sr: 55 }; }
   if (S.cam === 'driver') { const u = p.u, f = p.f, e = [0, 1, 2].map(i => [p.x, p.y, p.z][i] + u[i] * .98 - f[i] * .3); return { ...base, e, t: e.map((v, i) => v + f[i] * 6 - u[i] * 1.5), fov: 1.15 / S.zoom, near: .06 }; }
@@ -199,15 +199,43 @@ async function tick(now) {
   try { await draw(S.t); if (now - tickUi > 90 || !S.on) { tickUi = now; live(); } } catch (e) { console.error(e); } busy = false;
 }
 async function draw(t) {
-  const { a, b, k } = await Q.around(t); gl.now = t; if (S.miens) cars.cars.forEach((c, s) => c.face?.show(mienAt(S.miens[s], S.script, t))); if (S.wrecks) await S.wrecks.show(t, cars.cars, S.rules || null); cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = S.view = look(t); effects(t); { const k = spot(S.who, t); if (k && S.cam !== 'map') scene.tufts(k.x, k.z); } const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
-  if (S.cam === 'map') o.fog = null; PM = gl.draw(cam, { ...o, small: S.cam !== 'map', grid: 0, lim: world ? world.D.size / 2 : 1e9 }).P; over(t);
+  const { a, b, k } = await Q.around(t); gl.now = t; if (S.miens) cars.cars.forEach((c, s) => c.face?.show(mienAt(S.miens[s], S.script, t))); if (S.wrecks) await S.wrecks.show(t, cars.cars, S.rules || null); const l = views(); cars.show(a, b, k, !l && S.cam === 'driver' ? S.who : -1); move(a, b, k); const all = gl.actors, c = $('#ov'), x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height);
+  if (!l) { shoot(t, S.who); return over(t, S.who); } gl.wipe(); const T = S.tiles = tiles(l.length); // (one after the other, each with its own camera, sparks and grass)
+  for (const [i, s] of l.entries()) { shoot(t, s, i, T[i], l.length > 6 ? 0 : l.length > 4 ? 30 : 48); gl.actors = all; over(t, s, T[i]); }
 }
-/** Names over the karts, as the game shows them; everybody as a dot on the map. */
+/** The racers with a picture of their own, or null for one picture. */
+function views() { if (!S.split || S.cam === 'map' || S.cam === 'free') return null; const l = chosen(); return l.length > 1 ? l : null; }
+const chosen = () => (S.picks || Q.racers.map((r, s) => s)).filter(s => Q.racers[s]), bared = () => document.body.classList.contains('bare');
+/** The places of n pictures: as large as they can be, the last row in the middle. In points of the canvas, and as the page counts (x, y, w, h). */
+function tiles(n) {
+  const r = S.r, W = $('#cv').width, H = $('#cv').height, top = bared() ? 0 : round($('#top').offsetHeight * r), high = (bared() ? H : H - round($('#bar').offsetHeight * r)) - top, gap = max(2, round(3 * r)); let best = null;
+  for (let c = 1; c <= n; c++) { const q = ceil(n / c), w = floor((W - gap * (c - 1)) / c), h = floor((high - gap * (q - 1)) / q), v = min(w / 16, h / 9); if (!best || v > best.v * 1.02) best = { v, c, q, w, h }; }
+  const { c, q, w, h } = best, l = []; for (let i = 0; i < n; i++) { const y = floor(i / c), many = y === q - 1 ? n - c * y : c, x = round((W - many * w - (many - 1) * gap) / 2) + (i - c * y) * (w + gap), Y = top + y * (h + gap); l.push({ box: [x, H - Y - h, w, h], x: x / r, y: Y / r, w: w / r, h: h / r }); } return l;
+}
+/** Whether a racer, or their shadow, can be in the picture of another one. (what flew off a kart can be far from it) */
+function visible(q, t, wide, who, high) {
+  const p = spot(q, t); if (!p || cars.cars[q].burst) return true; const me = spot(who, t); if (me && hypot(p.x - me.x, p.y - me.y, p.z - me.z) < 12) return true;
+  const d = [p.x - cam.e[0], p.y + .5 - cam.e[1], p.z - cam.e[2]], f = cam.t.map((v, i) => v - cam.e[i]), l = hypot(...f) || 1, on = (d[0] * f[0] + d[1] * f[1] + d[2] * f[2]) / l, far = hypot(...d), h = Math.tan(cam.fov / 2), r = 5; if (far < r * 2) return true; if (on < -r || far * h > high) return false; /* (a kart less than a point high) */
+  return Math.sqrt(max(0, far * far - on * on)) < max(0, on) * h * hypot(1, wide) + r * hypot(1, h * hypot(1, wide));
+}
+/** One picture of the race. */
+function shoot(t, s, i = 0, tile = null, far = 48) {
+  cam = S.view = look(t, s); effects(t); { const k = spot(s, t); if (k && S.cam !== 'map' && far) scene.tufts(k.x, k.z, far, i); } const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
+  if (S.cam === 'map') o.fog = null; const all = gl.actors; const high = tile ? tile.box[3] : $('#cv').height; if (S.cam !== 'map') gl.actors = cars.cars.flatMap((c, q) => q !== s && !visible(q, t, tile ? tile.w / tile.h : innerWidth / innerHeight, s, high) ? [] : tile && q === s && S.cam === 'driver' ? c.drawn.filter(o => o.pose !== 'driver') : c.drawn);
+  PM = gl.draw(cam, { ...o, box: tile?.box, view: far ? i : -1, cull: true, few: far < 48, small: S.cam !== 'map', grid: 0, lim: world ? world.D.size / 2 : 1e9 }).P; gl.actors = all;
+}
+/** Names over the karts, as the game shows them; everybody as a dot on the map. (who: the racer the picture follows, b: its place among several) */
 let tags = null;
-function over(t) {
-  const c = $('#ov'), x = c.getContext('2d'), r = S.r; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); const map = S.cam === 'map'; if (S.hud && !map) { x.setTransform(r, 0, 0, r, 0, 0); const clear = document.body.classList.contains('bare'); screen().draw(x, t, S.who, innerWidth, clear ? 0 : $('#top').offsetHeight, clear ? innerHeight : innerHeight - $('#bar').offsetHeight); } if (!S.names && !map) return; x.setTransform(r, 0, 0, r, 0, 0); const l = [];
-  Q.racers.forEach((q, s) => { if (s === S.who && !map && (S.cam === 'driver' || S.cam === 'chase')) return; const p = spot(s, t); if (!p) return; const y = p.y + (map ? 0 : 1.6), w = PM[3] * p.x + PM[7] * y + PM[11] * p.z + PM[15]; if (w < 1) return; l.push({ s, name: name(q), d: hypot(p.x - cam.e[0], p.y - cam.e[1], p.z - cam.e[2]) * cam.fov, x: (PM[0] * p.x + PM[4] * y + PM[8] * p.z + PM[12]) / w * innerWidth / 2 + innerWidth / 2, y: innerHeight / 2 - (PM[1] * p.x + PM[5] * y + PM[9] * p.z + PM[13]) / w * innerHeight / 2, v: p.v }); });
-  if (!map) { tags ||= new Tags(p => res.get(p), () => dirty = true); tags.draw(x, l, innerHeight); return; }
+function over(t, who, b = null) {
+  const x = $('#ov').getContext('2d'), r = S.r, map = S.cam === 'map'; x.setTransform(r, 0, 0, r, 0, 0); if (!b) { names(x, t, who, { x: 0, y: 0, w: innerWidth, h: innerHeight }, map); return; }
+  x.save(); x.beginPath(); x.rect(b.x, b.y, b.w, b.h); x.clip(); names(x, t, who, b, false);
+  if (S.names) { const v = at(Q.index(t), who), n = v?.[STATE.place], k = clamp(b.h / 360, .8, 1.5), text = (n > 0 ? n + '  ' : '') + name(Q.racers[who]); x.font = `${19 * k}px "ModNation Body","Segoe UI",sans-serif`; x.textAlign = 'center'; x.textBaseline = 'alphabetic'; x.shadowColor = '#000'; x.shadowBlur = 5 * r; x.fillStyle = '#fff'; for (let i = 0; i < 2; i++) x.fillText(text, b.x + b.w / 2, b.y + b.h - 10 * k); x.shadowBlur = 0; }
+  if (who === S.who && !bared()) { x.strokeStyle = C.acc; x.lineWidth = 4; x.strokeRect(b.x, b.y, b.w, b.h); } x.restore();
+}
+function names(x, t, who, b, map) {
+  if (S.hud && !map) { const one = !S.tiles || !views(), top = one && !bared() ? $('#top').offsetHeight : 0, low = one && !bared() ? $('#bar').offsetHeight : 0; screen().draw(x, t, who, b.w, b.y + top, b.y + b.h - low, b.x); } if (!S.names && !map) return; const l = [];
+  Q.racers.forEach((q, s) => { if (s === who && !map && (S.cam === 'driver' || S.cam === 'chase')) return; const p = spot(s, t); if (!p) return; const y = p.y + (map ? 0 : 1.6), w = PM[3] * p.x + PM[7] * y + PM[11] * p.z + PM[15]; if (w < 1) return; l.push({ s, name: name(q), d: hypot(p.x - cam.e[0], p.y - cam.e[1], p.z - cam.e[2]) * cam.fov, x: (PM[0] * p.x + PM[4] * y + PM[8] * p.z + PM[12]) / w * b.w / 2 + b.x + b.w / 2, y: b.y + b.h / 2 - (PM[1] * p.x + PM[5] * y + PM[9] * p.z + PM[13]) / w * b.h / 2, v: p.v }); });
+  if (!map) { tags ||= new Tags(p => res.get(p), () => dirty = true); tags.draw(x, l, b.h); return; }
   x.font = '600 13px "Segoe UI",system-ui,sans-serif'; x.textBaseline = 'middle'; for (const n of l) {
     const on = n.s === S.who; x.beginPath(); x.arc(n.x, n.y, on ? 8 : 6, 0, 7); x.fillStyle = on ? '#f59a00' : '#fff'; x.fill(); x.lineWidth = 2; x.strokeStyle = on ? '#fff' : '#111'; x.stroke(); if (!S.names) continue; const text = `${n.v[STATE.place] > 0 ? n.v[STATE.place] : ''}  ${n.name}`.trim(), w = x.measureText(text).width, X = n.x + 14 + w / 2;
     x.fillStyle = 'rgba(12,12,14,.68)'; x.beginPath(); x.roundRect(X - w / 2 - 9, n.y - 11, w + 17, 22, 5); x.fill(); x.fillStyle = '#fff'; x.fillText(text, X - w / 2 - 1, n.y + .5); }
@@ -245,9 +273,16 @@ function down(i, s, [, hold, press, up]) {
 function ui() {
   $('#play').innerHTML = S.on ? PAUSE : PLAY; $('#play').setAttribute('aria-label', S.on ? 'Pause' : 'Play');
   $('#speeds').innerHTML = SPEEDS.map(v => `<button data-v="${v}" class="${v === S.speed ? 'on' : ''}" aria-pressed="${v === S.speed}">${v}x</button>`).join(''); $('#cams').innerHTML = CAMS.map(([k, n, h]) => `<button data-v="${k}" class="${k === S.cam ? 'on' : ''}" aria-pressed="${k === S.cam}" title="${n} (${h})">${n}</button>`).join('');
-  $('#tnames').classList.toggle('on', S.names); $('#thud').classList.toggle('on', S.hud); $('#thud').setAttribute('aria-pressed', S.hud); document.body.classList.toggle('hud', S.hud && S.cam !== 'map'); $('#tpad').classList.toggle('on', S.pad); $('#tnames').setAttribute('aria-pressed', S.names); $('#tpad').setAttribute('aria-pressed', S.pad); $('#pad').hidden = !S.pad; $('#keys').innerHTML = KEYS.map(([n]) => `<span>${n}</span>`).join(''); if (Q) live(); dirty = true;
+  $('#split').hidden = Q && Q.racers.filter(Boolean).length < 2; $('#tsplit').classList.toggle('on', S.split); $('#tsplit').setAttribute('aria-pressed', S.split); $('#tpick').hidden = !S.split; if (!S.split) $('#picks').hidden = true; $('#tpick').setAttribute('aria-expanded', !$('#picks').hidden); $('#tpick').classList.toggle('on', !$('#picks').hidden); document.body.classList.toggle('split', !!(Q && views())); if (!$('#picks').hidden) picks(); $('#tnames').classList.toggle('on', S.names); $('#thud').classList.toggle('on', S.hud); $('#thud').setAttribute('aria-pressed', S.hud); document.body.classList.toggle('hud', S.hud && S.cam !== 'map'); $('#tpad').classList.toggle('on', S.pad); $('#tnames').setAttribute('aria-pressed', S.names); $('#tpad').setAttribute('aria-pressed', S.pad); $('#pad').hidden = !S.pad; $('#keys').innerHTML = KEYS.map(([n]) => `<span>${n}</span>`).join(''); if (Q) live(); dirty = true;
 }
 $('#speeds').onclick = e => { const v = e.target.dataset.v; if (v) { S.speed = +v; ui(); } }; $('#cams').onclick = e => { const v = e.target.dataset.v; if (v) cut(v); };
+/** The list to choose from: everybody, or only some. */
+function picks() {
+  const i = Q.index(S.t), on = chosen(), l = Q.racers.map((r, s) => ({ r, s, p: at(i, s)?.[STATE.place] || 99 })).filter(o => o.r).sort((a, b) => a.p - b.p || a.s - b.s);
+  $('#picks').innerHTML = `<button class="all" data-s="all" aria-pressed="${on.length === l.length}"><i></i><span>Everybody</span></button>` + l.map(({ r, s, p }) => `<button data-s="${s}" aria-pressed="${on.includes(s)}"><i></i><b>${p < 99 && p > 0 ? p : ''}</b><span>${esc(name(r))}</span></button>`).join('');
+}
+$('#picks').onclick = e => { const b = e.target.closest('button'), s = b?.dataset.s; if (!s) return; const all = Q.racers.map((r, i) => i).filter(i => Q.racers[i]), on = chosen(); if (s === 'all') S.picks = on.length === all.length ? [S.who] : null; else { const n = +s, l = on.includes(n) ? on.filter(i => i !== n) : [...on, n].sort((a, b) => a - b); if (!l.length) return; S.picks = l.length === all.length ? null : l; } if (!chosen().includes(S.who)) S.who = chosen()[0]; ui(); $(`#picks [data-s="${s}"]`)?.focus(); };
+$('#tsplit').onclick = () => { S.split = !S.split; if (S.split) { if (S.cam === 'map' || S.cam === 'free') cut('chase'); if (chosen().length < 2) S.picks = null; if (!chosen().includes(S.who)) S.who = chosen()[0]; } ui(); }; $('#tpick').onclick = () => { $('#picks').hidden = !$('#picks').hidden; ui(); };
 $('#tnames').onclick = () => { S.names = !S.names; ui(); }; $('#thud').onclick = () => { S.hud = !S.hud; ui(); if (S.hud) heads().catch(e => console.warn('No heads', e)); }; $('#tpad').onclick = () => { S.pad = !S.pad; ui(); };
 const go = t => { S.t = clamp(t, Q.start, Q.end); dirty = true; }, play = () => { if (!S.on && S.t >= Q.end - .01) S.t = Q.start; S.on = !S.on; ui(); }, step = d => { S.on = false; go(Q.sum.t[clamp(Q.index(S.t + 1e-6) + d, 0, Q.sum.n - 1)]); ui(); };
 $('#play').onclick = play; $('#b5').onclick = () => go(S.t - 5); $('#f5').onclick = () => go(S.t + 5); $('#bf').onclick = () => step(-1); $('#ff').onclick = () => step(1);
@@ -291,12 +326,14 @@ S.steerSign = 1;
 
 // ---- mouse and keys ----
 const cv = $('#cv'), held = new Set(); let drag = null;
-cv.addEventListener('contextmenu', e => e.preventDefault()); cv.addEventListener('pointerdown', e => { const h = S.hud && S.cam !== 'map' && hud ? hud.who(e.clientX, e.clientY) : -1; if (h >= 0) { S.who = h; dirty = true; live(); return; } cv.focus(); cv.setPointerCapture(e.pointerId); drag = [e.clientX, e.clientY]; });
+cv.addEventListener('contextmenu', e => e.preventDefault()); /** The racer whose picture is at a place on the screen, or -1. */
+const tileAt = e => { const l = views(), i = l && S.tiles ? S.tiles.findIndex(b => e.clientX >= b.x && e.clientX < b.x + b.w && e.clientY >= b.y && e.clientY < b.y + b.h) : -1; return i < 0 ? -1 : l[i] ?? -1; };
+cv.addEventListener('pointerdown', e => { const p = tileAt(e); if (p >= 0 && p !== S.who) { S.who = p; dirty = true; live(); } const h = S.hud && S.cam !== 'map' && hud && !views() ? hud.who(e.clientX, e.clientY) : -1; if (h >= 0) { S.who = h; dirty = true; live(); return; } cv.focus(); cv.setPointerCapture(e.pointerId); drag = [e.clientX, e.clientY]; });
 cv.addEventListener('pointermove', e => { if (!drag) return; const dx = e.clientX - drag[0], dy = e.clientY - drag[1]; drag = [e.clientX, e.clientY]; if (S.cam === 'free') { S.free.yaw += dx * .004 * S.free.fov; S.free.pit = clamp(S.free.pit + dy * .004 * S.free.fov, -1.5, 1.5); } else if (S.cam === 'chase') { S.yaw -= dx * .006; S.pit = clamp(S.pit + dy * .004, -.05, 1.35); } dirty = true; });
-cv.addEventListener('pointerup', () => drag = null); cv.addEventListener('dblclick', () => { S.yaw = 0; S.pit = PIT; S.dist = DIST; S.zoom = 1; dirty = true; });
+cv.addEventListener('pointerup', () => drag = null); cv.addEventListener('dblclick', e => { const p = tileAt(e); if (p >= 0) { S.who = p; S.split = false; ui(); return; } S.yaw = 0; S.pit = PIT; S.dist = DIST; S.zoom = 1; dirty = true; });
 cv.addEventListener('wheel', e => { e.preventDefault(); const k = exp(clamp(e.deltaY, -240, 240) * .0012); if (S.cam === 'chase') S.dist = clamp(S.dist * k, 1.4, 90); else if (S.cam === 'free') S.free.fov = clamp(S.free.fov * k, .12, 1.4); else S.zoom = clamp(S.zoom / k, S.cam === 'map' ? .7 : .35, 14); dirty = true; }, { passive: false });
 function fly(dt) { const f = S.free, k = (a, b) => (held.has(a) ? 1 : 0) - (held.has(b) ? 1 : 0), x = k('KeyD', 'KeyA'), z = k('KeyW', 'KeyS'), y = k('KeyE', 'KeyQ'); if (!x && !y && !z) return false; const v = (held.has('ShiftLeft') || held.has('ShiftRight') ? 70 : 20) * dt; f.e[0] += (-sin(f.yaw) * cos(f.pit) * z + cos(f.yaw) * x) * v; f.e[2] += (-cos(f.yaw) * cos(f.pit) * z - sin(f.yaw) * x) * v; f.e[1] += (sin(f.pit) * z + y) * v; return true; }
 addEventListener('keydown', e => {
-  if (!Q || !$('#boot').hidden) return; held.add(e.code); if (e.ctrlKey || e.altKey || e.metaKey) return; const other = d => { const l = Q.racers.map((r, s) => ({ s, p: at(Q.index(S.t), s)?.[STATE.place] || 99 })).sort((a, b) => a.p - b.p), i = l.findIndex(o => o.s === S.who); S.who = l[(i + d + l.length) % l.length].s; dirty = true; live(); };
-  const on = { Space: play, KeyP: play, ArrowLeft: () => go(S.t - 5), ArrowRight: () => go(S.t + 5), ArrowUp: () => other(-1), ArrowDown: () => other(1), Comma: () => step(-1), Period: () => step(1), Home: () => go(Q.start), End: () => go(Q.end), KeyN: () => $('#tnames').click(), KeyG: () => $('#thud').click(), KeyI: () => $('#tpad').click(), KeyH: () => bare(!document.body.classList.contains('bare')), Escape: () => document.body.classList.contains('bare') ? bare(false) : full(false), Minus: () => { S.speed = SPEEDS[max(0, SPEEDS.indexOf(S.speed) - 1)]; ui(); }, Equal: () => { S.speed = SPEEDS[min(SPEEDS.length - 1, SPEEDS.indexOf(S.speed) + 1)]; ui(); } }[e.code] || (/^Digit[1-5]$/.test(e.code) ? () => cut(CAMS[e.code[5] - 1][0]) : null); if (!on) return; if (e.code === 'Space' && document.activeElement?.tagName === 'BUTTON') document.activeElement.blur(); e.preventDefault(); on();
+  if (!Q || !$('#boot').hidden) return; held.add(e.code); if (e.ctrlKey || e.altKey || e.metaKey) return; const other = d => { const v = views(), l = Q.racers.map((r, s) => ({ s, p: at(Q.index(S.t), s)?.[STATE.place] || 99 })).filter(o => !v || v.includes(o.s)).sort((a, b) => a.p - b.p), i = l.findIndex(o => o.s === S.who); S.who = l[(i + d + l.length) % l.length].s; dirty = true; live(); };
+  const on = { Space: play, KeyP: play, ArrowLeft: () => go(S.t - 5), ArrowRight: () => go(S.t + 5), ArrowUp: () => other(-1), ArrowDown: () => other(1), Comma: () => step(-1), Period: () => step(1), Home: () => go(Q.start), End: () => go(Q.end), KeyN: () => $('#tnames').click(), KeyG: () => $('#thud').click(), KeyV: () => { if (!$('#split').hidden) $('#tsplit').click(); }, KeyI: () => $('#tpad').click(), KeyH: () => bare(!document.body.classList.contains('bare')), Escape: () => document.body.classList.contains('bare') ? bare(false) : full(false), Minus: () => { S.speed = SPEEDS[max(0, SPEEDS.indexOf(S.speed) - 1)]; ui(); }, Equal: () => { S.speed = SPEEDS[min(SPEEDS.length - 1, SPEEDS.indexOf(S.speed) + 1)]; ui(); } }[e.code] || (/^Digit[1-5]$/.test(e.code) ? () => cut(CAMS[e.code[5] - 1][0]) : null); if (!on) return; if (e.code === 'Space' && document.activeElement?.tagName === 'BUTTON') document.activeElement.blur(); e.preventDefault(); on();
 }); addEventListener('keyup', e => held.delete(e.code)); addEventListener('blur', () => held.clear());

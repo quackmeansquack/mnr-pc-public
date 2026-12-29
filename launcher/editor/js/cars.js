@@ -75,7 +75,7 @@ export class Cars {
   /** Puts everybody where they are between two frames. */
   show(a, b, k, eyes = -1) { // (eyes: whose driver isn't drawn, since the picture is what they see)
     const list = [], n = this.cars.length * POSES.length; if (!this.rows || this.rows.length !== n * ACROSS * 4) this.rows = new Float32Array(n * ACROSS * 4);
-    this.cars.forEach((c, s) => { const x = a.block.racers[s], y = b.block.racers[s]; if (!c.show(x, a.f, y, b.f, k, s * POSES.length)) return; if (!c.gone) list.push(...(s === eyes || c.bare ? c.items.filter(o => !(s === eyes && o.pose === 'driver') && !(c.bare && o.fate)) : c.items)); if (c.burst) list.push(...c.bits()); }); if (n) this.gl.bones(this.rows, ACROSS, n); this.gl.actors = list;
+    this.cars.forEach((c, s) => { const x = a.block.racers[s], y = b.block.racers[s]; const from = list.length; c.drawn = []; if (!c.show(x, a.f, y, b.f, k, s * POSES.length)) return; if (!c.gone) list.push(...(s === eyes || c.bare ? c.items.filter(o => !(s === eyes && o.pose === 'driver') && !(c.bare && o.fate)) : c.items)); if (c.burst) list.push(...c.bits()); c.drawn = list.slice(from); }); /* (drawn: of each racer) */ if (n) this.gl.bones(this.rows, ACROSS, n); this.gl.actors = list;
   }
 }
 

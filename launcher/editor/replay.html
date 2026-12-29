@@ -30,6 +30,8 @@
   <p id="pnone" hidden>This player was on an older version of the game, which doesn't send the stick and the buttons.</p>
 </section>
 
+<section id="picks" hidden aria-label="Racers in the split screen"></section>
+
 <footer id="bar">
   <div id="line"><canvas id="tl" role="slider" tabindex="0" aria-label="Time in the race"></canvas></div>
   <div class="row">
@@ -39,6 +41,7 @@
     <div class="seg" id="speeds" role="group" aria-label="Speed"></div>
     <span class="grow"></span>
     <div class="seg" id="cams" role="group" aria-label="Camera"></div>
+    <span id="split"><button id="tsplit" title="Several racers at once, each with a picture of their own (V). A click on one picks that racer, two clicks show them alone.">Split screen</button><button id="tpick" title="Whose pictures are shown" aria-expanded="false" aria-controls="picks">Choose</button></span>
     <button id="tnames" title="Names over the karts (N)">Names</button>
     <button id="thud" title="The race screen of the game: place, lap, time, weapon, racer bar and map, and the boost meter in races recorded with this version or later (G)">Game HUD</button>
     <button id="tpad" title="What the followed driver does (I)">Inputs</button>

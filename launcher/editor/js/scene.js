@@ -174,17 +174,17 @@ export class Scene {
     }
     for (const k of this.gl.sets.keys()) if (k.startsWith('cover_') && !seen.has(k)) this.gl.put(k, [], null);
   }
-  /** The rest of what grows, around one place: as thick as in a race. */
-  tufts(x, z, R = 48) {
-    const G = this.grown; if (!G) { if (this.tuft) { for (const k of this.gl.sets.keys()) if (k.startsWith('tuft_')) this.gl.put(k, [], null); this.tuft = null; } return; } if (this.tuft && !this.tuft.again && Math.hypot(x - this.tuft.x, z - this.tuft.z) < 1.5) return;
-    const { map, N, cell, D, mix, floor, road, n1, at } = G, out = new Map(), X = (x + D.size / 2) / cell, Y = (D.size / 2 - z) / cell, r = R / cell; this.tuft = { x, z, again: false }; if (at.size > 6000) at.clear();
+  /** The rest of what grows, around one place: as thick as in a race. (view: for which of several pictures) */
+  tufts(x, z, R = 48, view = 0) {
+    const G = this.grown; if (!G) { if (this.tuft) { for (const k of this.gl.sets.keys()) if (k.startsWith('tuft_')) this.gl.put(k, [], null); this.tuft = null; } return; } const was = (this.tuft ||= [])[view], pre = `tuft_${view}_`; if (was && !was.again && was.R === R && Math.hypot(x - was.x, z - was.z) < 1.5) return;
+    const { map, N, cell, D, mix, floor, road, n1, at } = G, out = new Map(), X = (x + D.size / 2) / cell, Y = (D.size / 2 - z) / cell, r = R / cell, now = this.tuft[view] = { x, z, R, again: false }; if (at.size > 6000) at.clear();
     for (let j = Math.max(0, Math.floor(Y - r)); j <= Math.min(N - 1, Y + r + 1); j++) for (let i = Math.max(0, Math.floor(X - r)); i <= Math.min(N - 1, X + r + 1); i++) {
       const c = j * N + i, m = map[c] && mix[map[c] - 1]; if (!m || !m.l.length) continue; let l = at.get(c);
       if (!l) { l = []; at.set(c, l); let seed = Math.imul(c + 11, 2654435761) | 0; const rnd = () => (seed = Math.imul(seed ^ seed >>> 15, 2246822519) + 0x6D2B79F5 | 0, ((seed ^ seed >>> 13) >>> 0) / 4294967296); let n = m.many * cell * cell / 1000 * THICK; n = Math.floor(n) + (rnd() < n % 1 ? 1 : 0); while (n-- > 0) { const q = rnd(), k = m.l.find(e => q <= e.to) || m.l[0], a = (i + rnd() - .5) * cell - D.size / 2, b = D.size / 2 - (j + rnd() - .5) * cell; if (!road[Math.round(b + D.size / 2) * n1 + Math.round(a + D.size / 2)]) l.push([k.n, { x: a, z: b, rot: rnd() * 360, tx: 0, tz: 0, s: 1 }, k.lo + (k.hi - k.lo) * rnd(), floor(a, b)]); } }
       for (const t of l) { const f = Math.min(1, (R - Math.hypot(t[1].x - x, t[1].z - z)) / 12); if (f > .05) (out.get(t[0]) || out.set(t[0], []).get(t[0])).push(t, f); }
     }
-    const seen = new Set(), pack = this.g.packOf(G.theme); for (const [n, l] of out) { const key = 'tuft_' + n, m = this.model(n, pack); seen.add(key); if (!m) { this.tuft.again = !this.models.get(pack + '|' + n)?.none; continue; } const a = new Float32Array(6 * l.length); for (let i = 0; i < l.length; i += 2) { const t = l[i]; t[1].s = t[2] * l[i + 1]; matrix(a, 6 * i, t[1], t[3], null); } this.gl.put(key, m.meshes, a, { shadow: false }); }
-    for (const k of this.gl.sets.keys()) if (k.startsWith('tuft_') && !seen.has(k)) this.gl.put(k, [], null);
+    const seen = new Set(), pack = this.g.packOf(G.theme); for (const [n, l] of out) { const key = pre + n, m = this.model(n, pack); seen.add(key); if (!m) { now.again = !this.models.get(pack + '|' + n)?.none; continue; } const a = new Float32Array(6 * l.length); for (let i = 0; i < l.length; i += 2) { const t = l[i]; t[1].s = t[2] * l[i + 1]; matrix(a, 6 * i, t[1], t[3], null); } this.gl.put(key, m.meshes, a, { shadow: false, view }); }
+    for (const k of this.gl.sets.keys()) if (k.startsWith(pre) && !seen.has(k)) this.gl.put(k, [], null);
   }
   dab(D, s, d) { const t = this.stamps.get(s.brush); if (!t?.c || !this.cx) return; for (const [x, c, N] of [[this.cx, t.c, 2048], [this.dx, t.d, 1024]]) { const k = N / D.size, r = 40 * s.size * k; x.save(); x.translate((d[0] + D.size / 2) * k, (D.size / 2 - d[1]) * k); x.rotate(-s.turn); x.drawImage(c, -r / 2, -r / 2, r, r); x.restore(); } }
   upload() { const all = (x, n) => new Uint8Array(x.getImageData(0, 0, n, n).data.buffer); this.gl.paint(all(this.cx, 2048), 2048, all(this.dx, 1024), 1024); this.changed('paint'); }
