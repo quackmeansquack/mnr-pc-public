@@ -2,7 +2,7 @@
 // sits comes from the newest race the launcher has a replay of, and the others also from the one with the most racers. They drive as fast as
 // karts of the chosen class do in the game (pace.js), steer like the game's racers (driver.js), drift, boost, and use what stands on the track: boost pads, pickups, ramps, launchers, things to knock over.
 import { Replay, STATE, NSTATE } from './replay.js';
-import { Cars, Res } from './cars.js';
+import { Cars, Res, IDENT, place, then } from './cars.js';
 import * as M from './doc.js';
 import { matrix } from './gl.js';
 import { speeds, limits, lap, BOOST } from './pace.js';
@@ -13,6 +13,8 @@ const { hypot, sin, cos, atan2, sqrt, min, max, abs, sign, round, floor, ceil, P
 const USE = k => { const b = k.behaviour || '', c = k.cat || ''; return /^BoostPad/.test(b) ? 'pad' : b === 'Pickup' ? 'pick' : b === 'Launcher' ? 'launch' : /Ramps$|Platforms$/.test(c) ? 'deck' : b === 'Breakable' || /Smack|Barrel/.test(c) ? 'smack' : ''; };
 /** Seconds until a pickup is back (from races), and until something knocked over is. */
 const PICKED = 2, KNOCKED = 9;
+/** Seconds the loose parts of a kart take from one stretch of its race into the next, and how long they stay with one at least. */
+const OVER = .45, STAY = 1.5;
 
 export class TestKarts {
   constructor(A) { this.A = A; this.list = []; this.use = null; this.ramps = new Set(); this.n = 0; this.t = 0; this.gone = new Map(); }
@@ -30,8 +32,10 @@ export class TestKarts {
   /** Who raced in a replay, and for each how it sits on its wheels and stretches of what its driver did while driving. */
   async one(file) {
     const r = await fetch('/api/replay?file=' + file); if (!r.ok) throw new Error('Test karts look like the ones in your last race. Finish a race in the game first, with Replays on.'); const q = await Replay.open(await r.arrayBuffer(), null, true); q.ways = new Map(); q.racers.forEach((r, i) => { if (r) r.pipes = q.info?.racers?.[i]?.pipes; }); const n = q.blocks.length;
-    const got = new Map(); for (const i of new Set(Array.from({ length: 10 }, (_, j) => min(n - 1, floor(n * (.12 + .08 * j)))))) { const b = await q.block(i); for (const c of b.racers) if (c.r) { if (!got.has(c.r)) got.set(c.r, []); got.get(c.r).push(...stretch(c, b.t)); } }
-    for (const [r, l] of got) if (l.length) { const F = l.flatMap(c => c.f), z = F.filter(f => !f.air).map(f => f.hub).sort((a, b) => a - b), on = l[0].row; q.ways.set(r, { on, clips: l, hub: clamp(z.length ? z[z.length >> 1] : .022, -.08, .11), flip: [2, 3, 4, 5].map(w => axle(on, w)[1] < 0) }); }
+    // (a few long runs rather than many short ones, so that they seldom have to change from one to another)
+    const got = new Map(), RUN = 4, starts = [...new Set([.1, .32, .54, .76].map(k => clamp(floor(n * k), 0, max(0, n - RUN))))].filter((v, i, l) => !i || v >= l[i - 1] + RUN); for (const s of starts) {
+      const run = []; for (let i = s; i < min(n, s + RUN); i++) run.push(await q.block(i)); for (const [k, first] of run[0].racers.entries()) { const r = first?.r; if (!r) continue; let e = 1; while (e < run.length && run[e].racers[k]?.r === r) e++; const F = run.slice(0, e), v = new Int32Array(F.reduce((a, b) => a + b.racers[k].v.length, 0)), at = []; let o = 0; for (const b of F) { v.set(b.racers[k].v, o); o += b.racers[k].v.length; at.push(...b.t); } if (!got.has(r)) got.set(r, []); got.get(r).push(...stretch({ r, n: first.n, v }, at)); } }
+    for (const [r, l] of got) if (l.length) { const F = l.flatMap(c => c.f), z = F.filter(f => !f.air).map(f => f.hub).sort((a, b) => a - b), on = l[0].row, sit = resting(l, r); if (sit) { on.set(sit.v.subarray(sit.d, sit.e), AT + 48 + sit.d); on.set(sit.v.subarray(32, 40), AT + 80); } q.ways.set(r, { on, clips: l, sit, hub: clamp(z.length ? z[z.length >> 1] : .022, -.08, .11), flip: [2, 3, 4, 5].map(w => axle(on, w)[1] < 0) }); }
     q.racers = q.racers.filter(r => q.ways.has(r)); if (!q.racers.length) throw new Error('Your last replay has no karts in it.'); return q;
   }
   /** Somewhere on the road: d metres round the lap, off metres to the right, on the surface that is drawn. */
@@ -123,22 +127,25 @@ export class TestKarts {
   }
   /** The game's view of one of them. */
   camera(i) { const c = this.list[i] || this.list[0]; if (!c?.hist.length) return null; const get = i => { const q = this.was(c, this.t + i / 30); return q && { ...q, drift: q.g & 1 }; }; return chase(follow(get, i => get(i)?.v || 0), c.hist.at(-1)); }
-  /** What the driver does: stretches of what it did in its race, each picked to fit how the kart moves just now, one going over into the next. */
+  /** What is loose on the kart: stretches of its race, each picked to fit how the kart moves just now, one going over into the next. */
   act(c, dt) {
-    const l = c.w.clips, now = { st: c.steer, slip: c.slip, drift: c.drift ? 1 : 0, air: c.air ? 1 : 0, lat: c.rate * c.v }, off = f => 2.2 * abs(f.st - now.st) + 2.5 * abs(f.slip - now.slip) + 1.2 * abs(f.drift - now.drift) + 1.5 * abs(f.air - now.air) + .02 * abs(clamp(f.lat, -40, 40) - clamp(now.lat, -40, 40)) + f.odd;
-    if (c.play) { c.play.at += dt * 30; if (c.old) c.old.at = min(c.old.at + dt * 30, l[c.old.c].f.length - 1.01); c.mix = min(1, c.mix + dt / .28); if (c.mix >= 1) c.old = null; }
-    const p = c.play, end = p && p.at >= l[p.c].f.length - 2; if (p && !end && (c.old || this.t - c.picked < .3 && this.t >= c.picked || off(l[p.c].f[floor(p.at)]) < .55)) return;
-    let best = null, least = 1e9; const cur = p ? l[p.c] : null, a0 = p ? floor(min(p.at, cur.f.length - 1)) * cur.n : 0; l.forEach((b, k) => { for (let f = 0; f < max(1, b.f.length - 9); f++) { if (p && k === p.c && abs(f - p.at) < 12) continue; let e = off(b.f[f]); if (e > least) continue; if (cur) { let d = 0; for (let o = 40 + 3, i = f * b.n; o < b.n; o += 21) for (let j = 0; j < 4; j++) d += abs(abs(b.v[i + o + j]) - abs(cur.v[a0 + o + j])); e += d / b.n * 21 / TURN * 1.5; } if (e < least) { least = e; best = { c: k, at: f }; } } });
-    if (!best) best = { c: 0, at: 0 }; c.old = p; c.play = best; c.mix = p ? 0 : 1; c.picked = this.t;
+    const l = c.w.clips, s = c.sense ||= { st: c.steer, slip: c.slip, lat: 0 }, e = 1 - Math.exp(-dt / .3); s.st += (c.steer - s.st) * e; s.slip += (c.slip - s.slip) * e; s.lat += (clamp(c.rate * c.v, -40, 40) - s.lat) * e;
+    const drift = c.drift ? 1 : 0, air = c.air ? 1 : 0, one = f => 1.6 * abs(f.st - s.st) + 2 * abs(f.slip - s.slip) + 1.2 * abs(f.drift - drift) + 1.5 * abs(f.air - air) + .025 * abs(f.lat - s.lat) + f.odd, off = (b, f) => { const z = b.f.length - 1; return .5 * one(b.f[f]) + .3 * one(b.f[min(z, f + 12)]) + .2 * one(b.f[min(z, f + 24)]); };
+    if (c.play) { c.play.at += dt * 30; if (c.old) c.old.at = min(c.old.at + dt * 30, l[c.old.c].f.length - 1.01); c.mix = min(1, c.mix + dt / OVER); if (c.mix >= 1) c.old = null; }
+    const p = c.play, cur = p && l[p.c], end = p && p.at >= cur.f.length - 2 - OVER * 30, i0 = p ? floor(min(p.at, cur.f.length - 1)) : 0; let bar = 1e9;
+    if (p && c.old && p.at < cur.f.length - 1.01) return; if (p && !end) { const f = cur.f[i0], since = this.t - c.picked; if (since >= 0 && since < (f.air !== air || f.drift !== drift ? OVER : STAY) || this.t - (c.tried ?? -1) < .2 && this.t >= c.tried) return; const is = off(cur, i0); if (is < .7) return; bar = is - .4; c.tried = this.t; } // (only for one that fits a good deal better)
+    let best = null, least = bar; const need = l.some(b => b.f.length > 60) ? 45 : 16; l.forEach((b, k) => { for (let f = 0; f < max(1, b.f.length - need); f += 2) { if (p && k === p.c && abs(f - p.at) < 30) continue; let e = off(b, f); if (e > least) continue; if (cur) { let d = 0; for (let o = 40 + 3, i = f * b.n, a0 = i0 * cur.n; o < (c.w.sit?.d ?? b.n); o += 21) for (let j = 0; j < 4; j++) d += abs(abs(b.v[i + o + j]) - abs(cur.v[a0 + o + j])); e += d / b.n * 21 / TURN * 1.5; } if (e < least) { least = e; best = { c: k, at: f }; } } });
+    if (!best) { if (p && !end) return; best = { c: 0, at: 0 }; } c.old = p; c.play = best; c.mix = p ? 0 : 1; c.picked = this.t;
   }
   /** Writes a kart's place into its frame, and turns its wheels. */
   put(c) {
     const to = v => [v[0], -v[2], v[1]], f = to(c.f), u = to(c.u), y = [u[1] * f[2] - u[2] * f[1], u[2] * f[0] - u[0] * f[2], u[0] * f[1] - u[1] * f[0]], q = quat(f, y, u), a = c.a.v, on = c.w.on, hub = c.w.hub, p = to(c.p), l = c.w.clips;
-    // the driver and everything loose on the kart, out of the stretches of the race
-    const at = x => { if (!x) return null; const b = l[x.c], i = min(floor(x.at), b.f.length - 1), j = min(i + 1, b.f.length - 1); return { v: b.v, i: i * b.n, j: j * b.n, k: x.at - i }; }, A = at(c.play), B = at(c.old), w = B ? c.mix * c.mix * (3 - 2 * c.mix) : 1, Q = [0, 0, 0, 0];
+    // everything loose on the kart, out of the stretches of the race (the driver sits as it mostly did, see resting)
+    const at = x => { if (!x) return null; const b = l[x.c], i = min(floor(x.at), b.f.length - 1), j = min(i + 1, b.f.length - 1); return { v: b.v, i: i * b.n, j: j * b.n, k: x.at - i }; }, Q = [0, 0, 0, 0], sit = c.w.sit, A = at(c.play), B = at(c.old), w = B ? c.mix * c.mix * (3 - 2 * c.mix) : 1;
     const turned = o => { Q[0] = Q[1] = Q[2] = Q[3] = 0; const add = (v, i, k) => { let d = 0; for (let j = 0; j < 4; j++) d += Q[j] * v[i + o + j]; if (d < 0) k = -k; for (let j = 0; j < 4; j++) Q[j] += v[i + o + j] * k; }; add(A.v, A.i, w * (1 - A.k)); add(A.v, A.j, w * A.k); if (B) { add(B.v, B.i, (1 - w) * (1 - B.k)); add(B.v, B.j, (1 - w) * B.k); } const n = TURN / (hypot(...Q) || 1); for (let j = 0; j < 4; j++) a[AT + 48 + o + j] = round(Q[j] * n); };
     const moved = o => { a[AT + 48 + o] = round(w * (A.v[A.i + o] * (1 - A.k) + A.v[A.j + o] * A.k) + (B ? (1 - w) * (B.v[B.i + o] * (1 - B.k) + B.v[B.j + o] * B.k) : 0)); };
-    if (A) { for (let n = 0; n < 5; n++) { for (let j = 0; j < 3; j++) moved(8 * n + j); moved(8 * n + 7); turned(8 * n + 3); } for (let o = 40; o + 7 <= l[0].n; o += 7) { for (let j = 0; j < 3; j++) moved(o + j); turned(o + 3); } }
+    const bones = (from, to) => { for (let o = from; o + 7 <= to; o += 7) { for (let j = 0; j < 3; j++) moved(o + j); turned(o + 3); } };
+    if (A) { for (let n = 0; n < (sit ? 4 : 5); n++) { for (let j = 0; j < 3; j++) moved(8 * n + j); moved(8 * n + 7); turned(8 * n + 3); } bones(40, sit ? sit.d : l[0].n); if (sit) bones(sit.e, l[0].n); }
     const up = WHEEL - hub + c.sink; for (let j = 0; j < 3; j++) a[AT + j] = round((p[j] + u[j] * up) * ONE); for (let j = 0; j < 4; j++) a[AT + 3 + j] = round(q[j] * TURN); a[AT + 7] = on[AT + 7] || ONE; a[0] = 1; a[STATE.gas] = -100;
     // every wheel stands on the road under it, as far as its spring lets it; in the air they hang. The front ones turn round their own axle whichever way they point
     for (let w = 2; w < 6; w++) {
@@ -170,6 +177,15 @@ function stretch(c, t) {
     now.all.push(row.slice(AT + 48)); now.f.push({ st: -atan2(-e[0] * s, e[1] * s), slip: -turn(h - atan2(y, x)), drift: g & 1, air: low < -.14 ? 1 : 0, lat: -turn(head(z) - head(a)) / dt * v, odd: g & 12 ? 1.5 : 0, hub });
   }
   return out.filter(o => o.f.length > 14).map(o => { const v = new Int16Array(o.f.length * n); o.all.forEach((q, i) => { for (let j = 0; j < n; j++) v[i * n + j] = clamp(q[j], -32768, 32767); }); return { n, row: o.row, f: o.f, v }; });
+}
+/** Where a driver's hands and head are, in metres, while it just drives: the same for every character of the game (from nine recorded races). */
+const DRIVING = [['Bip01 L Hand', [.1, .18, .53]], ['Bip01 R Hand', [.09, -.16, .53]], ['Bip01 Head', [-.24, 0, .69]]];
+/** How a driver sits. The game's drivers keep that one pose, in bends and drifts too, but for a gesture now and then; the player's fidgets, and pieces of that again and again look broken.
+ *  { d, e: where its numbers are, v: the moment of its race when it sat most like that } or null. */
+function resting(l, r) {
+  const p = r.pose.driver, d = p?.at - AT - 48; if (!p?.n) return null; const chains = DRIVING.map(([name, to]) => { const c = []; for (let i = (p.bones || []).indexOf(name); i >= 0; i = p.parents[i]) c.unshift(i); return { c, to }; }).filter(x => x.c.length), m = new Float32Array(12), w = new Float32Array(12);
+  let v = null, least = 1e9; for (const b of l) for (let i = 0; i < b.f.length; i += 3) { const at = i * b.n + d, a = b.v; let e = 0; for (const { c, to } of chains) { w.set(IDENT); for (const k of c) { const o = at + 7 * k; then(w, w, place(m, a[o + 3], a[o + 4], a[o + 5], a[o + 6], a[o] / 8192, a[o + 1] / 8192, a[o + 2] / 8192)); } e += hypot(w[3] - to[0], w[7] - to[1], w[11] - to[2]); } if (e < least) { least = e; v = a.subarray(i * b.n, (i + 1) * b.n); } }
+  return v && { d, e: d + 7 * p.n, v };
 }
 const tidy = n => String(n || '').replace(/^T\d+_/, '').replace(/([a-z])([A-Z0-9])/g, '$1 $2').replace(/_/g, ' ');
 const times = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]];
