@@ -88,6 +88,8 @@ export function nearRoad(g, x, z) { let b = null, q = 1e18; for (const s of g.S)
 export const roadY = (s, off) => s.h - off * Math.tan(s.b * RAD);
 export function atS(g, s) { if (!g.M) return null; s = mod(s, g.L || 1); let a = 0, b = g.M - 1; while (a < b) { const m = a + b + 1 >> 1; g.S[m].s <= s ? a = m : b = m - 1; } return g.S[a]; }
 export const heading = s => atan2(s.tz, -s.tx) / RAD - 90;
+/** Turn of a prop along the road. back: it stands on the far side and looks the other way. Boost pads, jumps and ramps always point the way you drive, as on the game's own tracks. */
+export const along = (k, s, back) => /^PROP_AI_(BoostPad(Directional)?DecalPlacer|Launcher(_Wide)?|Ramp(Thin|Wide)(Boost)?)$/.test(k?.part.name) ? heading(s) - 90 : heading(s) + (back ? 180 : 0);
 
 // ---- pieces ----
 /** One list of the game's road pieces per point. */
