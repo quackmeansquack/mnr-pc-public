@@ -29,7 +29,7 @@ export function drive(c, i, h, w) {
   const T = road(on(c.s + far), c.aim), dx = T.x - c.x, dz = T.z - c.z, dist = hypot(dx, dz) || 1, most = min(3.1, 1.15 * w.pace.grip / max(6, v)), ask = v < 1 ? 0 : clamp(2 * v * sin(clamp(turn(atan2(dz, dx) - c.dir), -1.4, 1.4)) / dist + (c.air ? 0 : c.nudge), -most, most) * (c.air ? .5 : 1);
   c.want += (ask - c.want) * min(1, h / .07); const was = c.rate; c.rate += clamp((c.want - c.rate) / .08, -16, 16) * h; c.dir += c.rate * h; const lat = c.rate * v;
   // as fast as the bends ahead allow
-  const pace = 1 - .01 * i + .008 * sin(w.t * .31 + i * 2.1), at = w.atS(c.s), lim = min(w.lim[at.i] * 1.03, w.lim[at.i] + (w.lim[w.g.wrap(at.i + 1)] - w.lim[at.i]) * clamp((c.s - at.s) / (at.d || 1), 0, 1)) * pace, top = (c.boost > 0 ? w.pace.burst : w.pace.top) * pace, vt = min(top, lim, slow);
+  const pace = 1 - .01 * i + .008 * sin(w.t * .31 + i * 2.1), at = w.atS(c.s), lim = min(w.lim[at.i] * 1.03, w.lim[at.i] + (w.lim[w.g.wrap(at.i + 1)] - w.lim[at.i]) * clamp((c.s - at.s) / (at.d || 1), 0, 1)) * pace, top = (c.boost > 0 ? w.pace.burst : w.pace.top) * pace, vt = min(top, lim, slow, c.stun ? c.stun.v : 99);
   if (!c.fly) { const a = v > vt ? max(-BRAKE * 1.5, (vt - v) / .12) : min((vt - v) / .06, c.boost > 0 ? 19 : push(v, top)); c.acc += (a - c.acc) * min(1, h / .06); c.v = max(0, min(v + c.acc * h, vt * 1.04 + 1)); } else c.acc = 0;
   // a drift: some bends, some of them; the tail comes round and is caught again
   const hard = abs(k) * v * v / w.pace.grip, side = sign(k) || 1; if (hard > .55 && !c.bent) { c.bent = true; c.bend++; c.bold = rnd(i * 977 + c.bend * 31 + 5) < (i ? .2 : .35); } else if (hard < .3) c.bent = false;

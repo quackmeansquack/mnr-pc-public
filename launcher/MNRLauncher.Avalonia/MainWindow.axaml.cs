@@ -201,6 +201,25 @@ public partial class MainWindow : Window
     }
     bool update;
 
+    bool full; WindowState before;
+    /// <summary>The track editor or a replay fills the whole screen, without the sidebar and the title bar. Any other page ends it.</summary>
+    /// <param name="on">null: the other way round.</param>
+    public void SetFull(bool? on)
+    {
+        var editor = EditorPlace.IsVisible ? EditorPlace.Content as EditorPage : null; var replays = Page.Content as ReplaysPage;
+        bool to = (on ?? !full) && (editor?.Shown == true || replays?.Shown == true);
+        if (to == full) return;
+        full = to; Side.IsVisible = !to;
+        if (to) { before = WindowState; WindowState = WindowState.FullScreen; } else if (WindowState == WindowState.FullScreen) WindowState = before;
+        if (editor?.Shown == true) editor.FocusView(); else if (replays?.Shown == true) replays.FocusView();
+    }
+    /// <summary>The system ended the full screen (macOS has a button of its own for it): the sidebar comes back.</summary>
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == WindowStateProperty && full && WindowState != WindowState.FullScreen) { full = false; Side.IsVisible = true; }
+    }
+
 #if PUBLIC_EDITION
     /// <summary>At start: an update brought new game source but the game wasn't rebuilt from it; offer the rebuild (Setup page).</summary>
     async Task RebuildIfOutdated()

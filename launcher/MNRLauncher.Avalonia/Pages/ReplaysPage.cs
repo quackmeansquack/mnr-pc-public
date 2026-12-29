@@ -19,6 +19,9 @@ public sealed class ReplaysPage : UserControl, IRefresh, IShotPage
     NativeWebView? view;
     static bool told;
 
+    /// <summary>A replay is on the screen, in the launcher's window.</summary>
+    public bool Shown => view != null;
+    public void FocusView() => view?.Focus();
     /// <summary>A replay is on the screen: the sidebar makes room.</summary>
     public event Action<bool>? Watching;
 
@@ -63,7 +66,7 @@ public sealed class ReplaysPage : UserControl, IRefresh, IShotPage
     public void Stop()
     {
         if (view == null) return;
-        view = null; Content = cards; Watching?.Invoke(false); cards.Refresh();
+        view = null; MainWindow.Current?.SetFull(false); Content = cards; Watching?.Invoke(false); cards.Refresh();
     }
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e) { base.OnDetachedFromVisualTree(e); if (view != null) Dispatcher.UIThread.Post(Stop); }
 }

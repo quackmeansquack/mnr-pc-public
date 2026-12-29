@@ -25,7 +25,12 @@
  * FRMS: frames, racers, how many numbers each racer has; then one number after the other through all of the frames: the
  * time (1/10000 s), the racers' numbers, then how many objects moved, which, and their 13 numbers. Whole numbers, each as
  * how far it is from going on as the two before it (an object's first from its place in PROP), zigzag, 7 bits a byte;
- * zeros as 0 and how many more follow. */
+ * zeros as 0 and how many more follow.
+ * Weapons: number 15 of a racer is what it holds (1 missiles, 2 lightning, 3 sonic, 4 super charge; the level << 4) and whether its
+ * shield is up (256), 16 what hit it (the game's stun states, 0 none). ITEM (zlib): for every frame in which something fired is about,
+ * the time and how many, then each: its number, which weapon (rp_items), 1 byte and 2 free, the place (1/4096 m), the turn (1/32767).
+ * - KartComponent: shield up +0x2F1, stun state +0x2F4. KartLadderItemManager: level +0x8C, class (a name's id) +0x94.
+ * - ItemManager ([[0x147DFFC] + 0x1C]): 124 slots of 0x4C from +0x8C: weapon (its name's id) +4, SimObject +0x10, named "<number>_<weapon>". */
 enum { RP_MAXR = 16, RP_NODES = 11, RP_POSES = 6, RP_STATE = 20, RP_MAXBONES = 100, RP_MAXCH = RP_STATE + RP_NODES * 8 + (40 + 4 * 8 + RP_MAXBONES) * 7,
        RP_PROPCH = 13, RP_MAXPROPS = 40000, RP_BLOCK = 24 << 20 };
 typedef struct { uint8_t *p; size_t n, cap; } rp_buf;
@@ -124,17 +129,17 @@ static void rp_send(const char *tag, rp_buf *d, int pack, int end) {   /* takes 
 
 /* ---- the race */
 typedef struct {
-    uint32_t player, obj, node[RP_NODES], pose[RP_POSES], body[RP_POSES], race, render, kart, cust, ccust; int nb[RP_POSES], n, type; uint32_t sig;
+    uint32_t player, obj, node[RP_NODES], pose[RP_POSES], body[RP_POSES], race, render, kart, cust, ccust, items; int nb[RP_POSES], n, type; uint32_t sig;
     int32_t now[RP_MAXCH]; uint8_t raw[(40 + 4 * 8 + RP_MAXBONES) * 48]; int rawok[RP_POSES], pipes; float pipe[4][3];   /* the bones as the game had them last: most drivers sit still */
 } rp_racer;
 typedef struct { uint32_t comp, uid, node; int32_t first[RP_PROPCH], last[RP_PROPCH]; uint8_t moves, gone; } rp_prop;
 static struct {
     float light[60]; int armed, on, nr, np, frames, online, extreme; uint32_t clock, tick, scan; char track[300], date[32]; uint32_t setup, type, id;
     rp_racer r[RP_MAXR]; rp_prop *p; uint32_t *hash; int *moving, nmoving, capmoving;
-    rp_buf block; int nblock; uint32_t t, tstart; double dt, due, top; int64_t ticks; float clock_was, end_clock; double over, going; int ended; uint64_t hashes[RP_MAXR * 4]; int nhash;
+    rp_buf block, items; int nblock; uint32_t t, tstart; double dt, due, top; int64_t ticks; float clock_was, end_clock; double over, going; int ended; uint64_t hashes[RP_MAXR * 4]; int nhash;
 } rp;
 static uint32_t rp_ids[8];   /* class ids, in the order of the enum */
-enum { RPI_NODE, RPI_RENDER, RPI_ANIM, RPI_CUSTOM, RPI_STATE, RPI_RACER, RPI_EFFECTS };
+enum { RPI_NODE, RPI_RENDER, RPI_ANIM, RPI_CUSTOM, RPI_STATE, RPI_RACER, RPI_EFFECTS, RPI_ITEMS };
 static uint32_t rp_comp(uint32_t obj, int which) {
     uint32_t id = rp_ids[which], n, t; if (!rp_ok(obj)) return 0; n = ld_u32(obj + 0x44); t = ld_u32(obj + 0x4C); if (n > 64 || !rp_ok(t)) return 0;
     for (uint32_t i = 0; i < n; i++, t += 0x18) for (int k = 0; k < 4; k++) if (ld_u32(t + 8 + 4 * k) == id) { uint32_t c = ld_u32(t); return rp_ok(c) ? c : 0; }
@@ -194,7 +199,7 @@ static uint32_t rp_body(uint32_t anim, int *n, uint32_t most) {   /* the body of
     *n = (int)k; return b;
 }
 static void rp_find(rp_racer *r) {   /* where everything of a racer is now */
-    uint32_t o = r->obj; r->render = rp_comp(o, RPI_RENDER); r->race = rp_comp(o, RPI_RACER); r->cust = rp_comp(o, RPI_CUSTOM); r->kart = rp_comp(o, RPI_STATE);
+    uint32_t o = r->obj; r->render = rp_comp(o, RPI_RENDER); r->race = rp_comp(o, RPI_RACER); r->cust = rp_comp(o, RPI_CUSTOM); r->kart = rp_comp(o, RPI_STATE); r->items = rp_comp(o, RPI_ITEMS);
     memset(r->node, 0, sizeof r->node); memset(r->body, 0, sizeof r->body); memset(r->nb, 0, sizeof r->nb); r->ccust = 0;
     r->node[0] = rp_comp(o, RPI_NODE); r->body[0] = rp_body(rp_comp(o, RPI_ANIM), &r->nb[0], 40);
     if (r->render) for (int i = 0; i < 5; i++) { uint32_t n = ld_u32(r->render + 0x43C + 4 * (uint32_t)i); r->node[1 + i] = rp_ok(n) ? n : 0; }
@@ -263,6 +268,7 @@ static void rp_flush(void) {
         strcpy(j->tag, "FRMS"); j->F = rp.nblock; j->nr = rp.nr; j->m = rp.nmoving; for (int s = 0; s < rp.nr; s++) j->n[s] = rp.r[s].n; j->d = rp.block; memset(&rp.block, 0, sizeof rp.block); rp_send_job(j);
     }
     rp.block.n = 0; rp.nblock = 0;
+    if (rp.items.n) rp_send("ITEM", &rp.items, 1, 0);
 }
 static void rp_hash(uint32_t at) {
     if (!at) return; uint64_t h = (uint64_t)ld_u32(at + 0x110) << 32 | ld_u32(at + 0x114); if (!h) return;
@@ -285,7 +291,7 @@ static void rp_racers(void) {
         rp.nr = nr; rp_flush(); rp.nr = nr1; for (int s = 0; s < nr1; s++) rp.r[s].n = n1[s];
     }
     for (int s = 0; s < rp.nr; s++) {
-        rp_racer *r = &rp.r[s]; if (!r->player) { memset(r->node, 0, sizeof r->node); memset(r->body, 0, sizeof r->body); r->race = r->render = r->kart = 0; continue; }
+        rp_racer *r = &rp.r[s]; if (!r->player) { memset(r->node, 0, sizeof r->node); memset(r->body, 0, sizeof r->body); r->race = r->render = r->kart = r->items = 0; continue; }
         rp_buf b = {0}; rp_describe(r, &b); uint32_t h = rp_sum(b.p, b.n); rp_hash(r->cust); rp_hash(r->ccust);
         if (h == r->sig) { free(b.p); continue; }
         rp_flush(); r->sig = h; rp_send("RACR", &b, 0, 0);
@@ -331,8 +337,8 @@ static void rp_props(rp_buf *b) {
     }
 }
 static void rp_ids_init(void) {
-    if (rp_ids[0]) return; static const char *const names[] = {"TransformNodeComponent", "KartRenderComponent", "CharacterAnimationComponent", "CustomizationComponent", "KartComponent", "RacerComponent", "KartEffectsComponent"};
-    for (int i = 6; i >= 0; i--) rp_ids[i] = rp_id(names[i]);
+    if (rp_ids[0]) return; static const char *const names[] = {"TransformNodeComponent", "KartRenderComponent", "CharacterAnimationComponent", "CustomizationComponent", "KartComponent", "RacerComponent", "KartEffectsComponent", "KartLadderItemManager"};
+    for (int i = 7; i >= 0; i--) rp_ids[i] = rp_id(names[i]);
 }
 static void rp_start(void) {
     rp_ids_init(); if (!rp.p) { rp.p = malloc(sizeof(rp_prop) * RP_MAXPROPS); rp.hash = malloc(4 * RP_HASH); }
@@ -361,7 +367,7 @@ static void rp_close(void) {
         snprintf(name, sizeof name, "%08X%08X_%s_%c_%c", (unsigned)(rp.hashes[i] >> 32), (unsigned)rp.hashes[i], k < 6 ? "FINAL" : "BASE", "DNS"[k % 3], k / 3 % 2 ? '5' : '1');
         snprintf(g, sizeof g, "/dev_hdd0/game/BCUS98167/USRDIR/DATA/COMPOSITES/LOCAL_2/COMPRESSED/%s.BIN", name); if (fs_host_path_read(g, h, sizeof h)) rp_file("TEXT", h, name);
     }
-    rp_buf b = {0}; rp_fmt(&b, "{\"version\":1,\"date\":\"%s\",\"track\":%u,\"file\":", rp.date, rp.id); rp_str(&b, rp.track, 280);
+    rp_buf b = {0}; rp_fmt(&b, "{\"version\":1,\"weapons\":true,\"date\":\"%s\",\"track\":%u,\"file\":", rp.date, rp.id); rp_str(&b, rp.track, 280);
     rp_fmt(&b, ",\"type\":%u,\"online\":%s,\"extreme\":%s,\"frames\":%d,\"length\":%.3f,\"start\":%.3f", rp.type, rp.online ? "true" : "false", rp.extreme ? "true" : "false", rp.frames, rp.t / 1e4, rp.tstart / 1e4);
     if (rp.frames > 30) { rp_fmt(&b, ",\"light\":["); for (int k = 0; k < 60; k++) rp_fmt(&b, "%s%.6g", k ? "," : "", rp.light[k]); rp_fmt(&b, "]"); }
     rp_fmt(&b, ",\"racers\":[");
@@ -436,6 +442,29 @@ static int rp_exhaust(rp_racer *r) {
     if (n > r->pipes) { memcpy(r->pipe, at, sizeof at); r->pipes = n; }
     return kind;
 }
+/* What a kart holds, and what has been fired */
+static int32_t rp_held(rp_racer *r) {
+    static const char *const names[] = {"Gun", "Bolt", "Sonic", "SuperCrg"}; static uint32_t ids[4]; if (!ids[0]) for (int i = 3; i >= 0; i--) ids[i] = rp_id(names[i]);
+    int32_t v = ld_u8(r->kart + 0x2F1) ? 256 : 0; uint32_t l = r->items ? ld_u32(r->items + 0x8C) : 0, c = l && l < 4 ? ld_u32(r->items + 0x94) : 0;
+    if (c) for (int i = 0; i < 4; i++) if (c == ids[i]) v |= (i + 1) | (int32_t)l << 4;
+    return v;
+}
+static void rp_items(void) {
+    static const char *const names[] = {"Straight_MkII", "Seekr", "HydraBase", "HydraDrone", "GunSecondary", "BoltSeek", "BoltChain", "BoltStorm", "BoltSecondary", "SonicBomb", "SonicCannon", "SonicQuake", "SonicSecondary", "Portal", "TetheredPortal", "SuperCrgSecondary", "ItemPod", "FuelTrap", "PropBolt"};
+    enum { N = sizeof names / sizeof *names }; static uint32_t ids[N]; if (!ids[0]) for (int i = N - 1; i >= 0; i--) ids[i] = rp_id(names[i]);
+    uint32_t m = ld_u32(0x147DFFC), h[2] = {rp.t, 0}; m = rp_ok(m) ? ld_u32(m + 0x1C) : 0; if (!rp_ok(m)) return; size_t head = rp.items.n;
+    for (uint32_t i = 0, s = m + 0x8C; i < 124; i++, s += 0x4C) {
+        uint32_t o = ld_u32(s + 0x10), w = ld_u32(s + 4), n; int kind = 0; if (!rp_ok(o)) continue;
+        while (kind < N && ids[kind] != w) kind++;
+        if (kind == N || !(n = rp_comp(o, RPI_NODE))) continue;
+        const char *name = (const char *)gp(o + 0x24); uint32_t id = 0; for (int k = 0; k < 8; k++) { char c = name[k]; id = id << 4 | (uint32_t)(c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= '0' && c <= '9' ? c - '0' : 0); }
+        static const int32_t none[8]; int32_t v[8]; rp_node(v, none, n, 0); uint8_t e[28] = {0}; memcpy(e, &id, 4); e[4] = (uint8_t)(kind + 1); memcpy(e + 8, v, 12);
+        for (int k = 0; k < 4; k++) { int32_t q = v[3 + k]; int16_t t = (int16_t)(q > 32767 ? 32767 : q < -32767 ? -32767 : q); memcpy(e + 20 + 2 * k, &t, 2); }
+        if (!h[1]++) rp_put(&rp.items, h, 8);
+        rp_put(&rp.items, e, sizeof e);
+    }
+    if (h[1]) memcpy(rp.items.p + head, h, 8);
+}
 static void rp_frame(void) {
     int64_t t0 = plat_ticks();
     if (rp.frames % 20 == 0) rp_racers();
@@ -458,6 +487,7 @@ static void rp_frame(void) {
             if (ld_u8(in + 0x38)) bits |= 1u << 24;
             o[14] = (int32_t)bits;
             if (r->type != 1) ni_read(r->kart, o);
+            o[15] = rp_held(r); uint32_t hit = ld_u32(r->kart + 0x2F4); o[16] = hit < 17 ? (int32_t)hit : 0;
         }
         int at = RP_STATE;
         for (int i = 0; i < RP_NODES; i++, at += 8) rp_node(o + at, was + at, r->node[i], i ? r->node[0] : 0);
@@ -465,7 +495,7 @@ static void rp_frame(void) {
         rp_put(b, o, sizeof(int32_t) * (size_t)r->n);
     }
     if (top > rp.top) { if (rp.top <= 0) rp.tstart = rp.t; rp.top = top; }
-    rp_props(b); ((int32_t *)(b->p + head))[1] = rp.nmoving;
+    rp_items(); rp_props(b); ((int32_t *)(b->p + head))[1] = rp.nmoving;
     rp.frames++; rp.nblock++; if (rp.nblock >= 120 || b->n > RP_BLOCK) rp_flush();
     rp.ticks += plat_ticks() - t0;
     if (rp.frames % 1800 == 0) printf("[replay] %d frames, %.1f s, %d racers, %d track objects, %d move, %.0f us a frame\n", rp.frames, rp.t / 1e4, rp.nr, rp.np, rp.nmoving, 1e6 * (double)rp.ticks / (double)plat_ticks_freq() / rp.frames);

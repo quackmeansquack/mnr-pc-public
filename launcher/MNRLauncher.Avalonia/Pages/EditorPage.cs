@@ -20,6 +20,9 @@ public sealed class EditorPage : UserControl
     NativeWebView? view;
     bool resume, inBrowser, editing;
 
+    /// <summary>The editor is on the screen, in the launcher's window.</summary>
+    public bool Shown => view != null;
+    public void FocusView() => view?.Focus();
     /// <summary>A track is open: the sidebar makes room.</summary>
     public event Action<bool>? Editing;
 
@@ -86,7 +89,7 @@ public sealed class EditorPage : UserControl
     }
 
     /// <summary>Unloads the editor (out of the window, the control closes its web view).</summary>
-    public void Unload() { if (view == null) return; view = null; editing = false; Say("Track editor", "Starting"); }
+    public void Unload() { if (view == null) return; view = null; editing = false; MainWindow.Current?.SetFull(false); Say("Track editor", "Starting"); }
 
     /// <summary>The editor's server, which also hands out the replay viewer (<see cref="ReplaysPage"/>).</summary>
     internal static TrackEditor TheServer => server ??= Server();
@@ -102,6 +105,7 @@ public sealed class EditorPage : UserControl
                 if (w.AnyPage(NavPage.Play) is PlayPage page) page.PlayFromEditor();
                 return null;
             }).GetTask(),
+            Full = on => Dispatcher.UIThread.InvokeAsync(() => MainWindow.Current?.SetFull(on)).GetTask(),
             Clipboard = () => Dispatcher.UIThread.InvokeAsync(async () => MainWindow.Current?.Clipboard is { } c ? await c.TryGetTextAsync() : null),
         };
         s.Editing += on => Dispatcher.UIThread.Post(() => { if (MainWindow.Current?.MadePage(NavPage.Editor) is EditorPage { view: not null } p) { p.editing = on; p.Editing?.Invoke(on); } });

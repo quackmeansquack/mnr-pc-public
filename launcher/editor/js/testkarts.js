@@ -1,6 +1,6 @@
 // Test karts: they drive the open track in the editor, the first one with the player's own kart and character. How everybody looks and
 // sits comes from the newest race the launcher has a replay of, and the others also from the one with the most racers. They drive as fast as
-// karts of the chosen class do in the game (pace.js), steer like the game's racers (driver.js), drift, boost, and use what stands on the track: boost pads, pickups, ramps, launchers, things to knock over.
+// karts of the chosen class do in the game (pace.js), steer like the game's racers (driver.js), drift, boost, and use what stands on the track: boost pads, pickups, ramps, launchers, things to knock over; what moves on it hits them (hazards.js), and so do the weapons they pick up (arms.js).
 // The drivers move by the game's own rules (acting.js): they steer, lean, look round, boost, jump, land, do stunts and greet or scold whoever they pass.
 import { Replay, STATE, NSTATE } from './replay.js';
 import { Cars, Res } from './cars.js';
@@ -12,6 +12,9 @@ import { line, fresh, drive, sway } from './driver.js';
 import { readActing, Acting } from './acting.js';
 import { readParts, Faces } from './faces.js';
 import { effects, wheels, follow, chase, rnd, MARKS } from './fx.js';
+import { Hazards } from './hazards.js';
+import { Arms } from './arms.js';
+import { WeaponFx } from './weapons.js';
 const { hypot, sin, cos, atan2, sqrt, min, max, abs, sign, round, floor, ceil, PI } = Math, clamp = M.clamp, mod = M.mod, mix = M.mix, AT = NSTATE, ONE = 4096, TURN = 16384, G = 29, WHEEL = .2; // (a wheel's size)
 /** What a prop does with karts. */
 const USE = k => { const b = k.behaviour || '', c = k.cat || ''; return /^BoostPad/.test(b) ? 'pad' : b === 'Pickup' ? 'pick' : b === 'Launcher' ? 'launch' : /Ramps$|Platforms$/.test(c) ? 'deck' : b === 'Breakable' || /Smack|Barrel/.test(c) ? 'smack' : ''; };
@@ -23,12 +26,12 @@ const OVER = .45, STAY = 1.5;
 const STUNT = 1.1, READY = .5;
 
 export class TestKarts {
-  constructor(A) { this.A = A; this.list = []; this.use = null; this.ramps = new Set(); this.n = 0; this.t = 0; this.gone = new Map(); }
+  constructor(A) { this.A = A; this.list = []; this.use = null; this.ramps = new Set(); this.n = 0; this.t = 0; this.gone = new Map(); this.haz = new Hazards(this); this.arms = new Arms(this); this.deckWas = new Map(); }
   /** How many drive; 0 for none. */
   async want(n) {
     const { A } = this; this.n = n; if (!n) { this.list = []; this.quiet(); return; } if (!this.src) this.src = this.read(); let q; try { q = await this.src; } catch (e) { this.src = null; this.n = 0; this.list = []; this.quiet(); throw e; }
     if (this.n !== n) return; const me = q.racers.find(r => r?.type === 1) || q.racers.find(Boolean), rest = q.racers.filter(r => r && r !== me), who = Array.from({ length: n }, (_, i) => !i || !rest.length ? me : rest[(i - 1) % rest.length]);
-    this.res ||= new Res(A.gl); this.res.track = id => A.game.texture(id, A.game.packOf(A.D.theme)).catch(() => null); this.cars = new Cars(A.gl, this.res, { racers: who, pictures: q.pictures });
+    this.res ||= new Res(A.gl); this.res.track = id => A.game.texture(id, A.game.packOf(A.D.theme)).catch(() => null); this.cars = new Cars(A.gl, this.res, { racers: who, pictures: q.pictures }); (this.fx ||= new WeaponFx(A.gl, this.res)).load().then(() => A.V.paint());
     this.list = who.map((r, i) => { const w = q.ways.get(r), k = this.list[i]; return { i, r, name: !i ? A.game.info.player || r.name : tidy(r.name) + (i > rest.length && rest.length ? ' ' + Math.ceil(i / rest.length) : ''), w, a: { r, n: r.n, v: w.on.slice() }, hist: [], ...fresh(), play: null, old: null, mix: 0, picked: 0, ...(k ? { set: true, way: k.way, v: k.v, from: k.from, last: k.last, best: k.best, laps: k.laps } : { set: false, way: 0, v: 0 }), s: k?.s ?? 0, off: k?.off ?? 0, y: null, vy: 0, spin: i, charge: 0, boost: 0, pads: 0 }; }); this.parts ||= get('/game/GLOBAL-KART/PARTS.BIN').then(readParts).catch(e => { this.parts = null; console.warn('Drivers keep one face', e); }); const parts = await this.parts; if (this.n !== n) return; if (parts) this.cars.faces = new Faces(this.res, parts); await this.cars.load(); this.acting ||= readActing(get).catch(e => { this.acting = null; console.warn('Drivers sit still', e); }); const rules = await this.acting; if (this.n !== n) return; if (rules) for (const c of this.list) if (c.r.pose?.kart?.bones && c.r.pose.driver?.bones) c.acts = new Acting(rules, c.r.pose, c.i > 0); A.V.paint();
   }
   /** The newest replay for the player, and with fewer than seven others in it, the one with the most racers for the rest. */
@@ -58,40 +61,40 @@ export class TestKarts {
   over(c) { let d = 0; while (d < 160 && this.road(c.way + d, c.off).gap) d += 2; return d + 3; }
   /** What is under a kart at a place: the road, or a ramp on it that isn't too high to drive onto. */
   under(q, from) {
-    let y = q.y; for (const d of this.decks || []) { const T = d.T; for (let i = 0; i < T.length; i += 9) {
+    let y = q.y; this.on = null; for (const d of this.decks || []) { const T = d.T; for (let i = 0; i < T.length; i += 9) {
       const D = (T[i + 5] - T[i + 8]) * (T[i] - T[i + 6]) + (T[i + 6] - T[i + 3]) * (T[i + 2] - T[i + 8]); if (abs(D) < 1e-9) continue; const u = ((T[i + 5] - T[i + 8]) * (q.x - T[i + 6]) + (T[i + 6] - T[i + 3]) * (q.z - T[i + 8])) / D; if (u < 0 || u > 1) continue;
-      const v = ((T[i + 8] - T[i + 2]) * (q.x - T[i + 6]) + (T[i] - T[i + 6]) * (q.z - T[i + 8])) / D; if (v < 0 || u + v > 1) continue; const h = u * T[i + 1] + v * T[i + 4] + (1 - u - v) * T[i + 7]; if (h > y && h < from + .7) y = h; } } return y;
+      const v = ((T[i + 8] - T[i + 2]) * (q.x - T[i + 6]) + (T[i] - T[i + 6]) * (q.z - T[i + 8])) / D; if (v < 0 || u + v > 1) continue; const h = u * T[i + 1] + v * T[i + 4] + (1 - u - v) * T[i + 7]; if (h > y && h < from + .7) { y = h; this.on = d; } } } return y;
   }
   /** What stands on the track that karts use, looked up again now and then since it can be edited while they drive. */
   things() {
     const { A } = this, now = performance.now(); if (this.use && now - this.looked < 500) return; this.looked = now; this.use = []; const ramps = new Set();
     for (const p of A.D.props) { const k = p.kind || A.game.kind(p.type); if (!k || k.group) continue; k.use ??= USE(k); if (!k.use) continue; const r = A.g.M > 4 ? M.nearRoad(A.g, p.x, p.z) : null, b = A.scene.box(k, true), size = hypot(b[3] - b[0], b[4] - b[1]) / 2 * p.s; if (!r || r.dist > r.s.w / 2 + size + 1) continue; if (k.use === 'smack' && size > 2.5) continue;
       if (k.use === 'deck') ramps.add(p); else { const m = new Float32Array(12); matrix(m, 0, p, p.y); this.use.push({ p, k, use: k.use, m, b, size }); } }
-    this.ramps = ramps;
+    this.ramps = ramps; this.haz.look();
   }
   /** Everybody goes on by dt seconds. */
   step(dt) {
     const { A } = this, g = A.g, L = g?.L; if (!this.list.length || !this.cars || !(L > 40) || g.M < 5) { this.quiet(); return; } if (this.paused) dt = 0;
     if (g !== this.g) { this.g = g; const k = g.S.reduce((a, q) => a + q.x * 1.31 + q.z * 1.73 + q.h * 2.17 + q.b + q.w, 0) + (A.D.closed ? .5 : 0); if (k !== this.shape) { if (this.shape !== undefined) this.forget(); this.shape = k; this.lim = null; for (const c of this.list) c.x = null; } }
     const cls = A.set.kclass, skill = A.set.kskill; if (!this.lim || this.for !== cls + '.' + skill) { this.for = cls + '.' + skill; this.pace = speeds(cls, skill); this.lim = limits(g, this.pace); this.line = line(g); this.guess = lap(g, cls, skill); }
-    this.things(); this.decks = this.ramps.size ? A.scene.decks(this.ramps) : null; const n = max(1, ceil(dt * 90)), h = dt / n; for (let k = 0; k < n; k++) { this.t += h; this.list.forEach((c, i) => this.drive(c, i, h)); }
+    this.things(); this.decks = this.ramps.size ? A.scene.decks(this.ramps) : null; if (dt) { const now = new Map(); for (const d of this.decks || []) { const w = this.deckWas.get(d.id); d.was = w && w !== d.m ? w : null; d.dt = dt; now.set(d.id, d.m); } this.deckWas = now; } this.haz.frame(dt); const n = max(1, ceil(dt * 90)), h = dt / n; for (let k = 0; k < n; k++) { this.t += h; this.list.forEach((c, i) => this.drive(c, i, h)); this.arms.step(h); } this.arms.track();
     this.meet(); for (const c of this.list) { this.act(c, dt); if (dt && c.acts) c.acts.step(min(dt, .1), this.feel(c, min(dt, .1))); this.put(c); c.hist.push({ t: this.t, x: c.p[0], y: c.p[1], z: c.p[2], f: c.f, u: c.u, g: (c.drift && !c.air ? 1 : 0) | (c.scrape > 0 ? 4 : 0), side: c.side || 1, air: c.air, fire: c.boost > 0 ? 1 : 0, v: c.v }); while (c.hist.length > 2 && c.hist[0].t < this.t - MARKS - .5) c.hist.shift(); }
     let faces = 2; for (const c of this.list) if (faces && c.acts && this.cars.cars[c.i].face?.show(c.acts.driver.looks)) faces--; this.fly(dt); const block = k => ({ block: { racers: this.list.map(c => c[k]) }, f: 0 }); this.cars.show(block('a'), block('a'), 0); this.lean();
   }
   drive(c, i, h) {
     const { A } = this, g = A.g, L = g.L, loop = A.D.closed, P = this.pace, set = A.set, many = this.list.length;
-    if (!c.set) { Object.assign(c, fresh()); c.way = loop ? set.kstart === 'spread' ? L * (1 - (i + 1) / many) + 1 : -6 - 5 * i : max(2, 30 - 4 * i); c.v = 0; c.set = true; c.y = null; c.from = loop && set.kstart === 'spread' ? null : this.t; c.last = 0; c.best = 0; c.laps = 0; c.hist = []; c.boost = c.charge = 0; c.wait = .04 + .3 * rnd(i * 57 + 9); c.off = c.aim = many > 1 ? (i % 2 ? 1.7 : -1.7) : 0; }
+    if (!c.set) { Object.assign(c, fresh()); c.way = loop ? set.kstart === 'spread' ? L * (1 - (i + 1) / many) + 1 : -6 - 5 * i : max(2, 30 - 4 * i); c.v = 0; c.set = true; c.y = null; c.from = loop && set.kstart === 'spread' ? null : this.t; c.last = 0; c.best = 0; c.laps = 0; c.hist = []; c.boost = c.charge = 0; this.arms.reset(c); c.wait = .04 + .3 * rnd(i * 57 + 9); c.off = c.aim = many > 1 ? (i % 2 ? 1.7 : -1.7) : 0; }
     c.s = loop ? mod(c.way, L) : clamp(c.way, 0, L - 1); if (this.t < c.wait && set.kstart !== 'spread') { const q = this.road(c.s, c.off); c.y ??= q.y; }
-    const was = c.way, d = drive(c, i, this.t < c.wait ? 0 : h, { g, L, loop, t: this.t, road: (d, o) => this.road(d, o), atS: d => M.atS(g, d), line: this.line, lim: this.lim, pace: P, others: this.list, drift: set.kdrift });
+    const was = c.way, d = c.warp > this.t ? this.arms.tow(c, h) : drive(c, i, this.t < c.wait ? 0 : h, { g, L, loop, t: this.t, road: (d, o) => this.road(d, o), atS: d => M.atS(g, d), line: this.line, lim: this.lim, pace: P, others: this.list, drift: set.kdrift });
     c.way += d; if (loop) { const a = floor(was / L), b = floor(c.way / L); if (b > a) { const t = this.t - (c.way - b * L) / max(.01, d) * h; if (b > 0) this.done(c, t); c.from ??= t; if (b > 0) c.from = t; } } else if (c.way > L - 4) { this.done(c, this.t); Object.assign(c, fresh()); c.way = 2; c.from = this.t; c.y = null; c.v = 0; c.boost = 0; c.hist = []; }
     c.s = loop ? mod(c.way, L) : min(L - 1, c.way); const q = this.road(c.s, c.off); if (c.drift && !c.air) c.charge = min(2, c.charge + h);
     c.boost = max(0, c.boost - h); if (set.kboost && c.charge > .9 && !c.drift && !c.boost && !c.air && abs(c.want * c.v) < .3 * P.grip && P.burst > P.top && this.lim[M.atS(g, c.s).i] > P.top * .98) { c.boost = BOOST.time / 2; c.charge = 0; }
-    this.touch(c, q); c.scrape = max(0, (c.scrape || 0) - h);
+    this.touch(c, q); if (h) this.haz.step(c, q, h); c.scrape = max(0, (c.scrape || 0) - h);
     // up and down: karts are held to the road over crests, but fly off ramps and launchers
     if (c.y === null) { c.y = q.y; c.vy = 0; c.free = c.fly = false; } // (over a hole in the road the way was made with a launcher or a ramp in front of it: they fly to the other side)
     if (q.gap && (!c.fly || c.vy < 0 && c.y < q.y)) { const d = this.over(c), T = max(.2, d / max(8, c.v)), to = this.road(c.way + d, c.off); c.v = max(8, c.v); c.vy = (to.y + .1 - c.y) / T + 9.81 * T / 2; c.fly = c.air = true; c.drift = 0; }
-    const before = c.vy, flew = c.air, y = q.gap ? -1e4 : this.under(q, c.y), deck = y > q.y + .02, way = loop || c.s < L - 3 ? 1.6 : -1.6, e = this.road(c.s + (deck ? -1 : way), c.off), slope = deck ? clamp(y - this.under(e, c.y), -1.2, 1.2) : (e.y - q.y) / way; if (!c.air && c.deck && c.y - y > .1) c.free = true;
-    c.vy -= (c.fly ? 9.81 : !c.free && c.y - y < .7 ? 3 * G : G) * h; c.y += c.vy * h; c.air = c.y > y + .06; if (c.y <= y) { if (c.vy < -9) c.scrape = .12; c.y = y; c.free = c.fly = false; c.deck = deck; c.vy = max(c.vy, slope * c.v); if (deck) c.vy = slope * c.v; }
+    const before = c.vy, flew = c.air, y = q.gap ? -1e4 : this.under(q, c.y), on = q.gap ? null : this.on, deck = y > q.y + .02, way = loop || c.s < L - 3 ? 1.6 : -1.6, e = this.road(c.s + (deck ? -1 : way), c.off), slope = deck ? clamp(y - this.under(e, c.y), -1.2, 1.2) : (e.y - q.y) / way; if (!c.air && c.deck && c.y - y > .1) c.free = true;
+    c.vy -= (c.fly ? 9.81 : !c.free && c.y - y < .7 ? 3 * G : G) * h; c.y += c.vy * h; c.air = c.y > y + .06; if (c.y <= y) { if (c.vy < -9) c.scrape = .12; c.y = y; c.free = c.fly = false; c.deck = deck; c.vy = max(c.vy, slope * c.v); if (deck) { c.vy = slope * c.v; if (h && on?.was) this.haz.carry(c, on, q, h); if (h && on && (on.p.kind || A.game.kind(on.p.type))?.behaviour === 'Trampoline') this.haz.bounce(c, before); } }
     // the way it looks: where it points, along the slope of the road, leaning with it and on its springs
     c.spin = mod(c.spin + c.v * h / WHEEL, 2 * PI); const rise = c.air ? clamp(c.vy / max(8, c.v), -.5, .5) * .5 : slope, a = c.dir + c.slip, slant = clamp(turn(a - atan2(q.tz, q.tx)), -1.3, 1.3); c.lie = c.lie === undefined || !c.hist.length ? rise : c.lie + (rise - c.lie) * min(1, h * 14);
     sway(c, i, h, !h || c.air && flew ? 0 : flew ? c.vy - before : c.vy - (c.up ?? c.vy)); c.up = c.vy; const across = c.air ? 0 : -Math.tan(q.b * M.RAD), dot = cos(slant), dip = sin(slant); // (turned out of its way it climbs less and tilts more)
@@ -105,9 +108,10 @@ export class TestKarts {
   touch(c, q) {
     for (const o of this.use) {
       const p = o.p, dx = q.x - p.x, dz = q.z - p.z, R = o.size + 1.2; if (dx * dx + dz * dz > R * R) continue; const dy = c.y === null ? 0 : c.y - p.y, m = o.m, k = p.s * p.s, l = [0, 1, 2].map(j => (m[j] * dx + m[4 + j] * dy + m[8 + j] * dz) / k), b = o.b, e = .35 / p.s; if (o.use === 'smack' ? abs(dy) > 2 || dx * dx + dz * dz > (o.size + .55) ** 2 : l[0] < b[0] - e || l[0] > b[3] + e || l[1] < b[1] - e || l[1] > b[4] + e || l[2] < b[2] - 1 || l[2] > b[5] + 1) continue;
-      if (o.use === 'pad') { if (!c.air) c.boost = BOOST.time; } else if (o.use === 'pick') { if (!this.gone.has(p)) this.gone.set(p, { until: this.t + PICKED }); }
+      if (o.use === 'pad') { if (!c.air) c.boost = BOOST.time; } else if (o.use === 'pick') { if (!this.gone.has(p)) { this.gone.set(p, { until: this.t + PICKED }); if (this.A.set.kitems) this.arms.give(c); } }
       else if (o.use === 'launch') { const x = [m[0], m[8]], n = hypot(...x) || 1; if (c.air || c.fly || !c.f || (x[0] * c.f[0] + x[1] * c.f[2]) / n < .5) continue; const val = s => +this.A.game.value(p, o.k, s) || 0, H = max(1, val('MaxHeight')), T = 2 * sqrt(2 * H / 9.81); c.vy = sqrt(2 * 9.81 * H); c.y += .1; c.air = true; c.fly = true; c.drift = 0; c.v = max(8, val('LandingX') / T); }
-      else if (!this.gone.has(p)) { const v = c.v * .55 + 2, side = sign(dx * -q.tz + dz * q.tx) || 1; c.scrape = .15; c.side = -side; c.v *= .97; const mid = [0, 4, 8].map(r => m[r] * (b[0] + b[3]) / 2 + m[r + 1] * (b[1] + b[4]) / 2 + m[r + 2] * (b[2] + b[5]) / 2 + m[r + 3]); this.gone.set(p, { until: this.t + KNOCKED, m: m.slice(), at: mid, mid: mid.slice(), v: [q.tx * v + q.tz * side * 3, 3.5 + v * .12, q.tz * v - q.tx * side * 3], ax: [q.tz, 0, -q.tx], turn: 0, spin: -(5 + v * .3), low: min(o.size, (b[5] - b[2]) / 2 * p.s) * .6 }); }
+      else if (this.gone.has(p)) continue; else if (/^(ExplodingBarrel|TNTBarrel|TNTCrate|AlienSlimeBarrel)$/.test(o.k.behaviour)) { this.gone.set(p, { until: this.t + KNOCKED }); if (o.k.behaviour === 'AlienSlimeBarrel') { this.haz.booms.push({ x: p.x, y: p.y + .5, z: p.z, t: this.t, size: .5 }); this.haz.stun(c, 'CrushStunned'); } else this.haz.blast({ x: p.x, y: p.y + .5, z: p.z }); }
+      else { const v = c.v * .55 + 2, side = sign(dx * -q.tz + dz * q.tx) || 1; c.scrape = .15; c.side = -side; c.v *= .97; const mid = [0, 4, 8].map(r => m[r] * (b[0] + b[3]) / 2 + m[r + 1] * (b[1] + b[4]) / 2 + m[r + 2] * (b[2] + b[5]) / 2 + m[r + 3]); this.gone.set(p, { until: this.t + KNOCKED, m: m.slice(), at: mid, mid: mid.slice(), v: [q.tx * v + q.tz * side * 3, 3.5 + v * .12, q.tz * v - q.tx * side * 3], ax: [q.tz, 0, -q.tx], turn: 0, spin: -(5 + v * .3), low: min(o.size, (b[5] - b[2]) / 2 * p.s) * .6 }); }
     }
   }
   /** Things that were knocked over fly and roll until they lie still, and are back a while later, like pickups. */
@@ -121,15 +125,15 @@ export class TestKarts {
     this.A.scene.stir(now);
   }
   /** Nobody drives (any more): everything back in its place. */
-  quiet() { this.A.gl.actors = []; this.gone.clear(); this.A.scene?.stir(null); this.at = null; }
+  quiet() { this.A.gl.actors = []; this.gone.clear(); this.A.scene?.stir(null); this.at = null; this.haz.clear(); this.arms.clear(); this.fx?.hide(); }
   /** Where a kart was at t, or null. */
   was(c, t) { const h = c.hist; let l = 0, r = h.length - 1; if (r < 0 || t < h[0].t - .02) return null; while (l < r) { const m = l + r + 1 >> 1; h[m].t <= t ? l = m : r = m - 1; } const a = h[l], b = h[l + 1]; if (!b || hypot(a.x - b.x, a.z - b.z) > 6) return a; const k = clamp((t - a.t) / (b.t - a.t || 1), 0, 1), f = i => ['x', 'y', 'z'].includes(i) ? mix(a[i], b[i], k) : a[i].map((v, j) => mix(v, b[i][j], k)); return { ...a, x: f('x'), y: f('y'), z: f('z'), f: f('f'), u: f('u') }; }
   /** Flames, smoke, sparks and tyre marks of everybody near enough to see them. */
-  around(eye, fov) {
+  around(eye, fov, cam) {
     const out = { fire: [], smoke: [], marks: [] }; this.list.forEach((c, i) => {
       if (!c.hist.length) return; const p = c.hist.at(-1), near = hypot(p.x - eye[0], p.y - eye[1], p.z - eye[2]) * fov; if (near > 110) return; const car = this.cars.cars[i], end = c.hist.length - 1; let trail = null; if (near < 80) { trail = []; for (let j = 0; j <= end; j += j > end - 6 ? 1 : 3) trail.push(c.hist[j].g & 1 ? [c.hist[j].t, c.hist[j]] : null); }
       effects(out, { seed: i, p, four: wheels(p, car?.on ? car.nodes : null), pipes: c.r.pipes, burn: c.boost > 0, start: c.hist[0].t, trail, side: t => this.was(c, t)?.side || 1, at: t => { const q = this.was(c, t); return q && q.g ? [q, q.g] : null; } }, this.t, eye);
-    }); return out;
+    }); this.haz.show(out, eye, fov); if (cam) this.fx?.show(this.arms.shots, this.arms.karts(), this.t, cam); return out;
   }
   /** The game's view of one of them. */
   camera(i) { const c = this.list[i] || this.list[0]; if (!c?.hist.length) return null; const get = i => { const q = this.was(c, this.t + i / 30); return q && { ...q, drift: q.g & 1 }; }; return chase(follow(get, i => get(i)?.v || 0), c.hist.at(-1)); }
@@ -145,8 +149,8 @@ export class TestKarts {
     const up = c.air && (k.was || left > .25); if (!up) ask.add('NotAirborne'); if (k.was && !up) { ask.add('Landing'); ask.add(k.fell < -13 ? 'HardLanding' : k.fell < -8 ? 'MedLanding' : 'SoftLanding'); } if (up && !k.was) k.trick = left > STUNT; k.was = up; if (up && k.trick && left > READY) ask.add('Stunt');
     // (the steering wheel: as far as the front wheels point, and in a drift into the bend although they point out of it)
     k.dir += ((c.drift ? c.drift * clamp(.85 + 2 * (c.wide - abs(c.slip)), .3, 1.15) : clamp(c.steer, -.6, .6)) - k.dir) * min(1, dt / .09); const s = c.drift || k.dir, most = k.turned && sign(s) === k.turned ? .1 : .17; k.turned = abs(s) > most ? sign(s) : 0; ask.add(k.turned > 0 ? 'SteerRight' : k.turned < 0 ? 'SteerLeft' : 'SteerNeutral');
-    if (c.drift && !up) ask.add(c.drift > 0 ? 'DriftRight' : 'DriftLeft'); if (c.drift && c.charge > .5) ask.add('BoostCharge'); if (c.boost > 0) ask.add('Boost'); k.slow = c.acc < -8 && !up ? k.slow + dt : 0; if (k.slow > .12) ask.add('KartBrake'); if (c.v < .5) ask.add('KartIdle'); if (c.seen) ask.add(c.seen);
-    const place = (this.order?.indexOf(c) ?? 0) + 1; k.since += dt; if (k.place && place !== k.place) { k.gained = k.place - place; k.since = 0; } k.place = place; return { ask, speed: c.v, air: up ? left : 0, place, gained: k.gained, since: k.since, dir: k.dir };
+    if (c.drift && !up) ask.add(c.drift > 0 ? 'DriftRight' : 'DriftLeft'); if (c.drift && c.charge > .5) ask.add('BoostCharge'); if (c.boost > 0) ask.add('Boost'); k.slow = c.acc < -8 && !up ? k.slow + dt : 0; if (k.slow > .12) ask.add('KartBrake'); if (c.v < .5) ask.add('KartIdle'); if (c.seen) ask.add(c.seen); const { hit, bump, act } = c; c.hit = c.bump = c.act = null; if (c.stun) ask.add(c.stun.kind);
+    const place = (this.order?.indexOf(c) ?? 0) + 1; k.since += dt; if (k.place && place !== k.place) { k.gained = k.place - place; k.since = 0; } k.place = place; return { ask, speed: c.v, air: up ? left : 0, place, gained: k.gained, since: k.since, dir: k.dir, hit, bump, act };
   }
   /** What is loose on the kart: stretches of its race, each picked to fit how the kart moves just now, one going over into the next. */
   act(c, dt) {
@@ -176,11 +180,11 @@ export class TestKarts {
       a[o + 2] = round(mix(clamp(hub - c.sink + drop, -.19, .16), -.17, c.hang) * ONE); const z = on[o] > 0 ? -c.steer : 0, t = times([0, 0, sin(z / 2), cos(z / 2)], [0, sin(c.spin / 2), 0, cos(c.spin / 2)]), r = c.w.flip[w - 2] ? times(t, [0, 0, 1, 0]) : t; for (let j = 0; j < 4; j++) a[o + 3 + j] = round(r[j] * TURN);
     }
   }
-  lean() { const far = c => c.laps * 1e6 + c.way; this.at = this.list.map(c => ({ name: c.name, x: c.p[0], y: c.p[1], z: c.p[2], first: !c.i, i: c.i })); this.order = [...this.list].sort((a, b) => far(b) - far(a)); }
+  lean() { const far = c => c.laps * 1e6 + c.way; this.at = this.list.map(c => ({ name: c.name, x: c.p[0], y: c.p[1], z: c.p[2], first: !c.i, i: c.i, held: c.held })); this.order = [...this.list].sort((a, b) => far(b) - far(a)); }
   /** Where a kart is round the lap, 0 to 1, and putting everybody somewhere else, which ends the laps they were on. */
   far(i = 0) { const c = this.list[i]; return c && this.A.g?.L ? c.s / this.A.g.L : 0; }
-  jump(f, i = 0) { const L = this.A.g?.L || 1, by = f * L - (this.list[i]?.s || 0); for (const c of this.list) { c.way = this.A.D.closed ? c.way + by : clamp(c.way + by, 0, L - 5); c.from = null; Object.assign(c, fresh()); c.y = null; c.hist = []; c.boost = 0; c.wait = 0; } }
-  start() { this.t = 0; this.gone.clear(); for (const c of this.list) c.set = false; }
+  jump(f, i = 0) { const L = this.A.g?.L || 1, by = f * L - (this.list[i]?.s || 0); for (const c of this.list) { c.way = this.A.D.closed ? c.way + by : clamp(c.way + by, 0, L - 5); c.from = null; Object.assign(c, fresh()); c.y = null; c.hist = []; c.boost = 0; c.wait = 0; c.stun = c.push = null; } this.haz.clear(); this.arms.clear(); }
+  start() { this.t = 0; this.gone.clear(); this.haz.clear(); this.arms.clear(); for (const c of this.list) { c.set = false; c.stun = c.push = null; c.safe = c.stuck = 0; } }
 }
 /** The height of a road piece's surface, or null if it has none. */
 function face(src) {

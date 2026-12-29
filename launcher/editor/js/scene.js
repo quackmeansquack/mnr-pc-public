@@ -89,7 +89,7 @@ export class Scene {
       if (!props.has(p)) return; const x = [...this.limbs.values()].flat().find(x => x.a === e.a), add = (n, model, m) => {
         const id = key + ':' + j + ':' + n, had = old.get(id); if (had && had.p === p && had.m.every((v, i) => v === m[i])) { next.set(id, had); return out.push(had); } const T = [], w = i => [m[0] * i[0] + m[1] * i[1] + m[2] * i[2] + m[3], m[4] * i[0] + m[5] * i[1] + m[6] * i[2] + m[7], m[8] * i[0] + m[9] * i[1] + m[10] * i[2] + m[11]];
         for (const q of model.raw?.meshes || []) { if (/shadow|collision|_trans|glow/i.test(q.material)) continue; for (let i = 0; i < q.index.length; i += 3) { const [a, b, c] = [0, 1, 2].map(k => w(q.pos.subarray(3 * q.index[i + k], 3 * q.index[i + k] + 3))), n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]), (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]; if (Math.abs(n[1]) > .3 * Math.hypot(...n)) T.push(...a, ...b, ...c); } }
-        const d = { p, m: Array.from(m), T: new Float32Array(T) }; next.set(id, d); out.push(d); };
+        const d = { p, id, m: Array.from(m), T: new Float32Array(T) }; next.set(id, d); out.push(d); };
       if (x?.out) x.parts.forEach((q, k) => add(k, q[3], x.out[k].subarray(12 * j, 12 * j + 12))); add('b', e.m, (x?.body || e.a).subarray(12 * j, 12 * j + 12));
     }); this.deckAt = next; return out;
   }
@@ -111,6 +111,8 @@ export class Scene {
       e.out = out; e.body = body; e.parts.forEach(([, key, meshes], k) => this.gl.put(key, meshes, out[k], e.o)); if (body) this.gl.put(e.off ? e.key + 'w' : e.key, e.base || this.gl.sets.get(e.key).meshes, body, e.o);
     }
   }
+  /** How many props move by themselves or spit fire. */
+  movers(list) { const s = new Set(), T = [0, .7, 1.9, 4.3, 9.1, 17], many = f => new Set(T.map(f)).size > 1; for (const l of this.limbs?.values() || []) for (const e of l) for (const p of e.l) if (e.off || many(t => String(phase(e.k, e.model, e.mv, n => this.g.value(p, e.k, n), t)))) s.add(p); for (const p of list) { const k = p.kind || this.g.kind(p.type); if (k?.behaviour && many(t => !!burning(k, n => this.g.value(p, k, n), t))) s.add(p); } return s.size; }
   /** The flames of the props that spit fire, as gl.fire takes them. */
   flames(list, t) {
     const out = [], a = new Float32Array(12), rnd = n => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }; for (const p of list) { const k = p.kind || this.g.kind(p.type), b = k?.behaviour && burning(k, s => this.g.value(p, k, s), t); if (!b) continue; matrix(a, 0, p, p.y); const L = FIRE[k.behaviour] || FIRE.FlameVent, f = Math.floor(t * 60) + (p.uid || 0) * 131; for (let j = 0; j < 44; j++) { const u = rnd(f * .37 + j), v = (j / 44 + t * 2.3) % 1, w = L.wide * (.35 + v), x = [0, 1, 2].map(i => L.at[i] + L.way[i] * v * b * L.long + (rnd(j + 7 * i) - .5) * w); out.push(...[0, 4, 8].map(r => a[r] * x[0] + a[r + 1] * x[1] + a[r + 2] * x[2] + a[r + 3]), (.9 + u) * L.wide * .8 * p.s, 1, .42 - .22 * v, .08, .3 * (1 - v) + .04); } }

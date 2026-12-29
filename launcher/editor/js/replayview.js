@@ -11,8 +11,9 @@ import { Res, Cars, seen } from './cars.js';
 import { readActing } from './acting.js';
 import { readParts, Faces } from './faces.js';
 import { Watch, readMiens, mienAt } from './gestures.js';
-import { unseen } from './decals.js';
-import { effects as around, wheels, follow, chase, cross, MARKS, PIT, DIST } from './fx.js';
+import { fullScreen } from './full.js';
+import { effects as around, wheels, follow, chase, cross, blaze, MARKS, PIT, DIST } from './fx.js';
+import { WeaponFx, solid, flown, HELD } from './weapons.js';
 
 const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
 const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';'), post = (p, o) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o || {}) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; });
@@ -23,7 +24,7 @@ let Q, gl, scene, world, cars, res, dirty = true, last = 0, sets = [], ends = nu
 // ---- start ----
 const say = s => $('#bootmsg').textContent = s;
 const fail = e => { console.error(e); $('#boot').hidden = false; say(e.message || String(e)); $('#bootback').hidden = false; };
-const leave = () => post('/api/replay/close').catch(() => { }); $('#back').onclick = $('#bootback').onclick = leave;
+const full = fullScreen($('#bfull'), () => true), leave = () => post('/api/replay/close').catch(() => { }); $('#back').onclick = $('#bootback').onclick = leave;
 function colours(name) { const t = LAUNCHER.find(t => t[0] === name) || LAUNCHER[0], v = t[2].split(' '), r = document.documentElement.style; 'bg panel hi line text sub acc on acc2'.split(' ').forEach((k, i) => { r.setProperty('--' + k, v[i]); C[k] = v[i]; }); Object.assign(C, t[1] ? { good: '#2e8b57', bad: '#c23b2c' } : { good: '#4cc38a', bad: '#ef6a5b' }); r.setProperty('--good', C.good); r.setProperty('--bad', C.bad); r.colorScheme = t[1] ? 'light' : 'dark'; }
 
 (async () => {
@@ -34,7 +35,7 @@ function colours(name) { const t = LAUNCHER.find(t => t[0] === name) || LAUNCHER
     say('Building the track'); await new Promise(r => setTimeout(r, 30)); scene = new Scene(game, gl, () => { dirty = true; if (scene.again && world && !scene.busy) { scene.again = false; world.cover(); } }); scene.lift = .012; scene.solid = (pos, index) => wall({ mats: [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0], l: [0] }, { meshes: [{ material: '', pos, index }] }); res = new Res(gl); await scene.real();
     let info = null; if (Q.track) try { info = Q.cmd ? K.readInfo(Q.cmd) : null; const D = M.fromTrack(K.read(Q.track), game.pieces, info || {}); D.name = info?.name || 'Track'; world = new World(game, gl, scene, D); world.build(); gl.tod = Q.info?.light?.length === 60 ? Float32Array.from(Q.info.light, (v, i) => i === 3 || i === 55 ? 1 : v) : /* (shadows and spots are still off as a race starts) */ daylight(D.world); } catch (e) { console.warn('track', e); }
     Object.assign(S, { Q, gl, scene, world, spot }); S.D = world?.D; $('#title').textContent = tidy(info?.name) || (Q.info.track ? 'Track ' + Q.info.track : 'Race'); const d = new Date(Q.info.date); $('#about').textContent = [info?.creator && 'by ' + info.creator, Q.info.extreme && 'Extreme', Q.info.online && 'online', isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })].filter(Boolean).join(', '); document.title = $('#title').textContent;
-    if (world) res.track = id => game.texture(id, game.packOf(world.D.theme)).catch(() => null); say('Loading karts and drivers'); S.cars = cars = new Cars(gl, res, Q); prepare(); faces(held).then(() => dirty = true); await props();
+    if (world) res.track = id => game.texture(id, game.packOf(world.D.theme)).catch(() => null); say('Loading karts and drivers'); S.cars = cars = new Cars(gl, res, Q); prepare(); faces(held).then(() => dirty = true); S.shots = Q.shots.map(flown); S.armed = !!Q.info.weapons || !!Q.shots.length; if (S.armed) { S.fx = new WeaponFx(gl, res); S.fx.load().then(() => dirty = true); } await props();
     if (/[\\/]saved[\\/]|^saved/.test(file)) saved();
     S.who = Math.max(0, Q.racers.findIndex(r => r?.type === 1)); S.t = Q.start; ui(); $('#boot').hidden = true; S.on = true; last = performance.now(); requestAnimationFrame(tick); addEventListener('resize', () => { size(); dirty = true; });
   } catch (e) { fail(e); }
@@ -69,13 +70,11 @@ function prepare() {
 }
 
 // ---- the track's objects, where they were in the race ----
-const SHINES = 0x19b62a8d; // (lamps and lit signs: a second picture says which parts shine by themselves)
 async function props() {
   const by = new Map(); Q.props.forEach((p, i) => { const k = p.id + (Q.moves.has(i) ? 'm' : ''); (by.get(k) || by.set(k, { id: p.id, moves: Q.moves.has(i), l: [] }).get(k)).l.push(i); }); let left = by.size, all = by.size; S.missing = []; const jobs = [];
   for (const g of by.values()) jobs.push((async () => {
     const m = await res.model(g.id); if (!m) { S.missing.push(g.id); return; }
-    m.done ||= Promise.all(m.meshes.map(async x => { if (unseen(x)) return null; const c = x.textures.find(t => t.slot === 0xdce06689)?.id, t = c && await res.picture(c); if (c && !t && x.textures.some(t => t.slot === 0x19410f73) || /^GEN_TRANSPARENT/i.test(t?.name)) return null; const f = x.shader === SHINES && x.textures.find(t => t.slot === 0x19410f73)?.id, s = f && await res.picture(f), made = Object.assign(gl.mesh(x, t?.t, t?.cut || (/_trans/i.test(x.material) ? -2 : 0)), { anim: x.anim, glow: s?.t }); if (gl.real) made.real = await gl.real.material(x, id => res.picture(id), 'inst').catch(e => (console.warn(x.material, e), null)); return made; })).then(l => l.filter(Boolean));
-    const e = { key: 'p' + g.id + (g.moves ? 'm' : ''), meshes: await m.done, l: g.l, moves: g.moves, mats: new Float32Array(12 * g.l.length) }; if (!e.meshes.length) return; sets.push(e); if (!g.moves) { stand(e, i => Q.props[i].first); wall(e, m); } else { const f = new Float32Array(e.mats.length); g.l.forEach((i, n) => row(f, 12 * n, Q.props[i].first, 0, Q.props[i].first, 0, 0)); wall({ mats: f, l: g.l }, m); } /* (what moves, where it starts) */ dirty = true;
+    const e = { key: 'p' + g.id + (g.moves ? 'm' : ''), meshes: await solid(gl, res, m), l: g.l, moves: g.moves, mats: new Float32Array(12 * g.l.length) }; if (!e.meshes.length) return; sets.push(e); if (!g.moves) { stand(e, i => Q.props[i].first); wall(e, m); } else { const f = new Float32Array(e.mats.length); g.l.forEach((i, n) => row(f, 12 * n, Q.props[i].first, 0, Q.props[i].first, 0, 0)); wall({ mats: f, l: g.l }, m); } /* (what moves, where it starts) */ dirty = true;
   })().finally(() => { left--; if (all > 40) say(`Loading the track's objects, ${all - left} of ${all}`); }));
   await Promise.race([Promise.all(jobs), new Promise(r => setTimeout(r, 6000))]); Promise.all(jobs).then(() => dirty = true);
 }
@@ -182,6 +181,7 @@ function effects(t) {
     around(out, { seed: s, p, four: wheels(p, car?.on ? car.nodes : null), pipes, burn: pipes ? b && b < 4 : g & 2, start: Q.start, trail, side: u => touch(s, Q.index(u)),
       at: u => { const i = Q.index(u), a = at(i, s); if (!a || !a[0]) return null; let g = a[STATE.flags]; if (S.air[s][i]) g &= ~1; const q = g && spot(s, u); return q ? [q, g] : null; } }, t, e);
   });
+  if (S.fx) { const l = []; Q.racers.forEach((r, s) => { const i = Q.index(t), v = at(i, s), h = v?.[0] ? v[STATE.hit] : 0, up = v?.[0] && v[STATE.held] & 256; if (!h && !up) return; const p = spot(s, t); if (!p) return; let j = i; while (h && j > 0 && T[i] - T[j] < 1 && at(j - 1, s)?.[STATE.hit] === h) j--; const q = [p.x, p.y, p.z]; l.push({ p: q, f: p.f, u: p.u, seed: s, shield: !!up, hit: h, since: t - T[j] }); if (h === 16) blaze(out.fire, q, t, s); }); S.fx.show(S.shots.filter(q => t >= q.born && t < q.died + 1.2), l, t, cam); }
   gl.fire = new Float32Array(out.fire); gl.smoke = new Float32Array(out.smoke); gl.marks = new Float32Array(out.marks);
 }
 /** The side on which something stands against a kart: 1 right, -1 left. */
@@ -231,9 +231,11 @@ const bare = on => { document.body.classList.toggle('bare', on); if (on) note('P
 /** How far behind the racer in front of all others somebody is, in seconds. */
 function behind(s, lead, i) { if (s === lead) return 0; const want = at(i, s)?.[STATE.progress]; if (!want) return null; let l = 0, h = i; while (l < h) { const m = l + h >> 1; (at(m, lead)?.[STATE.progress] || 0) < want ? l = m + 1 : h = m; } return max(0, Q.sum.t[i] - max(S.go, Q.sum.t[l])); }
 let boardKey = '';
+/** What a racer holds: a dot for each level in the weapon's colour. */
+const arms = v => { const h = v?.[0] ? v[STATE.held] : 0, k = HELD[h & 15], n = h >> 4 & 3; return k && n ? `<span class="a" title="${k[0]} ${n}" style="color:${k[1]}">${'&#9679;'.repeat(n)}</span>` : '<span></span>'; };
 function live() {
   const i = Q.index(S.t), l = Q.racers.map((r, s) => ({ r, s, v: at(i, s) })).filter(o => o.r).sort((a, b) => (a.v?.[STATE.place] || 99) - (b.v?.[STATE.place] || 99) || a.s - b.s), lead = l[0]?.s;
-  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] > 0 ? v[STATE.place] : ''}</b><i style="background:${HUES[s % HUES.length]}"></i><span class="n">${esc(name(r))}</span><span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
+  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] > 0 ? v[STATE.place] : ''}</b><i style="background:${HUES[s % HUES.length]}"></i><span class="n">${esc(name(r))}</span>${arms(v)}<span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
   $('#clock').innerHTML = `${clock(max(0, S.t - S.go))} <span>/ ${clock(Q.end - S.go)}</span>`; line(); if (S.pad) pad(i);
 }
 $('#board').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (b) { S.who = +b.dataset.s; dirty = true; live(); } }); $('#board').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !e.detail) { S.who = +b.dataset.s; dirty = true; live(); } });
@@ -243,7 +245,7 @@ const tl = $('#tl'); let strip = null;
 function line() {
   const r = tl.getBoundingClientRect(), k = S.r, w = round(r.width * k), h = round(r.height * k); if (!w) return; if (tl.width !== w || tl.height !== h) { tl.width = w; tl.height = h; strip = null; } const x = tl.getContext('2d'), P = t => (t - Q.start) / (Q.end - Q.start || 1) * w;
   if (!strip || strip.who !== S.who || strip.c.width !== w) {
-    const c = document.createElement('canvas'); c.width = w; c.height = h; const y = c.getContext('2d'); y.fillStyle = C.line; y.fillRect(0, h * .46, w, h * .3); const n = Q.sum.n; let a = 0; for (let i = 1; i <= n; i++) { const g = j => { const v = at(min(j, n - 1), S.who), f = v ? v[STATE.flags] : 0; return f & 8 ? 3 : f & 2 ? 2 : f & 1 ? 1 : 0; }; if (i < n && g(i) === g(a)) continue; const v = g(a); if (v) { y.fillStyle = [0, C.acc2, C.good, C.bad][v]; y.globalAlpha = v === 1 ? .55 : 1; y.fillRect(P(Q.sum.t[a]), h * .46, max(k, P(Q.sum.t[min(i, n - 1)]) - P(Q.sum.t[a])), h * .3); y.globalAlpha = 1; } a = i; }
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const y = c.getContext('2d'); y.fillStyle = C.line; y.fillRect(0, h * .46, w, h * .3); const n = Q.sum.n; let a = 0; for (let i = 1; i <= n; i++) { const g = j => { const v = at(min(j, n - 1), S.who), f = v ? v[STATE.flags] : 0; return f & 8 || v?.[STATE.hit] ? 3 : f & 2 ? 2 : f & 1 ? 1 : 0; }; if (i < n && g(i) === g(a)) continue; const v = g(a); if (v) { y.fillStyle = [0, C.acc2, C.good, C.bad][v]; y.globalAlpha = v === 1 ? .55 : 1; y.fillRect(P(Q.sum.t[a]), h * .46, max(k, P(Q.sum.t[min(i, n - 1)]) - P(Q.sum.t[a])), h * .3); y.globalAlpha = 1; } a = i; }
     y.font = `${11 * k}px "Segoe UI",sans-serif`; y.textBaseline = 'top'; y.fillStyle = C.sub; const l = S.laps[S.who] || []; let from = S.go; const mark = (t, s) => { y.fillStyle = C.text; y.fillRect(P(t) - k / 2, h * .36, k, h * .46); y.fillStyle = C.sub; if (s) y.fillText(s, max(0, min(P(t) + 4 * k, w - y.measureText(s).width - 2 * k)), 1); }; l.forEach((q, i) => { mark(from, `Lap ${i + 1}  ${clock(q.ms / 1000)}`); from = q.t; }); const f = S.done[S.who]; if (f && from >= f - .5) mark(from, `Finish  ${clock(f - S.go)}`); else { mark(from, from > Q.end - 12 && l.length ? '' : `Lap ${l.length + 1}`); if (f) mark(f, `Finish  ${clock(f - S.go)}`); } strip = { c, who: S.who };
   }
   x.clearRect(0, 0, w, h); x.drawImage(strip.c, 0, 0); const p = P(S.t); x.fillStyle = C.acc; x.globalAlpha = .28; x.fillRect(0, h * .46, p, h * .3); x.globalAlpha = 1; x.fillRect(p - 1.5 * k, h * .34, 3 * k, h * .54); x.beginPath(); x.arc(p, h * .61, 6.5 * k, 0, 7); x.fill();
@@ -270,5 +272,5 @@ cv.addEventListener('wheel', e => { e.preventDefault(); const k = exp(clamp(e.de
 function fly(dt) { const f = S.free, k = (a, b) => (held.has(a) ? 1 : 0) - (held.has(b) ? 1 : 0), x = k('KeyD', 'KeyA'), z = k('KeyW', 'KeyS'), y = k('KeyE', 'KeyQ'); if (!x && !y && !z) return false; const v = (held.has('ShiftLeft') || held.has('ShiftRight') ? 70 : 20) * dt; f.e[0] += (-sin(f.yaw) * cos(f.pit) * z + cos(f.yaw) * x) * v; f.e[2] += (-cos(f.yaw) * cos(f.pit) * z - sin(f.yaw) * x) * v; f.e[1] += (sin(f.pit) * z + y) * v; return true; }
 addEventListener('keydown', e => {
   if (!Q || !$('#boot').hidden) return; held.add(e.code); if (e.ctrlKey || e.altKey || e.metaKey) return; const other = d => { const l = Q.racers.map((r, s) => ({ s, p: at(Q.index(S.t), s)?.[STATE.place] || 99 })).sort((a, b) => a.p - b.p), i = l.findIndex(o => o.s === S.who); S.who = l[(i + d + l.length) % l.length].s; dirty = true; live(); };
-  const on = { Space: play, KeyP: play, ArrowLeft: () => go(S.t - 5), ArrowRight: () => go(S.t + 5), ArrowUp: () => other(-1), ArrowDown: () => other(1), Comma: () => step(-1), Period: () => step(1), Home: () => go(Q.start), End: () => go(Q.end), KeyN: () => $('#tnames').click(), KeyI: () => $('#tpad').click(), KeyH: () => bare(!document.body.classList.contains('bare')), Escape: () => document.body.classList.contains('bare') ? bare(false) : null, Minus: () => { S.speed = SPEEDS[max(0, SPEEDS.indexOf(S.speed) - 1)]; ui(); }, Equal: () => { S.speed = SPEEDS[min(SPEEDS.length - 1, SPEEDS.indexOf(S.speed) + 1)]; ui(); } }[e.code] || (/^Digit[1-5]$/.test(e.code) ? () => cut(CAMS[e.code[5] - 1][0]) : null); if (!on) return; if (e.code === 'Space' && document.activeElement?.tagName === 'BUTTON') document.activeElement.blur(); e.preventDefault(); on();
+  const on = { Space: play, KeyP: play, ArrowLeft: () => go(S.t - 5), ArrowRight: () => go(S.t + 5), ArrowUp: () => other(-1), ArrowDown: () => other(1), Comma: () => step(-1), Period: () => step(1), Home: () => go(Q.start), End: () => go(Q.end), KeyN: () => $('#tnames').click(), KeyI: () => $('#tpad').click(), KeyH: () => bare(!document.body.classList.contains('bare')), Escape: () => document.body.classList.contains('bare') ? bare(false) : full(false), Minus: () => { S.speed = SPEEDS[max(0, SPEEDS.indexOf(S.speed) - 1)]; ui(); }, Equal: () => { S.speed = SPEEDS[min(SPEEDS.length - 1, SPEEDS.indexOf(S.speed) + 1)]; ui(); } }[e.code] || (/^Digit[1-5]$/.test(e.code) ? () => cut(CAMS[e.code[5] - 1][0]) : null); if (!on) return; if (e.code === 'Space' && document.activeElement?.tagName === 'BUTTON') document.activeElement.blur(); e.preventDefault(); on();
 }); addEventListener('keyup', e => held.delete(e.code)); addEventListener('blur', () => held.clear());

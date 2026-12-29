@@ -93,12 +93,14 @@ const DIR = '/game/GLOBAL/ACT/', HOME = { driver: ['\\global\\player\\kart\\mast
 export async function readActing(get) {
   const text = async n => new TextDecoder().decode(await get(DIR + n)), [bank, blends, sets, ...acts] = await Promise.all([get('/game/ANIMATION/KART.BIN').then(readBank), text('KARTBLEND.BTR').then(readBlends), text('CHASSISWEIGHTSETS.XML').then(readSets), ...['ROBOTOY', 'ROBOTOYLITE', 'CHASSIS', 'CHASSISLITE'].map(n => text(n + '.ACT'))]), nodes = new Map(); acts.forEach(t => readActs(t, nodes)); return { bank, blends, sets, nodes, faces: await text('ROBOTOY.AUD').then(readFaces).catch(() => new Map()) };
 }
+/** What a hit looks like: which actions, by the state it leaves a racer in. */
+const HITS = { driver: ['\\global\\player\\kart\\reactions\\hits\\stunstate\\', { Stunned: 'stun', CrushStunned: 'exploded', ExplodeStunned: 'exploded', SlideStunned: 'slide', OnFire: 'onfire', ElectoStunned: 'electro', SonicStunned: 'exploded' }], kart: ['\\steering\\hit_reactions\\stunstate\\', { Stunned: 'stall', CrushStunned: 'exploded', ExplodeStunned: 'exploded', SlideStunned: 'slide', OnFire: 'onfire', ElectoStunned: 'electro', SonicStunned: 'sonic' }] };
 const than = (a, how, b) => how === '<' ? a < b : how === '>' ? a > b : how === '<=' ? a <= b : how === '>=' ? a >= b : a === b, ease = w => w * w * (3 - 2 * w);
 /** One thing that is animated by the rules: a driver or a kart. what it knows of the race comes with every step:
  *  { ask: names of what happens just now, speed, air: seconds until it lands, place, gained: places won or lost last, since: seconds since then, dir: how far the steering wheel is turned, right is positive }. */
 export class Actor {
   constructor(A, kind, lite, names, rnd = Math.random) {
-    this.A = A; this.names = names; this.n = names.length; this.rnd = rnd; this.p = new Float32Array(this.n * 7); this.s = new Float32Array(this.n * 7); this.has = new Uint8Array(this.n); for (let i = 0; i < this.n; i++) this.p[7 * i + 6] = 1;
+    this.A = A; this.kind = kind; this.hits = (kind === 'kart' ? '\\global\\chassis' + (lite ? 'lite' : '') : '') + HITS[kind][0]; this.names = names; this.n = names.length; this.rnd = rnd; this.p = new Float32Array(this.n * 7); this.s = new Float32Array(this.n * 7); this.has = new Uint8Array(this.n); for (let i = 0; i < this.n; i++) this.p[7 * i + 6] = 1;
     this.voices = []; this.turns = new Map(); this.hands = [1, 1]; this.on = [true, true]; this.main = { home: A.nodes.get(HOME[kind][lite ? 1 : 0]), node: null, kids: [] }; this.parts = Array.from({ length: 4 }, () => ({ d: null, map: null, o: 0, w: 0 })); this.mien = null; this.looks = { L: 'STANDARD', R: 'STANDARD', M: 'REST' };
   }
   holds(l) {
@@ -131,7 +133,8 @@ export class Actor {
     for (const k of b.kids.slice()) this.run(k, dt);
   }
   step(dt, w) {
-    this.w = w; this.run(this.main, dt); const V = this.voices; let over = -1;
+    this.w = w; if (w.hit) { const to = this.pick(this.A.nodes.get(this.hits + HITS[this.kind][1][w.hit])); if (to) this.go(this.main, to); } const more = w.bump ? `reactions\\hits\\${w.bump[0]}\\${w.bump[1]}` : w.act ? 'actions\\' + w.act : ''; if (more && this.kind === 'driver' && !this.main.kids.some(k => !k.home && k.node)) { const n = this.pick(this.A.nodes.get('\\global\\player\\kart\\' + more)), k = { home: null, node: null, kids: [] }; if (n) { this.main.kids = this.main.kids.filter(k => k.home || k.node); this.main.kids.push(k); this.go(k, n); } }
+    this.run(this.main, dt); const V = this.voices; let over = -1;
     V.forEach((v, i) => { v.t += dt; const c = v.c; if (v.add && !v.gone && v.t >= v.len) v.gone = true; v.w = v.gone ? c.out > 0 ? v.w - dt / c.out : 0 : c.in > 0 ? min(1, v.w + dt / c.in) : 1; if (!v.add && !v.set && v.w >= 1) over = i; });
     this.voices = V.filter((v, i) => (v.add || v.set ? !v.gone || v.w > 0 : i >= over)); for (let h = 0; h < 2; h++) this.hands[h] = max(0, min(1, this.hands[h] + (this.on[h] ? dt : -dt) / .15));
     const m = this.mien; if (m) { m.t += dt; if (m.round && m.t >= m.round) m.t %= m.round; for (const k in this.looks) for (const [at, name] of m.q[k]) { if (at > m.t) break; this.looks[k] = name; } }

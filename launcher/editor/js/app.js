@@ -9,6 +9,10 @@ import * as M from './doc.js';
 import * as K from './track.js';
 import * as U from './actions.js';
 import { LAUNCHER, sky } from './world.js';
+import { fullScreen } from './full.js';
+
+/** What a finished track may come with that a new one may not have: the game took it as it was. */
+const CAME = ['Too many props', 'The start line is on a slope'];
 
 export const $ = s => document.querySelector(s), esc = s => String(s ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';'), icon = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
 const { abs, max, min, round } = Math, clamp = M.clamp, mod = M.mod, RAD = M.RAD, W = M.W;
@@ -24,7 +28,7 @@ export { LAUNCHER };
 
 export const A = {
   D: null, g: null, land: null, view: '3d', tool: 'sel', sel: new Set(), selP: new Set(), selS: new Set(), selB: new Set(), PIC: null, C: {}, accent: [1, .4, 0], matrix, panel1: 'props', panel2: 'library', dirty: new Set(), undo: [], redo: [], lane: 'h',
-  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, karts: 0, kclass: 2, kskill: 1, kstart: 'grid', kdrift: true, kboost: true, knames: true, kfold: false, auto: 2, snap: false, step: 5, gx: 0, gz: 0, gturn: 0, gopen: false, turnStep: 15, sizeStep: .1, handles: 'all' },
+  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, live: true, karts: 0, kclass: 2, kskill: 1, kstart: 'grid', kdrift: true, kboost: true, kitems: true, knames: true, kfold: false, auto: 2, snap: false, step: 5, gx: 0, gz: 0, gturn: 0, gopen: false, turnStep: 15, sizeStep: .1, handles: 'all' },
   opt: { width: 20, bwidth: 18, cwidth: 16, reach: 60, pick: 'props', size: 1, strength: 5, shape: 'raise', brush: 0, level: 0, slope: 0, follow: false, fside: 'both', fdist: 20, bkind: 'all', flow: true, turn: 0, psize: .5, pbrush: 0, pturn: true, csize: .5, cover: 0, kind: null, rot: 0, scale: 1, lift: 0, tx: 0, tz: 0, along: true, vary: false, lean: false, gap: 20, side: 'both', dist: 3, reach2: 15, many: 4, onlyKind: false, surfPaint: false, surf: {}, cat: '', find: '', look: '' }
 };
 export const api = ask;
@@ -101,6 +105,7 @@ if (inside) {   // (what a browser does with these keys has no place here)
   for (const w of ['mousedown', 'mouseup', 'auxclick']) addEventListener(w, e => { if (e.button === 1 || e.button > 2) e.preventDefault(); });   // (scrolling with the middle button, back and forward)
   addEventListener('focusin', e => { if (/INPUT|TEXTAREA/.test(e.target.tagName)) { e.target.autocomplete = 'off'; e.target.spellcheck = false; } });
 }
+A.full = fullScreen($('#bfull'), () => inside);
 
 // ---- changing things ----
 A.setTool = t => { if (t !== A.tool) A.V.dropLine(); A.tool = t; A.V.clearHover(); if (t !== 'meas') A.V.clearMeas(); if (['place', 'row', 'spray'].includes(t)) { A.panel2 = 'library'; if (!A.opt.kind) A.opt.kind = A.game.props.find(k => k.theme === A.D.theme && /Foliage/.test(k.cat)) || A.game.props[0]; } if (t === 'pic' && !A.D.pic) U.pickPicture(A); A.ui(); A.touch('props'); };
@@ -242,7 +247,8 @@ A.brushEnd = d => { clearInterval(d.hold); if (!d.s.dabs.length) A.D.strokes = A
 A.pipette = (p, w, seg) => { const o = A.opt; if (p) { const k = A.game.kind(p.type); if (!k) return; Object.assign(o, { kind: k, rot: round(p.rot), scale: p.s }); A.setTool('place'); A.toast(k.name); return; } if (seg >= 0) { o.surf = { ...A.at(seg).p.s }; o.surfPaint = true; A.setTool('surf'); A.toast('Road style picked. Paint it onto other parts.'); return; } if (w) { const l = A.D.strokes.filter(s => A.game.brushes.parts.get(s.brush)?.a.DiffuseTexture); for (let i = l.length - 1; i >= 0; i--) if (l[i].dabs.some(d => Math.hypot(d[0] - w.x, d[1] + w.z) < 14 * l[i].size)) { o.pbrush = l[i].brush; A.setTool('paint'); A.toast('Surface picked.'); return; } } };
 
 // ---- checks ----
-A.marks = () => A.checks ||= U.check(A);
+A.marks = () => { if (A.checks) return A.checks; const D = A.D, L = U.check(A), n = D.props.length; D.had ??= D.fromId && !D.draft ? { names: L.filter(m => m.lvl === 'bad' && CAME.includes(m.name)).map(m => m.name), props: n } : { names: [], props: 0 };
+    for (const m of L) if (m.lvl === 'bad' && D.had.names.includes(m.name) && (m.name !== CAME[0] || n <= D.had.props)) { m.lvl = 'warn'; m.text += ' It was like this when it was opened, so it can be saved.'; } return A.checks = L; };
 A.where = w => { const e = $('#where'); if (e) e.innerHTML = `<b>${w.x.toFixed(0)}, ${(-w.z).toFixed(0)}</b> at <b>${w.y.toFixed(1)} m</b>`; };
 
 // ---- navigator and side view ----

@@ -77,6 +77,8 @@ public sealed class TrackEditor : IDisposable
     public string ReplayUrl(string file) => Url + "&replay=" + Uri.EscapeDataString(file);
     /// <summary>The replay viewer wants to go back to the list (not on the UI thread).</summary>
     public event Action? ReplayClosed;
+    /// <summary>Full screen on, off, or the other way round (null), for the launcher's window. Set by the launcher.</summary>
+    public Func<bool?, Task>? Full { get; set; }
     /// <summary>Asks the page whether it can go, and waits for its answer.</summary>
     /// <param name="leave">Runs editor.leave() on the page: "ask" when it asks the player about changes, "wait" when it only
     /// notes what is open, else nothing is loaded yet.</param>
@@ -386,6 +388,12 @@ public sealed class TrackEditor : IDisposable
             }
             case ("POST", "/api/replay/save"): await Ok(new { file = Replays.Save(JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("file").GetString() ?? "", null) }); return;
             case ("POST", "/api/replay/close"): await Ok(new { ok = true }); ReplayClosed?.Invoke(); return;
+            case ("POST", "/api/full"):
+            {
+                var on = JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("on");
+                if (Full != null) await Full(on.ValueKind is JsonValueKind.True or JsonValueKind.False ? on.GetBoolean() : null);
+                await Ok(new { ok = true }); return;
+            }
             case ("GET", "/api/clipboard"): await Ok(new { text = Clipboard == null ? null : await Clipboard() }); return;
             case ("GET", "/api/tracks"): await Ok(Tracks()); return;
             case ("GET", "/api/nextid"): await Ok(new { id = NextId() }); return;

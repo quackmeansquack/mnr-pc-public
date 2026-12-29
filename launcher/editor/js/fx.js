@@ -27,6 +27,8 @@ export function effects(out, k, t, e) {
   // tyre marks of the last seconds
   if (k.trail) for (const w of four) { let was = null; for (const a of k.trail) { if (!a) { was = null; continue; } const [T, q] = a, c = from(q, [w[0], w[1], w[2] - .15]), x = cross(q.f, q.u), k = min(1, (MARKS - (t - T)) / 3), now = [c.map((v, j) => v - x[j] * .1), c.map((v, j) => v + x[j] * .1), k, c]; if (was && hypot(c[0] - was[3][0], c[2] - was[3][2]) < 5) marks.push(...was[0], was[2], -1, ...was[1], was[2], 1, ...now[0], k, -1, ...was[1], was[2], 1, ...now[1], k, 1, ...now[0], k, -1); was = now; } }
 }
+/** A kart on fire. */
+export function blaze(fire, p, t, seed) { const f = floor(t * 60) + seed * 131; for (let j = 0; j < 30; j++) { const v = (j / 30 + t * 2.1) % 1; fire.push(p[0] + (rnd(f * 3 + j) - .5) * 1.1 * (1 - v * .5), p[1] + .35 + v * 1.7, p[2] + (rnd(f * 7 + j + 9) - .5) * 1.1 * (1 - v * .5), .34 * (1 - v * .6), 1, .42 - .22 * v, .08, .3 * (1 - v) + .04); } }
 /** How long marks stay, in seconds. */
 export const MARKS = 9;
 
