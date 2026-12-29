@@ -1,5 +1,7 @@
 // The 3D view: camera, what is under the mouse, handles, and what each tool does there.
 import { HELD } from './weapons.js';
+import { Tags } from './tags.js';
+import { get } from './game.js';
 import { flight, wander } from './moves.js';
 import { look, norm, cross, dot } from './gl.js';
 import * as M from './doc.js';
@@ -75,7 +77,7 @@ export function makeView(A) {
   /** What the launchers have in the air. */
   const thrown = (x, p) => { const k = A.game.kind(p.type), f = k?.behaviour && k.behaviour !== 'Launcher' && flight(k, set(p, k)); if (!f) return; const c = (V.clock || 0) % max(1, A.game.value(p, k, 'Frequency')) / f.time; if (c >= 1 || A.karts?.haz.spent.get(p) === Math.floor((V.clock || 0) / max(1, A.game.value(p, k, 'Frequency')))) return; const w = from1(p), i = c * 32, a = f.path[Math.floor(i)], b = f.path[min(32, Math.floor(i) + 1)], up = A.scene.box(k)[5] * p.s * .5, q = w(lerp(a[0], b[0], i % 1) * f.aim[0], lerp(a[0], b[0], i % 1) * f.aim[1], lerp(a[1], b[1], i % 1) + up), s = to(q.x, q.y, q.z), e = s && to(q.x, q.y + 1.2, q.z); if (!e) return; x.beginPath(); x.arc(s[0], s[1], max(3, hypot(e[0] - s[0], e[1] - s[1])), 0, TAU); x.fillStyle = A.C.good; x.fill(); x.lineWidth = 2; x.strokeStyle = '#0008'; x.stroke(); };
   /** Who drives the test karts. */
-  const names = x => { const T = A.karts; if (!T?.list.length || !T.at || !A.set.knames) return; x.font = '600 12px "Segoe UI",sans-serif'; x.textBaseline = 'middle'; for (const k of T.at.filter(k => !ride || k.i !== ride.who).map(k => ({ k, q: to(k.x, k.y + 1.9, k.z) })).filter(o => o.q && o.q[2] < 320).sort((a, b) => b.q[2] - a.q[2])) { const g = k.k.held, w = x.measureText(k.k.name).width + 14 + (g ? 6 + g.level * 8 : 0), [X, Y] = k.q; x.fillStyle = 'rgba(12,12,14,.68)'; x.beginPath(); x.roundRect(X - w / 2, Y - 11, w, 21, 5); x.fill(); x.fillStyle = k.k.first ? A.C.acc : '#fff'; x.fillText(k.k.name, X - w / 2 + 7, Y); if (g) { x.fillStyle = HELD[g.kind][1]; for (let i = 0; i < g.level; i++) { x.beginPath(); x.arc(X + w / 2 - 9 - i * 8, Y, 3, 0, 7); x.fill(); } } } x.textBaseline = 'alphabetic'; };
+  let tags = null; const names = x => { const T = A.karts; if (!T?.list.length || !T.at || !A.set.knames) return; tags ||= new Tags(get, () => V.paint()); tags.draw(x, T.at.filter(k => !ride || k.i !== ride.who).map(k => ({ k, q: to(k.x, k.y + 1.6, k.z) })).filter(o => o.q).map(({ k, q }) => ({ x: q[0], y: q[1], d: q[2], name: k.name, dots: k.held && [HELD[k.held.kind][1], k.held.level] })), co._s.h); };
   function overlay() {
     const x = co.getContext('2d'), r = co._s, C = A.C, D = A.D, g = A.g, tl = A.tool; x.setTransform(r.q, 0, 0, r.q, 0, 0); x.clearRect(0, 0, r.w, r.h); names(x); if (ride) return;
     const road = ['pts', 'pen', 'branch', 'crumb'].includes(tl); if (road || tl === 'surf') for (const y of g.ways) if (!y.branch) trail(x, y);

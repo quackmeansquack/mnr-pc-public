@@ -13,7 +13,7 @@ export function line(g) {
   for (let i = 0; i < n; i++) o[i] /= max(1, S[i].w / 2); return o;
 }
 /** Everything a kart starts with. */
-export const fresh = () => ({ x: null, z: 0, dir: 0, rate: 0, want: 0, acc: 0, slip: 0, slipping: 0, steer: 0, lane: 0, aim: 0, next: 0, again: 0, nudge: 0, bend: 0, bold: false, drift: 0, hold: 0, wide: 0, roll: 0, rolling: 0, pitch: 0, pitching: 0, sink: 0, sinking: 0, hang: 0, rise: 0 });
+export const fresh = () => ({ x: null, z: 0, dir: 0, rate: 0, want: 0, acc: 0, slip: 0, slipping: 0, steer: 0, lane: 0, aim: 0, next: 0, again: 0, nudge: 0, bend: 0, bold: false, drift: 0, hold: 0, wide: 0, roll: 0, rolling: 0, pitch: 0, pitching: 0, sink: 0, sinking: 0, hang: 0, rise: 0, burst: null, whole: null, back: -9, drop: 0 });
 
 /** One kart goes on by h seconds. w: { road(d, off), line, lim, pace, others, t, L, loop, drift, boost, many }. Gives back how far it came. */
 export function drive(c, i, h, w) {

@@ -31,7 +31,7 @@ public static class GameModels
     /// <summary>Forgets the packs (the game was updated, or its folder changed).</summary>
     public static void Forget() { lock (gate) index = null; }
 
-    static readonly string[] Folders = ["CHARACTERS/ROBOTOY", "VEHICLES/KART", "VEHICLES/KART/TEXTURES/RESHI", "CHARACTERS/ROBOTOY/TEXTURES/RESHI", "GLOBAL-KART/PARTS/TEXTURES/RESHI", "GLOBAL-KART", "GLOBAL", "FX"];
+    static readonly string[] Folders = ["CHARACTERS/ROBOTOY", "VEHICLES/KART", "VEHICLES/KART/TEXTURES/RESHI", "CHARACTERS/ROBOTOY/TEXTURES/RESHI", "GLOBAL-KART/PARTS/TEXTURES/RESHI", "GLOBAL-KART", "GLOBAL", "FX", "GLOBAL-KART/FE/RACE"];
 
     static IEnumerable<string> Packs()
     {

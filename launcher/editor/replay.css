@@ -1,7 +1,7 @@
 /* The replay viewer: the race fills the page, everything else lies over it. */
 .rp{background:#000}
 .rp canvas#cv,.rp canvas#ov{position:fixed;inset:0;width:100%;height:100%;display:block;outline:0}.rp canvas#ov{pointer-events:none}
-.rp header,.rp footer,#board,#pad{position:fixed;background:color-mix(in srgb,var(--panel) 86%,transparent);transition:opacity .25s;z-index:2}
+.rp header,.rp footer,#pad{position:fixed;background:color-mix(in srgb,var(--panel) 86%,transparent);transition:opacity .25s;z-index:2}
 .rp header{left:0;right:0;top:0;display:flex;align-items:center;gap:12px;padding:9px 14px}.rp header b{font:400 21px/1.2 var(--title);margin-right:12px}.rp header button{display:flex;gap:4px;align-items:center}
 .rp header .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .rp footer{left:0;right:0;bottom:0;padding:8px 14px 11px;display:flex;flex-direction:column;gap:8px}.rp footer .row{flex-wrap:wrap;gap:6px}.rp footer button{padding:6px 9px}.rp footer .round{padding:0}
@@ -9,9 +9,9 @@
 .round{width:40px;height:40px;border-radius:50%;padding:0;display:grid;place-items:center;background:var(--acc);border-color:var(--acc);color:var(--on)}.round:hover{background:var(--acc2)}.round svg{fill:currentColor;stroke:none}
 #clock{font:600 14px var(--ui);font-variant-numeric:tabular-nums;min-width:118px;margin:0 6px}#clock span{color:var(--sub);font-weight:400}
 .rp .seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden;background:var(--hi)}.rp .seg button{border:0;border-radius:0;background:none;padding:6px 8px}.rp .seg button.on{background:var(--acc);color:var(--on);box-shadow:none}
-#board{left:14px;top:66px;margin:0;padding:6px;border-radius:8px;list-style:none;width:226px;max-height:calc(100vh - 200px);overflow:auto}
-#board button{display:grid;grid-template-columns:22px 10px 1fr auto auto;gap:7px;align-items:center;width:100%;background:none;border:0;border-radius:5px;padding:5px 7px;text-align:left}#board button:hover{background:var(--hi)}#board button.on{background:var(--hi);box-shadow:inset 3px 0 0 var(--acc)}
-#board b{font-variant-numeric:tabular-nums;text-align:right}#board i{width:9px;height:9px;border-radius:50%}#board .n{overflow:hidden;text-overflow:ellipsis}#board .g{color:var(--sub);font-size:12px;font-variant-numeric:tabular-nums}#board .gone{opacity:.45}#board .a{font-size:11px;letter-spacing:1px}
+#board{position:fixed;z-index:2;transition:opacity .25s;left:14px;top:66px;margin:0;padding:0;list-style:none;width:250px;max-height:calc(100vh - 200px);overflow:auto}
+#board button{display:grid;grid-template-columns:22px 1fr auto auto;gap:7px;align-items:center;width:100%;margin:0 0 4px;background:rgba(190,196,206,.24);border:0;border-radius:11px;padding:6px 11px 6px 9px;text-align:left;color:#fff;font:17px/1.15 var(--body);text-shadow:0 0 5px #000,0 1px 2px #000}#board button:hover{background:rgba(190,196,206,.4)}#board button.on{background:rgba(190,196,206,.4);box-shadow:inset 0 0 0 2px var(--acc)}
+#board b{font-weight:400;font-size:19px;text-align:right}#board .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#board .g{font-size:14px;font-variant-numeric:tabular-nums}#board .gone{opacity:.45}#board .a{font-size:11px;letter-spacing:1px}
 #pad{right:14px;bottom:122px;border-radius:10px;padding:12px 14px;width:358px}
 #pad .who{display:flex;justify-content:space-between;margin-bottom:9px}#pad .who span{color:var(--sub);font-variant-numeric:tabular-nums}
 #pnone{margin:0;color:var(--sub)}#pad.none .ctl,#pad.none #trace{display:none}#pad .ctl{display:flex;gap:14px;align-items:center}#stick{width:92px;height:92px;flex:none}
@@ -20,5 +20,5 @@
 #trace{width:100%;height:42px;margin-top:10px;display:block;background:var(--bg);border-radius:5px}
 .rp.bare header,.rp.bare footer,.rp.bare #board{opacity:0;pointer-events:none}.rp.bare #pad{bottom:14px}
 .rp #boot{z-index:5}#note{position:fixed;left:50%;top:70px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 14px;z-index:4}
-@media (max-width:900px){#board{width:176px}#board .g{display:none}#board button{grid-template-columns:22px 10px 1fr auto}#pad{width:300px}.bars{gap:5px}}
+@media (max-width:900px){#board{width:196px}#board .g{display:none}#board button{grid-template-columns:22px 1fr auto}#pad{width:300px}.bars{gap:5px}}
 @media (prefers-reduced-motion:reduce){.rp header,.rp footer,#board{transition:none}}

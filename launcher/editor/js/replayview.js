@@ -14,10 +14,12 @@ import { Watch, readMiens, mienAt } from './gestures.js';
 import { fullScreen } from './full.js';
 import { effects as around, wheels, follow, chase, cross, blaze, MARKS, PIT, DIST } from './fx.js';
 import { WeaponFx, solid, flown, HELD } from './weapons.js';
+import { Tags } from './tags.js';
+import { Wrecks } from './wrecks.js';
 
 const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
 const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';'), post = (p, o) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o || {}) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; });
-const file = new URLSearchParams(location.search).get('file') || '', C = {}, NODE = NSTATE, HUES = ['#ffb300', '#3fa7ff', '#ff5d5d', '#57d168', '#c77dff', '#ff8f3f', '#3fd8d0', '#ff6fb5', '#b8d43a', '#8f9bff', '#e0c08a', '#7fd0ff'];
+const file = new URLSearchParams(location.search).get('file') || '', C = {}, NODE = NSTATE;
 const S = window.replay = { t: 0, on: false, speed: 1, who: 0, cam: 'chase', names: true, pad: false, yaw: 0, pit: .272, dist: 3.13, free: null, zoom: 1 };
 let Q, gl, scene, world, cars, res, dirty = true, last = 0, sets = [], ends = null, PM = null, cam = null;
 
@@ -46,7 +48,7 @@ function size() { const r = min(2, devicePixelRatio || 1); for (const c of [$('#
 async function faces(held) {
   const get = async p => { const d = await res.get(p); if (!d) throw new Error('Could not read ' + p.slice(6)); return d; };
   try { cars.faces = new Faces(res, readParts(await get('/game/GLOBAL-KART/PARTS.BIN'))); } catch (e) { console.warn('Drivers keep one face', e); }
-  await cars.load(); if (!cars.faces) return; dirty = true; try { const A = await readActing(get); S.miens = await readMiens(held, A, S.go); S.script = A.faces; } catch (e) { console.warn('Drivers keep one face', e); }
+  await cars.load(); if (!cars.faces) return; dirty = true; try { const A = S.rules = await readActing(get); S.miens = await readMiens(held, A, S.go); S.script = A.faces; } catch (e) { console.warn('Drivers keep one face', e); }
   await Promise.all(cars.cars.map(c => c.face?.load()));
 }
 
@@ -67,6 +69,7 @@ function prepare() {
   Q.racers.forEach((r, s) => { const l = []; let was = null; for (let i = 0; i < n; i++) { const a = at(i, s); if (!a || !a[0]) continue; if (was !== null && a[STATE.last] !== was && a[STATE.last] > 0) l.push({ t: T[i], ms: a[STATE.last] }); was = a[STATE.last]; } S.laps.push(l); });
   S.go = 0; for (let i = 0; i < n; i++) if (Q.sum.at[i].some(a => a && a[STATE.time] > 0)) { S.go = T[i]; break; }
   S.done = Q.racers.map((r, s) => { let t = 0; for (let i = n - 1; i >= 0; i--) { const a = at(i, s); if (!a || !a[0]) continue; if (!a[STATE.done]) break; t = T[i]; } return t; });   // (it also blinks at the end of each lap)
+  S.wrecks = new Wrecks(Q, { at, spot, air: S.air, go: S.go, speed: S.speedOf, low: world ? (x, y, z) => { const l = [under(x, -y), ground(x, -y)].filter(h => h < z + 1.2); return l.length ? max(...l) : -1e4; } : null });
 }
 
 // ---- the track's objects, where they were in the race ----
@@ -195,15 +198,18 @@ async function tick(now) {
   try { await draw(S.t); if (now - tickUi > 90 || !S.on) { tickUi = now; live(); } } catch (e) { console.error(e); } busy = false;
 }
 async function draw(t) {
-  const { a, b, k } = await Q.around(t); gl.now = t; if (S.miens) cars.cars.forEach((c, s) => c.face?.show(mienAt(S.miens[s], S.script, t))); cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = S.view = look(t); effects(t); { const k = spot(S.who, t); if (k && S.cam !== 'map') scene.tufts(k.x, k.z); } const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
+  const { a, b, k } = await Q.around(t); gl.now = t; if (S.miens) cars.cars.forEach((c, s) => c.face?.show(mienAt(S.miens[s], S.script, t))); if (S.wrecks) await S.wrecks.show(t, cars.cars, S.rules || null); cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = S.view = look(t); effects(t); { const k = spot(S.who, t); if (k && S.cam !== 'map') scene.tufts(k.x, k.z); } const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
   if (S.cam === 'map') o.fog = null; PM = gl.draw(cam, { ...o, small: S.cam !== 'map', grid: 0, lim: world ? world.D.size / 2 : 1e9 }).P; over(t);
 }
-/** Names over the karts; everybody as a dot on the map. */
+/** Names over the karts, as the game shows them; everybody as a dot on the map. */
+let tags = null;
 function over(t) {
-  const c = $('#ov'), x = c.getContext('2d'), r = S.r; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); const map = S.cam === 'map'; if (!S.names && !map) return; x.setTransform(r, 0, 0, r, 0, 0); x.font = '600 13px "Segoe UI",system-ui,sans-serif'; x.textBaseline = 'middle'; const l = [];
-  Q.racers.forEach((q, s) => { if (s === S.who && !map && (S.cam === 'driver' || S.cam === 'chase')) return; const p = spot(s, t); if (!p) return; const y = p.y + (map ? 0 : 1.35), w = PM[3] * p.x + PM[7] * y + PM[11] * p.z + PM[15]; if (w < 1) return; const d = hypot(p.x - cam.e[0], p.y - cam.e[1], p.z - cam.e[2]) * cam.fov; if (!map && d > 240) return; l.push({ s, q, d, px: (PM[0] * p.x + PM[4] * y + PM[8] * p.z + PM[12]) / w * innerWidth / 2 + innerWidth / 2, py: innerHeight / 2 - (PM[1] * p.x + PM[5] * y + PM[9] * p.z + PM[13]) / w * innerHeight / 2, v: p.v }); });
-  l.sort((a, b) => b.d - a.d); for (const n of l) { const on = n.s === S.who, text = map && !S.names ? '' : `${n.v[STATE.place] > 0 ? n.v[STATE.place] : ''}  ${name(n.q)}`.trim(), w = x.measureText(text).width; x.globalAlpha = map ? 1 : clamp((240 - n.d) / 90, .15, 1) * .95; if (map) { x.beginPath(); x.arc(n.px, n.py, on ? 8 : 6, 0, 7); x.fillStyle = HUES[n.s % HUES.length]; x.fill(); x.lineWidth = 2; x.strokeStyle = on ? '#fff' : '#111'; x.stroke(); if (!text) continue; n.px += 14 + w / 2; }
-    x.fillStyle = 'rgba(12,12,14,.68)'; x.beginPath(); x.roundRect(n.px - w / 2 - 13, n.py - 11, w + 21, 22, 5); x.fill(); x.fillStyle = HUES[n.s % HUES.length]; x.fillRect(n.px - w / 2 - 9, n.py - 6, 3, 12); x.fillStyle = '#fff'; x.fillText(text, n.px - w / 2 - 1, n.py + .5); } x.globalAlpha = 1;
+  const c = $('#ov'), x = c.getContext('2d'), r = S.r; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); const map = S.cam === 'map'; if (!S.names && !map) return; x.setTransform(r, 0, 0, r, 0, 0); const l = [];
+  Q.racers.forEach((q, s) => { if (s === S.who && !map && (S.cam === 'driver' || S.cam === 'chase')) return; const p = spot(s, t); if (!p) return; const y = p.y + (map ? 0 : 1.6), w = PM[3] * p.x + PM[7] * y + PM[11] * p.z + PM[15]; if (w < 1) return; l.push({ s, name: name(q), d: hypot(p.x - cam.e[0], p.y - cam.e[1], p.z - cam.e[2]) * cam.fov, x: (PM[0] * p.x + PM[4] * y + PM[8] * p.z + PM[12]) / w * innerWidth / 2 + innerWidth / 2, y: innerHeight / 2 - (PM[1] * p.x + PM[5] * y + PM[9] * p.z + PM[13]) / w * innerHeight / 2, v: p.v }); });
+  if (!map) { tags ||= new Tags(p => res.get(p), () => dirty = true); tags.draw(x, l, innerHeight); return; }
+  x.font = '600 13px "Segoe UI",system-ui,sans-serif'; x.textBaseline = 'middle'; for (const n of l) {
+    const on = n.s === S.who; x.beginPath(); x.arc(n.x, n.y, on ? 8 : 6, 0, 7); x.fillStyle = on ? '#f59a00' : '#fff'; x.fill(); x.lineWidth = 2; x.strokeStyle = on ? '#fff' : '#111'; x.stroke(); if (!S.names) continue; const text = `${n.v[STATE.place] > 0 ? n.v[STATE.place] : ''}  ${n.name}`.trim(), w = x.measureText(text).width, X = n.x + 14 + w / 2;
+    x.fillStyle = 'rgba(12,12,14,.68)'; x.beginPath(); x.roundRect(X - w / 2 - 9, n.y - 11, w + 17, 22, 5); x.fill(); x.fillStyle = '#fff'; x.fillText(text, X - w / 2 - 1, n.y + .5); }
 }
 const tidy = s => /^T\d+_/.test(s || '') ? s.replace(/^T\d+_/, '').replace(/_/g, ' ').replace(/([a-z])(?=[A-Z\d])/g, '$1 ') : s;   // (the game's own tracks: T1_ModCircuit)
 const name = r => r?.name || 'Racer', clock = v => { const s = max(0, v); return `${floor(s / 60)}:${(s % 60).toFixed(2).padStart(5, '0')}`; };
@@ -235,7 +241,7 @@ let boardKey = '';
 const arms = v => { const h = v?.[0] ? v[STATE.held] : 0, k = HELD[h & 15], n = h >> 4 & 3; return k && n ? `<span class="a" title="${k[0]} ${n}" style="color:${k[1]}">${'&#9679;'.repeat(n)}</span>` : '<span></span>'; };
 function live() {
   const i = Q.index(S.t), l = Q.racers.map((r, s) => ({ r, s, v: at(i, s) })).filter(o => o.r).sort((a, b) => (a.v?.[STATE.place] || 99) - (b.v?.[STATE.place] || 99) || a.s - b.s), lead = l[0]?.s;
-  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] > 0 ? v[STATE.place] : ''}</b><i style="background:${HUES[s % HUES.length]}"></i><span class="n">${esc(name(r))}</span>${arms(v)}<span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
+  const html = l.map(({ r, s, v }) => { const g = v && s !== lead ? behind(s, lead, i) : null; return `<li><button data-s="${s}" class="${s === S.who ? 'on' : ''} ${v && v[0] ? '' : 'gone'}" aria-pressed="${s === S.who}"><b>${v?.[STATE.place] > 0 ? v[STATE.place] : ''}</b><span class="n">${esc(name(r))}</span>${arms(v)}<span class="g">${v?.[STATE.done] ? clock(v[STATE.time] / 1000) : g ? '+' + g.toFixed(1) : ''}</span></button></li>`; }).join(''); if (html !== boardKey) $('#board').innerHTML = boardKey = html;
   $('#clock').innerHTML = `${clock(max(0, S.t - S.go))} <span>/ ${clock(Q.end - S.go)}</span>`; line(); if (S.pad) pad(i);
 }
 $('#board').addEventListener('pointerdown', e => { const b = e.target.closest('button'); if (b) { S.who = +b.dataset.s; dirty = true; live(); } }); $('#board').addEventListener('click', e => { const b = e.target.closest('button'); if (b && !e.detail) { S.who = +b.dataset.s; dirty = true; live(); } });

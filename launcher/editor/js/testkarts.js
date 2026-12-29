@@ -15,6 +15,7 @@ import { effects, wheels, follow, chase, rnd, MARKS } from './fx.js';
 import { Hazards } from './hazards.js';
 import { Arms } from './arms.js';
 import { WeaponFx } from './weapons.js';
+import { blinks, LIFE } from './burst.js';
 const { hypot, sin, cos, atan2, sqrt, min, max, abs, sign, round, floor, ceil, PI } = Math, clamp = M.clamp, mod = M.mod, mix = M.mix, AT = NSTATE, ONE = 4096, TURN = 16384, G = 29, WHEEL = .2; // (a wheel's size)
 /** What a prop does with karts. */
 const USE = k => { const b = k.behaviour || '', c = k.cat || ''; return /^BoostPad/.test(b) ? 'pad' : b === 'Pickup' ? 'pick' : b === 'Launcher' ? 'launch' : /Ramps$|Platforms$/.test(c) ? 'deck' : b === 'Breakable' || /Smack|Barrel/.test(c) ? 'smack' : ''; };
@@ -79,7 +80,7 @@ export class TestKarts {
     const cls = A.set.kclass, skill = A.set.kskill; if (!this.lim || this.for !== cls + '.' + skill) { this.for = cls + '.' + skill; this.pace = speeds(cls, skill); this.lim = limits(g, this.pace); this.line = line(g); this.guess = lap(g, cls, skill); }
     this.things(); this.decks = this.ramps.size ? A.scene.decks(this.ramps) : null; if (dt) { const now = new Map(); for (const d of this.decks || []) { const w = this.deckWas.get(d.id); d.was = w && w !== d.m ? w : null; d.dt = dt; now.set(d.id, d.m); } this.deckWas = now; } this.haz.frame(dt); const n = max(1, ceil(dt * 90)), h = dt / n; for (let k = 0; k < n; k++) { this.t += h; this.list.forEach((c, i) => this.drive(c, i, h)); this.arms.step(h); } this.arms.track();
     this.meet(); for (const c of this.list) { this.act(c, dt); if (dt && c.acts) c.acts.step(min(dt, .1), this.feel(c, min(dt, .1))); this.put(c); c.hist.push({ t: this.t, x: c.p[0], y: c.p[1], z: c.p[2], f: c.f, u: c.u, g: (c.drift && !c.air ? 1 : 0) | (c.scrape > 0 ? 4 : 0), side: c.side || 1, air: c.air, fire: c.boost > 0 ? 1 : 0, v: c.v }); while (c.hist.length > 2 && c.hist[0].t < this.t - MARKS - .5) c.hist.shift(); }
-    let faces = 2; for (const c of this.list) if (faces && c.acts && this.cars.cars[c.i].face?.show(c.acts.driver.looks)) faces--; this.fly(dt); const block = k => ({ block: { racers: this.list.map(c => c[k]) }, f: 0 }); this.cars.show(block('a'), block('a'), 0); this.lean();
+    let faces = 2; for (const c of this.list) if (faces && c.acts && this.cars.cars[c.i].face?.show(c.acts.driver.looks)) faces--; this.fly(dt); for (const c of this.list) { const o = this.cars.cars[c.i]; if (c.burst && !(this.t - c.burst.at < LIFE && this.t >= c.burst.at)) c.burst = null; o.burst = c.burst; o.since = c.burst ? this.t - c.burst.at : 0; o.bare = c.whole !== null; o.gone = blinks(this.t - c.back); } const block = k => ({ block: { racers: this.list.map(c => c[k]) }, f: 0 }); this.cars.show(block('a'), block('a'), 0); this.lean();
   }
   drive(c, i, h) {
     const { A } = this, g = A.g, L = g.L, loop = A.D.closed, P = this.pace, set = A.set, many = this.list.length;
@@ -91,7 +92,7 @@ export class TestKarts {
     c.boost = max(0, c.boost - h); if (set.kboost && c.charge > .9 && !c.drift && !c.boost && !c.air && abs(c.want * c.v) < .3 * P.grip && P.burst > P.top && this.lim[M.atS(g, c.s).i] > P.top * .98) { c.boost = BOOST.time / 2; c.charge = 0; }
     this.touch(c, q); if (h) this.haz.step(c, q, h); c.scrape = max(0, (c.scrape || 0) - h);
     // up and down: karts are held to the road over crests, but fly off ramps and launchers
-    if (c.y === null) { c.y = q.y; c.vy = 0; c.free = c.fly = false; } // (over a hole in the road the way was made with a launcher or a ramp in front of it: they fly to the other side)
+    if (c.y === null) { c.y = q.y + c.drop; c.vy = 0; c.free = c.drop > 0; c.air = c.free; c.drop = 0; c.fly = false; } // (over a hole in the road the way was made with a launcher or a ramp in front of it: they fly to the other side)
     if (q.gap && (!c.fly || c.vy < 0 && c.y < q.y)) { const d = this.over(c), T = max(.2, d / max(8, c.v)), to = this.road(c.way + d, c.off); c.v = max(8, c.v); c.vy = (to.y + .1 - c.y) / T + 9.81 * T / 2; c.fly = c.air = true; c.drift = 0; }
     const before = c.vy, flew = c.air, y = q.gap ? -1e4 : this.under(q, c.y), on = q.gap ? null : this.on, deck = y > q.y + .02, way = loop || c.s < L - 3 ? 1.6 : -1.6, e = this.road(c.s + (deck ? -1 : way), c.off), slope = deck ? clamp(y - this.under(e, c.y), -1.2, 1.2) : (e.y - q.y) / way; if (!c.air && c.deck && c.y - y > .1) c.free = true;
     c.vy -= (c.fly ? 9.81 : !c.free && c.y - y < .7 ? 3 * G : G) * h; c.y += c.vy * h; c.air = c.y > y + .06; if (c.y <= y) { if (c.vy < -9) c.scrape = .12; c.y = y; c.free = c.fly = false; c.deck = deck; c.vy = max(c.vy, slope * c.v); if (deck) { c.vy = slope * c.v; if (h && on?.was) this.haz.carry(c, on, q, h); if (h && on && (on.p.kind || A.game.kind(on.p.type))?.behaviour === 'Trampoline') this.haz.bounce(c, before); } }

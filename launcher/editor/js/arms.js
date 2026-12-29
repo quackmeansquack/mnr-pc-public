@@ -5,8 +5,10 @@ import { rnd } from './fx.js';
 import * as M from './doc.js';
 const { min, max, hypot, abs, sin, cos, atan2, round, floor, sign } = Math, clamp = M.clamp, mod = M.mod, K = n => KINDS.indexOf(n);
 const CHANCE = [[40, 37, 37, 35, 32, 30, 30, 25, 25, 18, 10, 5], [40, 37, 35, 35, 31, 25, 25, 25, 25, 17, 15, 5], [20, 25, 25, 25, 25, 30, 30, 25, 10, 5, 5, 0], [0, 1, 3, 5, 12, 15, 15, 25, 40, 60, 70, 90]];
-/** What a hit of each kind does: the drivers' move for it, the game's number, seconds for the levels, and how hard it throws. */
-const HIT = { gun: ['ExplodeStunned', 12, [1, 1.5, 2], 5], bolt: ['ElectoStunned', 6, [1, 1.5, 2], 0], sonic: ['SonicStunned', 9, [1, 1.5, 2], 2.5], ram: ['Stunned', 1, [1.8, 1.8, 1.8], 2] };
+/** What a hit of each kind does, by the game's own table (StunStateParams): the drivers' move for it, its number, seconds for the levels, and how fast it throws the kart up (its impulse, for 300 kg). */
+const HIT = { gun: ['ExplodeStunned', 12, [1, 1.5, 2], [3000, 4000, 7000]], bolt: ['ElectoStunned', 6, [1, 1.5, 2], [0, 0, 0]], sonic: ['SonicStunned', 9, [1, 1.5, 2], [2500, 3000, 4000]], ram: ['Stunned', 1, [1.8, 1.8, 1.8], [0, 0, 0]] };
+/** How the kart slows down after: in the air it keeps its speed, and it skids to a stop when it is down again (m/s each second); lightning and a ram let it roll out. As measured in races. */
+const SKID = 42, ROLL = 13;
 
 export class Arms {
   constructor(karts) { this.T = karts; this.shots = []; this.n = 0; }
@@ -58,9 +60,9 @@ export class Arms {
   /** The big missile falls apart into little ones, one or two for each kart ahead. */
   drones(S) { const l = this.ahead(S.way - 12, 110, [S.by]), n = l.length ? min(8, l.length * 2) : 5; for (let i = 0; i < n; i++) this.add('HydraDrone', S.by, { way: S.way - .3 * i, off: S.off + (i / max(1, n - 1) - .5) * 4, up: S.up, v: 58 + 3 * (i % 3), life: l.length ? 4 : .7 + .1 * i, side: i % 2 ? .6 : -.6, target: l.length ? l[i % l.length].o : null }); }
   end(S) { S.died = this.T.t; }
-  /** A hit, unless a shield is up. from: where it came from, for being thrown. */
-  hit(c, what, level, by, from) {
-    const T = this.T, [move, number, times, hard] = HIT[what]; if (c.shield > T.t || c.warp > T.t || c.ram > T.t && what === 'ram') return false; if (!T.haz.stun(c, move, times[level - 1])) return false; Object.assign(c.stun, { code: what === 'ram' ? number : number + level - 1, at: T.t }); c.held = null; c.ram = 0; if (hard) { c.vy = max(c.vy, 0) + hard; c.y += .05; c.free = c.air = true; if (from) { const x = c.p[0] - from[0], z = c.p[2] - from[2], d = hypot(x, z) || 1; if (what === 'sonic') c.push = [x / d * 6, z / d * 6]; } } if (by && by !== c && !by.stun) by.act = 'attacksuccess'; return true;
+  /** A hit, unless a shield is up. */
+  hit(c, what, level, by) {
+    const T = this.T, [move, number, times, hard] = HIT[what]; if (c.shield > T.t || c.warp > T.t || c.ram > T.t && what === 'ram') return false; if (!T.haz.stun(c, move, times[level - 1])) return false; Object.assign(c.stun, { code: what === 'ram' ? number : number + level - 1, at: T.t }); const up = hard[level - 1] / 300; c.stun.is = { ...c.stun.is, brake: up ? SKID : ROLL, least: up ? 0 : 4, flies: !!up }; c.held = null; c.ram = 0; if (up) { c.vy = max(c.vy, 0) + up; c.y += .05; c.free = c.air = true; c.fly = false; } if (by && by !== c && !by.stun) by.act = 'attacksuccess'; return true;
   }
   /** The road under one that flies. */
   on(S, off) { const T = this.T, L = T.A.g.L; return T.road(T.A.D.closed ? S.way : clamp(S.way, 0, L - 1), off); }

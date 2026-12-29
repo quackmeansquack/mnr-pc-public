@@ -5,6 +5,7 @@ import { fresh } from './driver.js';
 import * as M from './doc.js';
 import { matrix } from './gl.js';
 import { blaze } from './fx.js';
+import { Burst, AGAIN, BLINK, DROP } from './burst.js';
 const { hypot, min, max, abs, floor, sign, exp, atan2 } = Math, MASS = 300, SIZE = .75, UP = .55; // (a kart: its weight, and the ball that is felt for it, that far above the road)
 /** The states a hit leaves a kart in: seconds, how it slows down (m/s each second), the speed it keeps, and how long nothing can happen to it after. */
 export const STUN = { Stunned: { time: 1.8, brake: 6, least: 4, safe: .5 }, CrushStunned: { time: 1.5, brake: 9, least: 0, safe: 1 }, ExplodeStunned: { time: 2.5, brake: 9, least: 0, safe: .5 }, SlideStunned: { time: 3, brake: 4, least: 3, safe: .5 }, OnFire: { time: 1.5, brake: 6, least: 0, safe: .5 }, ElectoStunned: { time: 1.5, brake: 8, least: 4, safe: .8 }, SonicStunned: { time: 1.5, brake: 8, least: 3, safe: .8 } };
@@ -40,7 +41,8 @@ export class Hazards {
   }
   /** One kart, one small step. q: the road under it. */
   step(c, q, h) {
-    const T = this.T, st = c.stun; if (st) { st.v = max(min(st.from, st.is.least), st.v - st.is.brake * h); if (T.t > st.till) { c.stun = null; c.safe = max(c.safe || 0, T.t + st.is.safe); } }
+    const T = this.T, st = c.stun; if (st) { if (!st.is.flies || !c.air) st.v = max(min(st.from, st.is.least), st.v - st.is.brake * h); if (T.t > st.till) { c.stun = null; c.safe = max(c.safe || 0, T.t + st.is.safe, c.whole === null ? 0 : c.whole + .1); } }
+    if (c.whole !== null && T.t >= c.whole && !c.stun) { this.reset(c, 0); return; }
     if (c.push) { const [x, z] = c.push, k = exp(-h / .35); this.shove(c, x * h, z * h, q); c.push = hypot(x, z) < .3 ? null : [x * k, z * k]; } c.stuck = max(0, (c.stuck || 0) - h * .5); if (c.y === null) return; const at = [q.x, c.y + UP, q.z];
     for (const s of this.parts) if (this.meet(c, q, s, at, h)) return; if (!this.on) return;
     for (const o of this.list) { const { p, w } = o, dx = q.x - p.x, dz = q.z - p.z, far = w.reach * max(1, p.s) + 4; if (dx * dx + dz * dz > far * far) continue; if (w.fire && this.burns(o, c, at)) this.stun(c, 'OnFire'); if (w.lift) this.lift(o, c, at, h); if (w.throws) this.thrown(o, c, at); }
@@ -75,9 +77,11 @@ export class Hazards {
   /** A barrel goes up: everybody within ten metres is thrown away from it. */
   blast(o) { const T = this.T; this.booms.push({ x: o.x, y: o.y, z: o.z, t: T.t, size: 1 }); for (const c of T.list) { if (!c.p) continue; const dx = c.p[0] - o.x, dz = c.p[2] - o.z, d = hypot(dx, dz) || 1; if (hypot(d, c.p[1] - o.y) > BLAST || !this.stun(c, 'Stunned')) continue; c.push = [dx / d * 2500 / MASS, dz / d * 2500 / MASS]; c.vy = max(c.vy, 0) + 600 / MASS; c.free = true; } }
   /** A hit. Gives whether it did anything: nothing more happens to a kart that is hit already, or was just now. */
-  stun(c, kind, time = STUN[kind].time) { const T = this.T; if (c.stun || c.warp > T.t || T.t < (c.safe || 0)) return false; c.stun = { kind, is: STUN[kind], till: T.t + time, at: T.t, v: c.v, from: c.v }; c.hit = kind; c.boost = c.charge = c.drift = 0; return true; }
-  /** Back on the road, metres from where it was, standing. */
-  reset(c, by) { const T = this.T, way = T.A.D.closed ? c.way + by : max(2, min(T.A.g.L - 5, c.way + by)); Object.assign(c, fresh()); c.way = way; c.s = T.A.D.closed ? M.mod(way, T.A.g.L) : way; c.v = c.vy = c.off = c.boost = c.charge = c.stuck = 0; c.y = null; c.hist = []; c.stun = c.push = null; c.safe = T.t + 2; T.arms.reset(c); }
+  stun(c, kind, time = STUN[kind].time) { const T = this.T; if (c.stun || c.warp > T.t || T.t < (c.safe || 0)) return false; c.stun = { kind, is: STUN[kind], till: T.t + time, at: T.t, v: c.v, from: c.v }; c.hit = kind; c.boost = c.charge = c.drift = 0; if (/^(Explode|Crush)Stunned$/.test(kind) && c.p) this.blow(c, time); return true; }
+  /** The kart comes apart: its wheels and what is bolted on fly off, and when the driver has come to it is put back on the road, whole. */
+  blow(c, time) { const { A } = this.T, to = v => [v[0], -v[2], v[1]], d = c.dir + c.slip; c.burst = new Burst(this.T.t, to(c.p), to([Math.cos(d) * c.v, 0, Math.sin(d) * c.v]), to(c.u), c.i * 31 + floor(this.T.t * 60), (x, y) => A.V.floor(x, -y)); c.whole = this.T.t + time + AGAIN; }
+  /** Back on the road, metres from where it was, standing: as the game does it, let go a little above the middle of the road, whole, and blinking while nothing can happen to it. Never back over the line or into a hole. */
+  reset(c, by) { const T = this.T, L = T.A.g.L, loop = T.A.D.closed, { burst } = c; let way = loop ? max(c.way + by, by < 0 ? floor(c.way / L) * L + .5 : -1e9) : max(2, min(L - 5, c.way + by)); if (T.road(loop ? M.mod(way, L) : way, 0).gap) way += T.over({ way, off: 0 }) + 2; Object.assign(c, fresh(), { burst, back: T.t, drop: DROP }); c.way = way; c.s = T.A.D.closed ? M.mod(way, T.A.g.L) : way; c.v = c.vy = c.off = c.boost = c.charge = c.stuck = 0; c.y = null; c.hist = []; c.stun = c.push = null; c.safe = T.t + BLINK; T.arms.reset(c); }
   /** Moves a kart sideways and along without its doing, but not off the road. */
   shove(c, dx, dz, q) { c.way += dx * q.tx + dz * q.tz; c.off += -dx * q.tz + dz * q.tx; const e = max(.5, q.w / 2 - .8); if (abs(c.off) > e) { c.off = max(-e, min(e, c.off)); c.x = null; } else if (c.x !== null) { c.x += dx; c.z += dz; } }
   /** What it stands on takes a kart along. */
