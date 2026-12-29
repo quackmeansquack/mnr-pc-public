@@ -24,6 +24,8 @@
   <div id="tools" role="toolbar" aria-label="Tools"></div>
   <div id="view" tabindex="0"><canvas id="cg"></canvas><canvas id="co"></canvas>
     <div id="vbar"><div class="seg" id="vseg"></div><button data-act="whole">Whole track</button><button data-act="motion" id="bmotion" title="Props in motion (O)">Motion</button><select id="bkarts" data-k="s.karts" title="Karts that drive the track, the first one with your own kart and character"><option value="0">No karts</option><option value="1">1 kart</option><option value="2">2 karts</option><option value="4">4 karts</option><option value="6">6 karts</option><option value="8">8 karts</option></select><button data-act="ride">Ride</button></div>
+    <div id="kpan" hidden><div class="row"><b class="grow">Test karts</b><button data-act="kpause" id="kpause">Pause</button><button data-act="kstart" title="Everybody back to the start">Restart</button><button data-act="kfold" id="kfold" aria-label="Show or hide the settings"></button></div>
+      <div id="kbest"></div><div id="kset"></div><div id="kboard"></div></div>
     <div id="load" hidden>Loading models from your game</div>
     <div id="ride" hidden><button data-act="ridepause" id="rpause">Pause</button><input type="range" id="rpos" min="0" max="1000" aria-label="Position on the track"><button data-act="ridestop">Stop</button></div></div>
   <div id="prof"><div class="row"><div class="seg" id="lane"></div><span class="sub" id="pinfo"></span></div><canvas id="cp"></canvas></div>

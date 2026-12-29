@@ -8,6 +8,7 @@ import * as K from './track.js';
 import { World, LAUNCHER, sky } from './world.js';
 import { Replay, STATE, NSTATE, PROP } from './replay.js';
 import { Res, Cars, seen } from './cars.js';
+import { effects as around, wheels, follow, chase, cross, MARKS, PIT, DIST } from './fx.js';
 
 const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
 const esc = s => String(s).replace(/[&<>"]/g, c => '&#' + c.charCodeAt(0) + ';'), post = (p, o) => fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(o || {}) }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || 'That did not work.'); return j; });
@@ -133,56 +134,32 @@ function stand_(s, n) {
 }
 /** The shot a moment falls in. */
 function shotAt(s, t) { const c = shots(s), i = Q.index(t); let l = 0, h = c.length - 2; while (l < h) { const m = l + h + 1 >> 1; c[m] <= i ? l = m : h = m - 1; } return max(0, l); }
-/** The game's own race view of a kart: behind and above it, slow to follow its turns, further round in a drift, wider with speed. The sizes are from the
- *  game's camera table, how quickly each follows was measured in a race. It is worked out from the last two seconds each time, so any moment looks the same however you get there. */
-const PIT = .272, DIST = 3.13;
-function follow(s, t, p) {
-  const H = 1 / 30, n = 60, near = 1 - Math.exp(-H / .3), slow = 1 - Math.exp(-H / .45), mid = 1 - Math.exp(-H / .2); let was = null, lift = 0, wider = 0, h = 0, lagged = 0, slipD = 0, slipN = 0, side = 0, yaw = 0, rate = 0, hill = 0, drift = 0, speed = 0, gain = 0, burn = 0, steep = 0;
-  for (let i = -n; i <= 0; i++) {
-    const q = i ? spot(s, max(Q.start, t + i * H)) : p; if (!q) { was = null; continue; } const flat = hypot(q.f[0], q.f[2]) || 1; let g = atan2(-q.f[2], q.f[0]); steep = Math.asin(clamp(q.f[1], -1, 1));
-    if (!was || hypot(q.x - was.x, q.y - was.y, q.z - was.z) > 6) { h = lagged = g; slipD = slipN = side = yaw = rate = drift = burn = wider = lift = gain = 0; speed = S.speedOf(s, max(Q.start, t + i * H)); hill = steep; was = q; continue; }
-    g = h + Math.atan2(Math.sin(g - h), Math.cos(g - h)); const vx = (q.x - was.x) / H, vz = (q.z - was.z) / H, v = hypot(vx, vz), fx = q.f[0] / flat, fz = q.f[2] / flat, f = q.v[STATE.flags], on = f & 1, slip = v > 5 ? clamp(atan2(vx * fz - vz * fx, vx * fx + vz * fz), -1.2, 1.2) : 0;
-    rate = (g - h) / H; h = g; lagged += (h - lagged) * near; slipD += (on * slip - slipD) * slow; slipN += ((1 - on) * slip - slipN) * slow; side += (on * Math.sign(slip) - side) * slow; yaw += (rate - yaw) * slow;
-    const sp = speed + (v - speed) * mid; gain += (clamp((sp - speed) / H, -15, 15) - gain) * slow; speed = sp; hill += (steep - hill) * mid; drift += (on - drift) * mid; const fire = (f >> 4 & 7) % 4 ? 1 : 0; burn += (fire - burn) * mid; wider += (burn - wider) * mid; lift += ((fire ? .22 : S.air[s][Q.index(max(Q.start, t + i * H))] ? .1 : 0) - lift) * slow; was = q;
-  }
-  const k = clamp(speed / 35, 0, 1), wide = lerp(95 + 10 * k * k * (3 - 2 * k), 122, wider), up = max(hill, 0), down = min(hill, 0), pit = PIT - .116 * up - .468 * down - .14 * steep, back = (3.016 + .049 * gain + .54 * drift) / cos(pit);
-  return { a: lagged + .169 * slipD + .015 * slipN + .172 * side - .048 * yaw, pit, back, side: .223 * side + .12 * yaw - .708 * (slipD + slipN), up: 1.626 - .375 * up - .9 * down - .17 * steep - .057 * drift - sin(pit) * back, lift, fov: 2 * Math.atan(Math.tan(wide * Math.PI / 360) / (16 / 9)) };
-}
 function look(t) {
   const s = S.who, p = spot(s, t) || Q.racers.map((_, i) => spot(i, t)).find(Boolean), far = 9000; if (!p) return cam || { e: [0, 60, 90], t: [0, 0, 0], fov: .9, near: .3, far, sr: 90 }; const base = { fov: .95, near: .1, far, sr: 38, st: [p.x, p.y, p.z] };
   if (S.cam === 'free') { const f = S.free; return { ...base, e: f.e, t: [f.e[0] - sin(f.yaw) * cos(f.pit), f.e[1] + sin(f.pit), f.e[2] - cos(f.yaw) * cos(f.pit)], fov: f.fov, sr: 110, st: [f.e[0] - sin(f.yaw) * 70, p.y, f.e[2] - cos(f.yaw) * 70] }; }
   if (S.cam === 'side') { const c = stand_(s, shotAt(s, t)), q = mean(s, t, .1, .1) || p; let d = 0, m = 0; for (let i = -4; i <= 4; i++) { const r = spot(s, clamp(t + i * .1, Q.start, Q.end)); if (!r || hypot(r.x - p.x, r.z - p.z) > 60) continue; d += Math.log(max(4, hypot(r.x - c.e[0], r.y - c.e[1], r.z - c.e[2]))); m++; } d = m ? Math.exp(d / m) : 12; /* (the zoom follows the way there over most of a second, so it doesn't snap as a fast kart goes by, and a faster kart gets a wider picture, so the background rushes past no quicker) */ return { ...base, e: c.e, t: [q.x, q.y + .45, q.z], fov: clamp(2 * Math.atan(3.3 * (c.g || 1) / d) / S.zoom, .09, 1.15), sr: 55 }; }
   if (S.cam === 'driver') { const u = p.u, f = p.f, e = [0, 1, 2].map(i => [p.x, p.y, p.z][i] + u[i] * .98 - f[i] * .3); return { ...base, e, t: e.map((v, i) => v + f[i] * 6 - u[i] * 1.5), fov: 1.15 / S.zoom, near: .06 }; }
   if (S.cam === 'map') { const L = S.D ? S.D.size / 2 : 500, b = S.bounds ||= bounds(), w = innerWidth, h = innerHeight - 120, d = max(b.d / h * innerHeight, b.w / w * innerHeight) * .56 / S.zoom, c = S.zoom > 1.3 ? [p.x, p.z] : [b.x, b.z]; return { ...base, e: [c[0], b.y + d / Math.tan(.3), c[1] + .01], t: [c[0], b.y, c[1]], fov: .6, near: 5, far: 14000, sr: L, st: [c[0], b.y, c[1]] }; }
-  const g = follow(s, t, p), a = g.a - S.yaw, i = g.pit + S.pit - PIT, d = g.back * S.dist / DIST, y = p.y + g.up, e = [p.x - cos(a) * cos(i) * d - sin(a) * g.side, y + sin(i) * d, p.z + sin(a) * cos(i) * d - cos(a) * g.side]; e[1] = max(e[1], under(e[0], e[2]) < p.y + 5 ? under(e[0], e[2]) + .5 : -1e4, ground(e[0], e[2]) < p.y + 6 ? ground(e[0], e[2]) + .4 : -1e4); return { ...base, fov: g.fov, oy: g.lift, e, t: [p.x - sin(a) * g.side, y, p.z - cos(a) * g.side] };
+  const g = chase(follow(i => { const u = i ? max(Q.start, t + i / 30) : t, q = i ? spot(s, u) : p; if (!q) return null; const f = q.v[STATE.flags]; return { ...q, drift: f & 1, fire: (f >> 4 & 7) % 4 ? 1 : 0, air: S.air[s][Q.index(u)] }; }, i => S.speedOf(s, max(Q.start, t + i / 30))), p, S.yaw, S.pit - PIT, S.dist / DIST), e = g.e;
+  e[1] = max(e[1], under(e[0], e[2]) < p.y + 5 ? under(e[0], e[2]) + .5 : -1e4, ground(e[0], e[2]) < p.y + 6 ? ground(e[0], e[2]) + .4 : -1e4); return { ...base, ...g };
 }
 function bounds() { let a = 1e9, b = -1e9, c = 1e9, d = -1e9, y = 0, n = 0; for (let i = 0; i < Q.sum.n; i += 30) for (const v of Q.sum.at[i]) if (v && v[0]) { const x = v[NODE] * X, z = -v[NODE + 1] * X; a = min(a, x); b = max(b, x); c = min(c, z); d = max(d, z); y += v[NODE + 2] * X; n++; } return { x: (a + b) / 2, z: (c + d) / 2, w: b - a + 60, d: d - c + 60, y: y / max(1, n) }; }
 const cut = c => { S.cam = c; S.zoom = 1; if (c === 'free') { const k = cam || look(S.t), d = k.t.map((v, i) => v - k.e[i]), l = hypot(...d); S.free = { e: k.e.slice(), yaw: atan2(-d[0], -d[2]), pit: Math.asin(d[1] / l), fov: clamp(k.fov, .5, 1.1) }; } dirty = true; ui(); };
 
 // ---- flames, sparks, smoke and marks, from what the game said the kart was doing ----
-const rnd = n => { let x = Math.imul(n ^ n >>> 15, 0x2c1b3c6d); x = Math.imul(x ^ x >>> 12, 0x297a2d39); return ((x ^ x >>> 15) >>> 0) / 4294967296; };
 function effects(t) {
-  const fire = [], smoke = [], marks = [], T = Q.sum.t, e = cam.e, HZ = 90;
+  const out = { fire: [], smoke: [], marks: [] }, T = Q.sum.t, e = cam.e;
   Q.racers.forEach((r, s) => {
-    const p = spot(s, t); if (!p) return; const near = hypot(p.x - e[0], p.y - e[1], p.z - e[2]) * cam.fov; if (near > 110) return; const wheels = cars.cars[s]?.nodes, rear = wheels && cars.cars[s].on;
-    const four = rear ? [4, 5, 2, 3].map(i => wheels[i]).filter(Boolean).map(m => { const a = [m[3] - p.x, m[11] - p.y, -m[7] - p.z], f = a[0] * p.f[0] + a[1] * p.f[1] + a[2] * p.f[2], u = a[0] * p.u[0] + a[1] * p.u[1] + a[2] * p.u[2], q = cross(p.f, p.u); return [a[0] * q[0] + a[1] * q[1] + a[2] * q[2], f, u]; }) : [[-.35, -.46, 0], [.35, -.46, 0], [-.35, .46, 0], [.35, .46, 0]], all = four, back = four.slice(0, 2);
-    const from = (q, l) => { const x = cross(q.f, q.u); return [0, 1, 2].map(i => [q.x, q.y, q.z][i] + x[i] * l[0] + q.f[i] * l[1] + q.u[i] * l[2]); };
-    // boost: a white heart in orange, red at the edge, out of both pipes; it flickers
-    const here = at(Q.index(t), s), known = Q.info?.racers?.[s]?.pipes, pipes = known || [[-.24, back[0][1] - .08, .17], [.24, back[0][1] - .08, .17]], burn = here?.[0] ? here[STATE.flags] >> 4 & 7 : 0; if (known ? burn && burn < 4 : here?.[0] && here[STATE.flags] & 2) for (const [x, y, z] of pipes) { const f = floor(t * 60) * 97 + s * 31 + (x > 0 ? 7 : 0), L = .85 + .4 * rnd(f); for (let j = 0; j < 24; j++) { const v = j / 23, w = .125 * (1 - v) ** .7 * (.7 + 1.9 * v * (1 - v)), k = 1 - .75 * v * v, c = from(p, [x + (rnd(f + j) - .5) * .05 * v, y - v * L, z + (rnd(f + 40 + j) - .5) * .05 * v]); fire.push(...c, w * 2.3, .8, .09, .02, .15 * k, ...c, w * 1.5, 1, .34, .06, .2 * k); if (v < .7) fire.push(...c, w * .95, 1, .82, .52, .34 * k); } }
-    const n1 = floor(t * HZ); for (let n = n1; n > n1 - HZ * .9; n--) {
-      const u = n / HZ, age = t - u, i = Q.index(u); if (u < Q.start) break; const a = at(i, s); if (!a || !a[0]) continue; let g = a[STATE.flags]; if (S.air[s][i]) g &= ~1; if (!g) continue; const q = spot(s, u); if (!q) continue; const h = n * 64 + s * 7919;
-      if (g & 1) { for (const [j, w] of back.entries()) { if (age < .5) { const c = from(q, [w[0] + (rnd(h + 6 + j) - .5) * .3, w[1] - .15, w[2] - .04 + age * .16]), l = hypot(c[0] - e[0], c[1] - e[1], c[2] - e[2]), k = (1 - age / .5) * min(1, age * 40) * clamp((l - 1.1) / 2.2, 0, 1), a = .62 * k; if (a > .004) smoke.push(...c, .26 + age * .85, .66, .65, .58, a); } } }
-      if (g & 4 && age < .35) { const d = touch(s, i), x = cross(q.f, q.u); for (let j = 0; j < 3; j++) { const v = [-d * (.4 + 2.2 * rnd(h + 11 + j)), -2 - 7 * rnd(h + 13 + j), .4 + 2.6 * rnd(h + 15 + j)], k = 1 - age / .35, o = from(q, [d * .5, .35, .12]); for (let m = 0; m < 5; m++) { const b = max(0, age - m * .008); fire.push(...o.map((c, n) => c + (x[n] * v[0] + q.f[n] * v[1] + q.u[n] * v[2]) * b - (n === 1 ? 4.9 * b * b : 0)), .016 + .02 * k, 1.1 * k, (.5 + .35 * k) * k, .12 * k, k * .8); } } }
-    }
-    // tyre marks of the last seconds
-    if (near < 80) { const end = Q.index(t); for (const w of all) { let was = null; for (let i = max(0, Q.index(t - 9)); i <= end; i += i > end - 6 ? 1 : 3) { const a = at(i, s); if (!a || !(a[STATE.flags] & 1) || S.air[s][i]) { was = null; continue; } const q = spot(s, T[i]); if (!q) { was = null; continue; } const c = from(q, [w[0], w[1], w[2] - .15]), x = cross(q.f, q.u), k = min(1, (9 - (t - T[i])) / 3), now = [c.map((v, j) => v - x[j] * .1), c.map((v, j) => v + x[j] * .1), k, c]; if (was && hypot(c[0] - was[3][0], c[2] - was[3][2]) < 5) marks.push(...was[0], was[2], -1, ...was[1], was[2], 1, ...now[0], k, -1, ...was[1], was[2], 1, ...now[1], k, 1, ...now[0], k, -1); was = now; } } }
+    const p = spot(s, t); if (!p) return; const near = hypot(p.x - e[0], p.y - e[1], p.z - e[2]) * cam.fov; if (near > 110) return; const car = cars.cars[s], here = at(Q.index(t), s), g = here?.[0] ? here[STATE.flags] : 0, pipes = Q.info?.racers?.[s]?.pipes, b = g >> 4 & 7; let trail = null;
+    if (near < 80) { trail = []; const end = Q.index(t); for (let i = max(0, Q.index(t - MARKS)); i <= end; i += i > end - 6 ? 1 : 3) { const a = at(i, s), q = a && a[STATE.flags] & 1 && !S.air[s][i] ? spot(s, T[i]) : null; trail.push(q && [T[i], q]); } }
+    around(out, { seed: s, p, four: wheels(p, car?.on ? car.nodes : null), pipes, burn: pipes ? b && b < 4 : g & 2, start: Q.start, trail, side: u => touch(s, Q.index(u)),
+      at: u => { const i = Q.index(u), a = at(i, s); if (!a || !a[0]) return null; let g = a[STATE.flags]; if (S.air[s][i]) g &= ~1; const q = g && spot(s, u); return q ? [q, g] : null; } }, t, e);
   });
-  gl.fire = new Float32Array(fire); gl.smoke = new Float32Array(smoke); gl.marks = new Float32Array(marks);
+  gl.fire = new Float32Array(out.fire); gl.smoke = new Float32Array(out.smoke); gl.marks = new Float32Array(out.marks);
 }
 /** The side on which something stands against a kart: 1 right, -1 left. */
 const touched = new Map();
 function touch(s, i) { const k = i * 16 + s; let d = touched.get(k); if (d) return d; const q = spot(s, Q.sum.t[i]), x = cross(q.f, q.u), l = near(q, 4), a = [q.x, q.y + .35, q.z]; d = 1; for (const r of [.9, 1.5, 2.4]) { const v = [1, -1].map(m => hidden(a, a.map((c, n) => c + x[n] * m * r), l)); if (v[0] !== v[1]) { d = v[0] ? 1 : -1; break; } } touched.set(k, d); return d; }
-const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
 
 // ---- drawing ----
 let busy = false, tickUi = 0; S.redraw = () => { dirty = true; };

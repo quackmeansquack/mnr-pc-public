@@ -47,15 +47,34 @@ export class Scene {
   packFor(k, q) { return q.theme !== undefined && q.theme !== k.theme ? this.g.packOf(q.theme) || k.pack : k.pack; }
   // ---- props ----
   props(name, list, y, o = {}) {
-    this.limbs ||= new Map(); this.limbs.set(name, []); const by = new Map(); for (const p of list) { const k = p.kind || this.g.kind(p.type); if (k) (by.get(k) || by.set(k, []).get(k)).push(p); } const seen = new Set();
-    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m) return this.gl.put(key, [], null); const a = new Float32Array(12 * l.length); l.forEach((p, j) => matrix(a, 12 * j, p, y ? y(p) : p.y, k.group ? q : null)); this.gl.put(key, m.meshes, a, /TriggerVolume/.test(k.part.name) ? { ...o, ghost: true, al: .3, shadow: false, guide: true } : o); this.limb(name, key, k, q, l, a, m, o, seen); }); // (invisible regions are see-through here)
+    this.spots ||= new Map(); for (const n of this.spots.keys()) if (n.startsWith(name)) this.spots.delete(n); this.limbs ||= new Map(); this.limbs.set(name, []); const by = new Map(); for (const p of list) { const k = p.kind || this.g.kind(p.type); if (k) (by.get(k) || by.set(k, []).get(k)).push(p); } const seen = new Set();
+    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m) return this.gl.put(key, [], null); const a = new Float32Array(12 * l.length); const e = { l, k, a, m, y, q: k.group ? q : null, o: /TriggerVolume/.test(k.part.name) ? { ...o, ghost: true, al: .3, shadow: false, guide: true } : o }; l.forEach((p, j) => this.set(e, p, j)); this.spots.set(key, e); this.gl.put(key, m.meshes, a, e.o); this.limb(name, key, k, q, l, a, m, o, seen); }); // (invisible regions are see-through here)
     this.move(this.time || 0, name);
     for (const k of this.gl.sets.keys()) if (k.startsWith(name) && !seen.has(k)) this.gl.put(k, [], null);
   }
+  /** Where a prop stands: as the track says, or as stir() was told. */
+  set(e, p, j) { const w = e.q ? undefined : this.stirred?.get(p); if (w === undefined) matrix(e.a, 12 * j, p, e.y ? e.y(p) : p.y, e.q); else if (w) e.a.set(w, 12 * j); else e.a.fill(0, 12 * j, 12 * j + 12); }
+  /** Props that are somewhere else for now: prop -> its 12 numbers, or null while it is gone. Those not in it any more go back to their place. */
+  stir(now) {
+    const was = this.stirred; if (!now?.size && !was?.size) return; this.stirred = now; const all = new Set([...was?.keys() || [], ...now?.keys() || []]); if (!all.size) return;
+    for (const [key, e] of this.spots || []) { let hit = false; e.l.forEach((p, j) => { if (all.has(p)) { this.set(e, p, j); hit = true; } }); if (!hit) continue; this.gl.put(key, e.m.meshes, e.a, e.o); for (const l of this.limbs.values()) for (const x of l) if (x.a === e.a) x.now = null; }
+  }
+  /** What karts can drive on of some props as they are right now: their triangles in the world, nine numbers each. */
+  decks(props) {
+    const out = [], old = this.deckAt ||= new Map(), next = new Map(); for (const [key, e] of this.spots || []) e.l.forEach((p, j) => {
+      if (!props.has(p)) return; const x = [...this.limbs.values()].flat().find(x => x.a === e.a), add = (n, model, m) => {
+        const id = key + ':' + j + ':' + n, had = old.get(id); if (had && had.p === p && had.m.every((v, i) => v === m[i])) { next.set(id, had); return out.push(had); } const T = [], w = i => [m[0] * i[0] + m[1] * i[1] + m[2] * i[2] + m[3], m[4] * i[0] + m[5] * i[1] + m[6] * i[2] + m[7], m[8] * i[0] + m[9] * i[1] + m[10] * i[2] + m[11]];
+        for (const q of model.raw?.meshes || []) { if (/shadow|collision|_trans|glow/i.test(q.material)) continue; for (let i = 0; i < q.index.length; i += 3) { const [a, b, c] = [0, 1, 2].map(k => w(q.pos.subarray(3 * q.index[i + k], 3 * q.index[i + k] + 3))), n = [(b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]), (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]), (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])]; if (Math.abs(n[1]) > .3 * Math.hypot(...n)) T.push(...a, ...b, ...c); } }
+        const d = { p, m: Array.from(m), T: new Float32Array(T) }; next.set(id, d); out.push(d); };
+      if (x?.out) x.parts.forEach((q, k) => add(k, q[3], x.out[k].subarray(12 * j, 12 * j + 12))); add('b', e.m, (x?.body || e.a).subarray(12 * j, 12 * j + 12));
+    }); this.deckAt = next; return out;
+  }
+  /** How far the road is drawn above the ground's own height, so that they don't flicker from far away. */
+  raise(v) { const was = this.lift ?? .14; if (Math.abs(v - was) < was * .25) return; this.lift = v; this.road.forEach((r, k) => { if (r) this.gl.still('road' + k, r.meshes, { lift: v, dim: .74 }); }); }
   /** The parts of a prop that move, each a model of its own: the file with its movements says which. */
   limb(name, key, k, q, l, a, m, o, seen) {
     const all = this.limbs.get(name), moves = this.g.moves, add = (model, base, off) => {
-      const mv = moves?.of(model, () => this.changed('model')); if (!mv) return; const e = { l, k, mv, model, a, o, key, off, base, parts: [], was: [] }; mv.bones.forEach((b, i) => { if (i === mv.root || /^(COL_|Emitter)|Blocker\d(_CL)?$/i.test(b.name)) return; const n = key + (off ? 'w' : '') + '_' + i, p = this.model(b.name, this.packFor(k, q)); seen.add(n); if (p?.meshes.length) e.parts.push([i, n, p.meshes]); else this.gl.put(n, [], null); });
+      const mv = moves?.of(model, () => this.changed('model')); if (!mv) return; const e = { l, k, mv, model, a, o, key, off, base, parts: [], was: [] }; mv.bones.forEach((b, i) => { if (i === mv.root || /^(COL_|Emitter)|Blocker\d(_CL)?$/i.test(b.name)) return; const n = key + (off ? 'w' : '') + '_' + i, p = this.model(b.name, this.packFor(k, q)); seen.add(n); if (p?.meshes.length) e.parts.push([i, n, p.meshes, p]); else this.gl.put(n, [], null); });
       if (e.parts.length || base || mv.bones.length === 1) all.push(e);
     };
     const w = WANDERER[String(q.model).toLowerCase()]; if (w) { const p = this.model(w, this.packFor(k, q)); seen.add(key + 'w'); if (p) add(w, p.meshes, (p, t) => wander(k, n => this.g.value(p, k, n), t)); } else add(q.model, null, null);
@@ -65,7 +84,7 @@ export class Scene {
     this.time = t; const fire = []; for (const [name, l] of this.limbs || []) if (!only || name === only) for (const e of l) {
       const n = e.l.length, at = e.l.map(p => phase(e.k, e.model, e.mv, s => this.g.value(p, e.k, s), t)), now = at.map(a => a ? a[0] + ':' + a[1].toFixed(3) : '').join() + (e.off ? t : ''); if (now === e.now) continue; e.now = now; let last = '', g; const own = e.base || e.mv.bones.length === 1, out = e.parts.map(() => new Float32Array(12 * n)), body = own && new Float32Array(12 * n);
       for (let j = 0; j < n; j++) { const s = String(at[j]); if (s !== last || !g) g = this.g.moves.pose(e.mv, at[j]); last = s; let w = Array.from(e.a.subarray(12 * j, 12 * j + 12)); if (e.off) { const q = e.off(e.l[j], t), a = q.turn * Math.PI / 180, c = Math.cos(a), d = Math.sin(a); w = mul(w, [c, -d, 0, q.x, d, c, 0, q.y, 0, 0, 1, 0]); } e.parts.forEach(([i], k) => out[k].set(mul(w, g[i]), 12 * j)); if (body) body.set(mul(w, g[e.mv.root]), 12 * j); }
-      e.parts.forEach(([, key, meshes], k) => this.gl.put(key, meshes, out[k], e.o)); if (body) this.gl.put(e.off ? e.key + 'w' : e.key, e.base || this.gl.sets.get(e.key).meshes, body, e.o);
+      e.out = out; e.body = body; e.parts.forEach(([, key, meshes], k) => this.gl.put(key, meshes, out[k], e.o)); if (body) this.gl.put(e.off ? e.key + 'w' : e.key, e.base || this.gl.sets.get(e.key).meshes, body, e.o);
     }
   }
   /** The flames of the props that spit fire, as gl.fire takes them. */

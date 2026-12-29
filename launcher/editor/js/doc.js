@@ -71,7 +71,9 @@ export function compute(D) {
   for (let i = 0; i < M; i++) { S[i].i = i; S[i].s = L; const b = S[wrap(i + 1)]; S[i].d = i < M - 1 || D.closed ? hypot(b.x - S[i].x, b.z - S[i].z) : 0; L += S[i].d; }
   let time = 0; for (let i = 0; i < M; i++) { const a = S[wrap(i - 2)], b = S[wrap(i + 2)]; let da = atan2(b.tz, b.tx) - atan2(a.tz, a.tx); da = mod(da + PI, 2 * PI) - PI; S[i].k = da / (a.d + S[wrap(i - 1)].d + S[i].d + S[wrap(i + 1)].d || 1); }
   for (let i = 0; i < M; i++) { let k = 0; for (let j = -2; j < 3; j++) k += S[wrap(i + j)].k; S[i].ks = k / 5; time += S[i].d / min(33, Math.sqrt(17 / (abs(S[i].ks) + 1e-4))); }
-  return { S, M, L, time, pi, ps: pi.map(i => S[i] ? S[i].s : 0), wrap, lanes: La, tangents: Ta, segs, d: D };
+  /** The road's own surface: part i of the road, t of the way along it (0 to 1), off metres to the right. The same bend the road's pieces get. */
+  const on = (i, t, off) => { const c = at(0, i, t), e = at(off >= 0 ? 1 : 2, i, t), f = abs(off) / (hypot(e[0] - c[0], e[1] - c[1], e[2] - c[2]) || 1); return [c[0] + (e[0] - c[0]) * f, c[2] + (e[2] - c[2]) * f, -(c[1] + (e[1] - c[1]) * f)]; };
+  return { S, M, L, time, pi, ps: pi.map(i => S[i] ? S[i].s : 0), wrap, lanes: La, tangents: Ta, segs, on, d: D };
 }
 export function nearRoad(g, x, z) { let b = null, q = 1e18; for (const s of g.S) { const e = (s.x - x) ** 2 + (s.z - z) ** 2; if (e < q) { q = e; b = s; } } if (!b) return null; return { s: b, dist: Math.sqrt(q), off: -(x - b.x) * b.tz + (z - b.z) * b.tx }; }
 export const roadY = (s, off) => s.h - off * Math.tan(s.b * RAD);

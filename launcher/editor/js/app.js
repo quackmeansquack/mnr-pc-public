@@ -23,7 +23,7 @@ export { LAUNCHER };
 
 export const A = {
   D: null, g: null, land: null, view: '3d', tool: 'sel', sel: new Set(), selP: new Set(), selS: new Set(), PIC: null, C: {}, accent: [1, .4, 0], matrix, panel1: 'props', panel2: 'library', dirty: new Set(), undo: [], redo: [], lane: 'h',
-  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, karts: 0, auto: 2, snap: false, step: 5, turnStep: 15, sizeStep: .1, handles: 'all' },
+  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, karts: 0, kclass: 2, kskill: 1, kstart: 'grid', kdrift: true, kboost: true, knames: true, kfold: false, auto: 2, snap: false, step: 5, turnStep: 15, sizeStep: .1, handles: 'all' },
   opt: { width: 20, reach: 60, pick: 'props', size: 1, strength: 5, shape: 'raise', brush: 0, level: 0, flow: true, turn: 0, psize: .5, pbrush: 0, pturn: true, csize: .5, cover: 0, kind: null, rot: 0, scale: 1, lift: 0, tx: 0, tz: 0, along: true, vary: false, lean: false, gap: 20, side: 'both', dist: 3, reach2: 15, many: 4, onlyKind: false, surfPaint: false, surf: {}, cat: '', find: '', look: '' }
 };
 export const api = ask;
