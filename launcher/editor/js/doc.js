@@ -22,8 +22,8 @@ export function fromTrack(t, pieces, info = {}) {
   }
   const by = new Map(); for (const q of t.road.pieces) { const i = round(q.at / STEP); if (q.path || i >= n) continue; (by.get(i) || by.set(i, []).get(i)).push(q); }
   for (let i = 0; i < n; i++) {
-    const s = { theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'H', right: 'H' }, l = by.get(i) || [];
-    for (const q of l) { const p = pieces.byId.get(q.part); if (!p) continue; const ty = p.types.join(); s.theme = p.theme;
+    const s = { theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'H', right: 'H' }, l = by.get(i) || [], own = l.some(q => pieces.byId.get(q.part)?.theme === D.theme);
+    for (const q of l) { const p = pieces.byId.get(q.part); if (!p || own && strange(p.theme, D.theme)) continue; const ty = p.types.join(); s.theme = p.theme;
       if (/TUNNEL/.test(ty)) { s.tunnel = true; s.bridge = p.style; } else if (/BRIDGE/.test(ty)) s.bridge = p.style; else if (/OUTER|INNER|WALLRIDE/.test(ty)) s[q.flags & 1 ? 'right' : 'left'] = p.fence || 'H'; else s.style = p.style; }
     D.pts[i].s = s; D.pts[i].pieces = l;
   }
@@ -32,6 +32,15 @@ export function fromTrack(t, pieces, info = {}) {
   D.stored = t.strokes; const order = new Map(t.strokeList.map((u, i) => [u, i])); D.strokes = t.strokes.slice().sort((a, b) => (order.get(a.uid) ?? 1e9) - (order.get(b.uid) ?? 1e9));
   D.props = t.props.map(p => ({ r: p, uid: p.uid, type: p.type, x: p.pos[0], y: p.pos[2], z: -p.pos[1], rot: p.turn / RAD, tx: p.tilt[0] / RAD, tz: p.tilt[1] / RAD, s: p.size, flags: p.flags, snap: p.snap, values: p.values, links: p.links, owner: p.owner, on: '' }));
   D.t = t; takeGate(D); return D;
+}
+/** Road of another main theme than the track's: the game leaves it out, and karts drive on the bare ground. */
+const strange = (t, theme) => t > 0 && t < 8 && t !== theme;
+/** Puts the whole road into the track's theme, keeping the styles, bridges and fences that theme has. Where there is road of both, the part the game leaves out goes. Returns how many parts changed. */
+export function ownRoad(D, P) {
+  const T = D.theme, odd = q => strange(P.byId.get(q.part)?.theme, T), both = D.pts.filter(p => p.pieces?.some(odd) && !p.pieces.every(odd)), has = (k, st) => P.find(T, k, st).length > 0; let n = 0;
+  for (const p of D.pts) if (strange(p.s.theme, T)) { const s = p.s, k = s.tunnel ? 'TUNNEL' : 'BRIDGE', bridge = !s.bridge || has(k, s.bridge) ? s.bridge : [6, 5, 7, 8, 9, 1, 2, 3, 4].find(x => has(k, x)) || 0; p.s = { ...s, theme: T, style: has('ROAD', s.style) ? s.style : 1, bridge, tunnel: !!bridge && s.tunnel }; n++; }
+  if (both.length > D.pts.length / 2) { for (const p of both) p.pieces = p.pieces.filter(q => !odd(q)); D.paths = D.paths.filter(q => !odd(q)); D.fewer = true; n += both.length; } // (a few such pieces are in some of the game's own tracks and stay)
+  return n;
 }
 const segKey = (P, i) => { const n = P.length, f = q => { const s = q.s; return [s.theme, s.style, s.bridge, s.tunnel ? 1 : 0, s.left, s.right].join(); }; return f(P[mod(i - 1, n)]) + ';' + f(P[i]) + ';' + f(P[(i + 1) % n]) + (i ? '' : ';start'); };
 
@@ -219,7 +228,7 @@ export function toTrack(D, g, P, warn) {
   const t = D.t, r = t.road, L = g.lanes, T = g.tangents, n = D.pts.length; if (!D.closed || n < 3) throw new Error('The loop has to be closed first.');
   const same = L[0].length === r.lanes[0].length && L.every((l, i) => l.every((p, j) => p === r.lanes[i][j] || p.every((v, k) => Math.fround(v) === Math.fround(r.lanes[i][j][k]))));
   const list = pieces(D, g, P, warn), flat = []; list.forEach((l, i) => l.forEach(q => flat.push(q.at === i * STEP ? q : { ...q, at: i * STEP })));
-  const old = r.pieces.filter(q => !q.path && round(q.at / STEP) < D.count), samePieces = old.length === flat.length && old.every((q, i) => q === flat[i] || q.part === flat[i].part && q.at === flat[i].at && q.flags === flat[i].flags) || (n === D.count && list.every((l, i) => l === D.pts[i].pieces));
+  const old = r.pieces.filter(q => !q.path && round(q.at / STEP) < D.count), samePieces = old.length === flat.length && old.every((q, i) => q === flat[i] || q.part === flat[i].part && q.at === flat[i].at && q.flags === flat[i].flags) || (!D.fewer && n === D.count && list.every((l, i) => l === D.pts[i].pieces));
   let road = r; if (!same || !samePieces || D.theme !== r.theme) road = { ...r, theme: D.theme, lanes: L, tangents: T, pieces: samePieces ? r.pieces : [...flat, ...D.paths], changed: true };
   const gate = placeGate(D, g) || D.gate, all = D.props.slice(); if (gate) all.splice(min(gate.index, all.length), 0, gate);
   const props = all.map(p => { const f = (now, was) => abs(now - was) < 1e-4 ? was : now, q = p.r; Object.assign(q, { pos: [f(p.x, q.pos[0]), f(-p.z, q.pos[1]), f(p.y, q.pos[2])], size: f(p.s, q.size), turn: f(p.rot * RAD, q.turn), tilt: [f(p.tx * RAD, q.tilt[0]), f(p.tz * RAD, q.tilt[1])], flags: p.flags, snap: p.snap, values: { ...p.values }, links: p.links.map(l => ({ ...l })) }); return q; });

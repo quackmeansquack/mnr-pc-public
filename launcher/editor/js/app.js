@@ -23,7 +23,7 @@ export { LAUNCHER };
 
 export const A = {
   D: null, g: null, land: null, view: '3d', tool: 'sel', sel: new Set(), selP: new Set(), selS: new Set(), PIC: null, C: {}, accent: [1, .4, 0], matrix, panel1: 'props', panel2: 'library', dirty: new Set(), undo: [], redo: [], lane: 'h',
-  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, karts: 0, kclass: 2, kskill: 1, kstart: 'grid', kdrift: true, kboost: true, knames: true, kfold: false, auto: 2, snap: false, step: 5, turnStep: 15, sizeStep: .1, handles: 'all' },
+  set: { mouse: 1, fly: 1, invert: false, grid: true, sharp: 1.5, calm: false, colours: '', prof: true, cover: true, motion: false, karts: 0, kclass: 2, kskill: 1, kstart: 'grid', kdrift: true, kboost: true, knames: true, kfold: false, auto: 2, snap: false, step: 5, gx: 0, gz: 0, gturn: 0, gopen: false, turnStep: 15, sizeStep: .1, handles: 'all' },
   opt: { width: 20, reach: 60, pick: 'props', size: 1, strength: 5, shape: 'raise', brush: 0, level: 0, flow: true, turn: 0, psize: .5, pbrush: 0, pturn: true, csize: .5, cover: 0, kind: null, rot: 0, scale: 1, lift: 0, tx: 0, tz: 0, along: true, vary: false, lean: false, gap: 20, side: 'both', dist: 3, reach2: 15, many: 4, onlyKind: false, surfPaint: false, surf: {}, cat: '', find: '', look: '' }
 };
 export const api = ask;
@@ -73,7 +73,9 @@ const inUse = D => { const s = new Set(), add = t => { t = Math.floor(t || 0); i
 A.themes = () => { const D = A.D, now = inUse(D), was = D.was || { theme: D.theme, use: now, list: [] }; now.add(D.theme); const old = was.list.filter(t => now.has(t) || (!was.use.has(t) && t !== was.theme)); return old.length === was.list.length && [...now].every(t => old.includes(t)) ? was.list.slice() : [...new Set([...old, ...now])].sort((a, b) => a - b); };
 
 // ---- opening ----
-A.open = async (t, info, extra = {}) => { A.D = Object.assign(M.fromTrack(t, A.game.pieces, info), extra); await start(); };
+A.open = async (t, info, extra = {}) => { A.D = Object.assign(M.fromTrack(t, A.game.pieces, info), extra); await start(); A.ownRoad(); };
+/** Tracks made here before 2026-12-29 could have a road in another theme than their own. */
+A.ownRoad = () => { if (A.D.from === 'game') return; A.begin(); if (!M.ownRoad(A.D, A.game.pieces)) before = null; else { A.touch('road', 'ground', 'props'); A.commit('Road in the theme of the track'); A.toast('Some of this road was in another theme, and the game leaves that out. It is in the theme of the track now: save to keep it.'); } };
 A.fresh = async (name, theme, size) => { A.D = M.newDoc(name, theme, size); await start(); A.setTool('pen'); A.V.whole(false); };
 async function start() {
   A.D.was = { theme: A.D.theme, use: inUse(A.D), list: A.D.themes.slice() };
@@ -104,12 +106,14 @@ A.duplicate = (d = 6, quiet) => { const run = () => { const map = new Map(), l =
 A.remove = () => { if (A.sel.size) { A.edit('Delete props', () => { A.D.props = A.D.props.filter(p => !A.sel.has(p.uid)); A.sel = new Set(); }); } else if (A.tool === 'pts' && A.selP.size) A.edit('Delete road points', () => { if (A.D.closed && A.D.pts.length - A.selP.size < 4) { A.toast('A loop needs at least four points.'); return false; } A.D.pts = A.D.pts.filter((_, i) => !A.selP.has(i)); A.selP = new Set(); }); };
 /** The nearest step; fine numbers without the noise at their end. */
 A.near = (v, step) => +(Math.round(v / step) * step).toFixed(4);
+/** The place on the snap grid nearest to one on the map. The grid's lines are drawn from the same step, place and turn. k: 1 along the grid's x only, 2 along its z only. */
+A.grid = (x, z, k = 3) => { const s = A.set, a = s.gturn * M.RAD, c = Math.cos(a), n = Math.sin(a), dx = x - s.gx, dz = z - s.gz; let u = dx * c - dz * n, v = dx * n + dz * c; if (k & 1) u = A.near(u, s.step); if (k & 2) v = A.near(v, s.step); return { x: +(s.gx + u * c + v * n).toFixed(4), z: +(s.gz - u * n + v * c).toFixed(4) }; };
 /** Whether props go to the snap grid just now: the switch, and Shift for the other way. */
 A.snaps = e => !!A.set.snap !== !!e?.shiftKey;
 /** Arrows move the selected props, Page Up and Down lift them: 1 m, or a step of the snap grid; with Shift ten times as far, with Ctrl a tenth. */
 A.nudgeSel = (k, e) => {
   const v = { w: [0, 0, -1], s: [0, 0, 1], a: [-1, 0, 0], d: [1, 0, 0], e: [0, 1, 0], q: [0, -1, 0] }[k]; if (A.tool !== 'sel' || !A.sel.size) return false; const n = e.ctrlKey ? .1 : (A.set.snap ? A.set.step : 1) * (e.shiftKey ? 10 : 1);
-  A.edit('Move props', () => { const l = A.selected(), o = l.at(-1), i = v.findIndex(c => c), a = 'xyz'[i], d = A.set.snap && !e.ctrlKey ? A.near(o[a] + v[i] * n, A.set.step) - o[a] : v[i] * n; l.forEach(p => { p[a] += d; if (i === 1) return; const b = A.base(p); p.y += b - (p._b ?? b); p._b = b; }); }); return true;
+  A.edit('Move props', () => { const l = A.selected(), o = l.at(-1), on = A.set.snap && !e.ctrlKey; if (v[1]) { const d = on ? A.near(o.y + v[1] * n, A.set.step) - o.y : v[1] * n; return l.forEach(p => { p.y += d; }); } /* (along the grid's own lines) */ const a = on ? A.set.gturn * M.RAD : 0, c = Math.cos(a), s = Math.sin(a), X = o.x + (v[0] * c + v[2] * s) * n, Z = o.z + (v[2] * c - v[0] * s) * n, to = on ? A.grid(X, Z, v[0] ? 1 : 2) : { x: X, z: Z }, dx = to.x - o.x, dz = to.z - o.z; l.forEach(p => { p.x += dx; p.z += dz; const b = A.base(p); p.y += b - (p._b ?? b); p._b = b; }); }); return true;
 };
 /** Leans a prop the way the ground (or the road) under it slopes. */
 A.lean = p => {
@@ -128,21 +132,21 @@ const through = (c, closed) => { const D = A.D, q = M.curve(c, closed); if (q.le
 A.closeClicks = () => { const c = clicks.get(sig(A.D.pts)); if (!c || c.length < 3) return false; A.edit('Close the loop', () => through(c, true) ? undefined : false); if (A.D.closed) { A.setTool('pts'); A.toast('The loop is closed.'); } return true; };
 A.drawRoad = raw => {
   const D = A.D, o = A.opt; let len = 0; for (let i = 1; i < raw.length; i++) len += Math.hypot(raw[i].x - raw[i - 1].x, raw[i].z - raw[i - 1].z); const lim = D.size / 2 - 42, inside = p => ({ x: clamp(p.x, -lim, lim), z: clamp(p.z, -lim, lim) });
-  const mk = (p, h, w = o.width) => ({ x: p.x, z: p.z, h, w, b: 0, s: { ...M.newSeg(D), ...o.surf, theme: o.surf.theme || D.theme } });
+  const mk = (p, h, w = o.width) => ({ x: p.x, z: p.z, h, w, b: 0, s: { ...M.newSeg(D), ...o.surf, theme: D.theme } });
   if (D.closed) {
     if (len < 15) return; const a = M.nearRoad(A.g, raw[0].x, raw[0].z), b = M.nearRoad(A.g, raw.at(-1).x, raw.at(-1).z); if (a.dist > 30 || b.dist > 30) return A.toast('Start and end your line on the road to replace that part.'); let l = raw, u = a.s, v = b.s, f = mod(v.s - u.s, A.g.L); if (f > A.g.L / 2) { l = raw.slice().reverse(); [u, v] = [v, u]; f = A.g.L - f; }
     const mid = M.fromLine(l.map(inside), false).slice(1, -1), n = D.pts.length, keep = [], drop = i => { const q = mod(A.g.ps[i] - u.s, A.g.L); return q > -1 && q < f + 1; }, h0 = D.pts[0]; const order = [...Array(n).keys()].sort((i, j) => mod(A.g.ps[i] - v.s, A.g.L) - mod(A.g.ps[j] - v.s, A.g.L)).filter(i => !drop(i)); if (order.length + mid.length + 2 > K.MAX_POINTS) return A.toast('That would be more road than the game allows.');
     A.edit('Redraw road', () => { const at = (s, seg) => ({ x: s.x, z: s.z, h: s.h, w: s.w, b: s.b, s: { ...D.pts[s.seg].s } }), m = mid.length + 1; let L = [...order.map(i => D.pts[i]), at(u), ...mid.map((p, i) => ({ ...at(u), ...p, h: M.mix(u.h, v.h, (i + 1) / m), w: M.mix(u.w, v.w, (i + 1) / m), b: 0 })), at(v)]; const z = L.indexOf(h0) >= 0 ? L.indexOf(h0) : L.reduce((k, p, i) => Math.hypot(p.x - h0.x, p.z - h0.z) < Math.hypot(L[k].x - h0.x, L[k].z - h0.z) ? i : k, 0); D.pts = tidy([...L.slice(z), ...L.slice(0, z)], 9); }); return;
   }
   const last = D.pts.at(-1), first = D.pts[0]; let l = len < 6 ? [raw.at(-1)] : raw; l = l.map(inside); const end = l.at(-1);
-  if (len < 6) { const c = D.pts.length ? clicks.get(sig(D.pts)) : []; if (c) { if (c.length > 2 && Math.hypot(end.x - first.x, end.z - first.z) < 28) return A.closeClicks(); if (last && Math.hypot(end.x - last.x, end.z - last.z) < 8) return; A.edit('Draw road', () => through([...c, { ...end, w: o.width, h: o.flat && last ? last.h : null, s: { ...M.newSeg(D), ...o.surf, theme: o.surf.theme || D.theme } }], false) ? undefined : false); return; } }
+  if (len < 6) { const c = D.pts.length ? clicks.get(sig(D.pts)) : []; if (c) { if (c.length > 2 && Math.hypot(end.x - first.x, end.z - first.z) < 28) return A.closeClicks(); if (last && Math.hypot(end.x - last.x, end.z - last.z) < 8) return; A.edit('Draw road', () => through([...c, { ...end, w: o.width, h: o.flat && last ? last.h : null, s: { ...M.newSeg(D), ...o.surf, theme: D.theme } }], false) ? undefined : false); return; } }
   const close = D.pts.length > 3 && first && Math.hypot(end.x - first.x, end.z - first.z) < 28; if (last) l = [last, ...l]; if (close) l = [...l.slice(0, -1), first];
   let q = l.length > 1 ? M.fromLine(l, false) : l; if (last) q = q.slice(1); if (close) q = q.slice(0, -1); if (D.pts.length + q.length > K.MAX_POINTS) return A.toast('The game allows 256 road points. This line is too long.'); const h = o.flat && last ? last.h : null;
   A.edit(close ? 'Close the loop' : 'Draw road', () => { const n0 = D.pts.length; q.forEach((p, i) => D.pts.push(mk(p, close ? M.mix(last.h, first.h, (i + 1) / (q.length + 1)) : h ?? over(p.x, p.z)))); if (!close && h === null) ease(D.pts, n0, false); if (close) { D.closed = true; if (D.pts.length < 4) return false; } }); if (close) { A.setTool('pts'); A.toast('The loop is closed.'); }
 };
 /** Drops points that sit on top of each other. */
 const tidy = (P, d) => P.filter((p, i) => { const q = P[(i + 1) % P.length]; return i === 0 || Math.hypot(p.x - q.x, p.z - q.z) > d || !q.x && !q.z; });
-A.styleSegs = (l, o = A.opt.surf) => { for (const i of l) { const p = A.D.pts[i]; if (p) p.s = { ...p.s, ...o }; } A.touch('road'); };
+A.styleSegs = (l, o = A.opt.surf) => { for (const i of l) { const p = A.D.pts[i]; if (p) p.s = { ...p.s, ...o, theme: A.D.theme }; } A.touch('road'); };
 A.sizeBy = k => { const o = A.opt, f = { sculpt: 'size', paint: 'psize', cover: 'csize' }[A.tool] || 'reach2'; o[f] = f === 'reach2' ? clamp(o[f] * k, 2, 120) : clamp(o[f] * k, .1, 10); A.ui('opts'); A.V.paint(); };
 
 // ---- ground brushes ----
