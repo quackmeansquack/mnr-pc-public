@@ -1,5 +1,5 @@
 // Reads a replay (re/recomp/replay.h says how one is written): what raced, on what track, and every frame of it.
-export const STATE = { here: 0, place: 1, progress: 2, time: 3, last: 4, best: 5, done: 6, flags: 7, steer: 8, gas: 9, lean: 10, spinX: 11, spinY: 12, spinZ: 13, buttons: 14, held: 15, hit: 16 }, NSTATE = 20, NODES = 11, PROP = 13, POSES = ['kart', 'lf', 'rf', 'lb', 'rb', 'driver'];
+export const STATE = { here: 0, place: 1, progress: 2, time: 3, last: 4, best: 5, done: 6, flags: 7, steer: 8, gas: 9, lean: 10, spinX: 11, spinY: 12, spinZ: 13, buttons: 14, held: 15, hit: 16, boost: 17 }, NSTATE = 20, NODES = 11, PROP = 13, POSES = ['kart', 'lf', 'rf', 'lb', 'rb', 'driver'];
 const inflate = async d => new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer());
 const text = new TextDecoder(), KEEP = 10;
 

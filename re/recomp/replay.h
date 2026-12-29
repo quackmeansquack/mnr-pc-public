@@ -27,7 +27,8 @@
  * how far it is from going on as the two before it (an object's first from its place in PROP), zigzag, 7 bits a byte;
  * zeros as 0 and how many more follow.
  * Weapons: number 15 of a racer is what it holds (1 missiles, 2 lightning, 3 sonic, 4 super charge; the level << 4) and whether its
- * shield is up (256), 16 what hit it (the game's stun states, 0 none). ITEM (zlib): for every frame in which something fired is about,
+ * shield is up (256), 16 what hit it (the game's stun states, 0 none), 17 its boost meter: 1 + thousandths of the whole (0: not known), and
+ * what it does (<< 11): 1 boosting, 2 super charge, 3 super charge nearly over. ITEM (zlib): for every frame in which something fired is about,
  * the time and how many, then each: its number, which weapon (rp_items), 1 byte and 2 free, the place (1/4096 m), the turn (1/32767).
  * - KartComponent: shield up +0x2F1, stun state +0x2F4. KartLadderItemManager: level +0x8C, class (a name's id) +0x94.
  * - ItemManager ([[0x147DFFC] + 0x1C]): 124 slots of 0x4C from +0x8C: weapon (its name's id) +4, SimObject +0x10, named "<number>_<weapon>". */
@@ -139,12 +140,22 @@ static struct {
     rp_buf block, items; int nblock; uint32_t t, tstart; double dt, due, top; int64_t ticks; float clock_was, end_clock; double over, going; int ended; uint64_t hashes[RP_MAXR * 4]; int nhash;
 } rp;
 static uint32_t rp_ids[8];   /* class ids, in the order of the enum */
+/* The boost meter, as the game's own race screen reads it (0x7836A0): the component of the type at 0x14F3E90, what is left +432, the whole +424,
+   seconds of super charge left +444. It is being used while the player boosts from it (+420, and not +421: a boost pad) or the shield is up. */
+static uint32_t rp_comp_id(uint32_t obj, uint32_t id);
+static int32_t rp_boost(uint32_t obj, int shield) {
+    uint32_t id = ld_u32(0x14F3E90), c = id ? rp_comp_id(obj, id) : 0; if (!c) return 0;
+    float have = ld_f32(c + 432), all = ld_f32(c + 424), sc = ld_f32(c + 444); if (!(all > .01f && all < 1e6f && have > -1e6f && have < 1e6f)) return 0;
+    float k = have / all; k = k < 0 ? 0 : k > 1 ? 1 : k; int does = ld_u8(c + 420) && !ld_u8(c + 421) || shield ? 1 : sc > 0 && sc < 1e6f ? sc <= 1.f ? 3 : 2 : 0;
+    return 1 + (int32_t)(k * 1000 + .5f) + (does << 11);
+}
 enum { RPI_NODE, RPI_RENDER, RPI_ANIM, RPI_CUSTOM, RPI_STATE, RPI_RACER, RPI_EFFECTS, RPI_ITEMS };
-static uint32_t rp_comp(uint32_t obj, int which) {
-    uint32_t id = rp_ids[which], n, t; if (!rp_ok(obj)) return 0; n = ld_u32(obj + 0x44); t = ld_u32(obj + 0x4C); if (n > 64 || !rp_ok(t)) return 0;
+static uint32_t rp_comp_id(uint32_t obj, uint32_t id) {
+    uint32_t n, t; if (!rp_ok(obj)) return 0; n = ld_u32(obj + 0x44); t = ld_u32(obj + 0x4C); if (n > 64 || !rp_ok(t)) return 0;
     for (uint32_t i = 0; i < n; i++, t += 0x18) for (int k = 0; k < 4; k++) if (ld_u32(t + 8 + 4 * k) == id) { uint32_t c = ld_u32(t); return rp_ok(c) ? c : 0; }
     return 0;
 }
+static uint32_t rp_comp(uint32_t obj, int which) { return rp_comp_id(obj, rp_ids[which]); }
 static inline int32_t rp_q(float v, float k) {   /* (lrintf is a call into the library) */
     v *= k; if (!(v < 2e9f && v > -2e9f)) return v > 0 ? 2000000000 : v < 0 ? -2000000000 : 0;
 #if defined(__x86_64__) || defined(_M_X64)
@@ -487,7 +498,7 @@ static void rp_frame(void) {
             if (ld_u8(in + 0x38)) bits |= 1u << 24;
             o[14] = (int32_t)bits;
             if (r->type != 1) ni_read(r->kart, o);
-            o[15] = rp_held(r); uint32_t hit = ld_u32(r->kart + 0x2F4); o[16] = hit < 17 ? (int32_t)hit : 0;
+            o[15] = rp_held(r); uint32_t hit = ld_u32(r->kart + 0x2F4); o[16] = hit < 17 ? (int32_t)hit : 0; o[17] = rp_boost(r->obj, ld_u8(r->kart + 0x2F1));
         }
         int at = RP_STATE;
         for (int i = 0; i < RP_NODES; i++, at += 8) rp_node(o + at, was + at, r->node[i], i ? r->node[0] : 0);
