@@ -3,6 +3,7 @@ import * as K from './track.js';
 import { layPieces, layLanes, Pieces } from './road.js';
 import { Ground, Brushes, Cuts, bend } from './ground.js';
 import { hashU, view } from './pack.js';
+import * as W from './ways.js';
 
 export const RAD = Math.PI / 180, STEP = K.STEP;
 const { hypot, abs, max, min, round, sin, cos, atan2, PI } = Math, clamp = (v, a, b) => v < a ? a : v > b ? b : v, mod = (a, b) => (a % b + b) % b;
@@ -21,14 +22,16 @@ export function fromTrack(t, pieces, info = {}) {
     D.pts.push({ x: c[0], z: -c[1], h: c[2], w, b: bank, raw: { off, w, b: bank, at: c, lanes: L.map(l => l[i]) } });
   }
   const by = new Map(); for (const q of t.road.pieces) { const i = round(q.at / STEP); if (q.path || i >= n) continue; (by.get(i) || by.set(i, []).get(i)).push(q); }
-  for (let i = 0; i < n; i++) {
-    const s = { theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'H', right: 'H' }, l = by.get(i) || [], own = l.some(q => pieces.byId.get(q.part)?.theme === D.theme);
-    for (const q of l) { const p = pieces.byId.get(q.part); if (!p || own && strange(p.theme, D.theme)) continue; const ty = p.types.join(); s.theme = p.theme;
+  const look = l => {
+    const s = { theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'H', right: 'H' }, own = l.some(q => pieces.byId.get(q.part)?.theme === D.theme);
+    for (const q of l) { const p = pieces.byId.get(q.part); if (!p || q.flags & (W.SPLIT | W.MERGE) || own && strange(p.theme, D.theme)) continue; const ty = p.types.join(); s.theme = p.theme;
       if (/TUNNEL/.test(ty)) { s.tunnel = true; s.bridge = p.style; } else if (/BRIDGE/.test(ty)) s.bridge = p.style; else if (/OUTER|INNER|WALLRIDE/.test(ty)) s[q.flags & 1 ? 'right' : 'left'] = p.fence || 'H'; else s.style = p.style; }
-    D.pts[i].s = s; D.pts[i].pieces = l;
-  }
-  for (let i = 0; i < n; i++) D.pts[i].key = segKey(D.pts, i);
-  D.paths = t.road.pieces.filter(q => q.path || round(q.at / STEP) >= n); D.alts = t.alts; D.count = n;
+    return s;
+  };
+  for (let i = 0; i < n; i++) { const l = by.get(i) || []; D.pts[i].s = look(l); D.pts[i].pieces = l; }
+  D.paths = t.road.pieces.filter(q => q.path || round(q.at / STEP) >= n); D.count = n; W.fromTrack(t, D, look);
+  const z = W.zones(D); for (const [i, l] of z) for (const f of l) { const k = f.right ? 'right' : 'left'; D.pts[i].s[k] = D.pts[f.merge ? f.w.ib % n : mod(f.w.ia - 1, n)].s[k]; } // (no fence there: it goes on where the branch is taken away)
+  for (let i = 0; i < n; i++) D.pts[i].key = segKey(D.pts, i) + W.zoneKey(z.get(i));
   D.stored = t.strokes; const order = new Map(t.strokeList.map((u, i) => [u, i])); D.strokes = t.strokes.slice().sort((a, b) => (order.get(a.uid) ?? 1e9) - (order.get(b.uid) ?? 1e9));
   D.props = t.props.map(p => ({ r: p, uid: p.uid, type: p.type, x: p.pos[0], y: p.pos[2], z: -p.pos[1], rot: p.turn / RAD, tx: p.tilt[0] / RAD, tz: p.tilt[1] / RAD, s: p.size, flags: p.flags, snap: p.snap, values: p.values, links: p.links, owner: p.owner, on: '' }));
   D.t = t; takeGate(D); return D;
@@ -38,7 +41,7 @@ const strange = (t, theme) => t > 0 && t < 8 && t !== theme;
 /** Puts the whole road into the track's theme, keeping the styles, bridges and fences that theme has. Where there is road of both, the part the game leaves out goes. Returns how many parts changed. */
 export function ownRoad(D, P) {
   const T = D.theme, odd = q => strange(P.byId.get(q.part)?.theme, T), both = D.pts.filter(p => p.pieces?.some(odd) && !p.pieces.every(odd)), has = (k, st) => P.find(T, k, st).length > 0; let n = 0;
-  for (const p of D.pts) if (strange(p.s.theme, T)) { const s = p.s, k = s.tunnel ? 'TUNNEL' : 'BRIDGE', bridge = !s.bridge || has(k, s.bridge) ? s.bridge : [6, 5, 7, 8, 9, 1, 2, 3, 4].find(x => has(k, x)) || 0; p.s = { ...s, theme: T, style: has('ROAD', s.style) ? s.style : 1, bridge, tunnel: !!bridge && s.tunnel }; n++; }
+  for (const p of [...D.pts, ...D.ways.flatMap(w => w.pts.filter(p => p.s))]) if (strange(p.s.theme, T)) { const s = p.s, k = s.tunnel ? 'TUNNEL' : 'BRIDGE', bridge = !s.bridge || has(k, s.bridge) ? s.bridge : [6, 5, 7, 8, 9, 1, 2, 3, 4].find(x => has(k, x)) || 0; p.s = { ...s, theme: T, style: has('ROAD', s.style) ? s.style : 1, bridge, tunnel: !!bridge && s.tunnel }; n++; }
   if (both.length > D.pts.length / 2) { for (const p of both) p.pieces = p.pieces.filter(q => !odd(q)); D.paths = D.paths.filter(q => !odd(q)); D.fewer = true; n += both.length; } // (a few such pieces are in some of the game's own tracks and stay)
   return n;
 }
@@ -46,7 +49,7 @@ const segKey = (P, i) => { const n = P.length, f = q => { const s = q.s; return 
 
 export function newDoc(name, theme, size) {
   const t = K.blankTrack(name, theme, size / 2);
-  return { name, about: '', tags: [], id: 0, size, closed: false, pts: [], pic: null, world: { ...t.world }, theme, themes: [theme], paths: [], alts: [], count: 0, strokes: [], stored: [], props: [], t };
+  return { name, about: '', tags: [], id: 0, size, closed: false, pts: [], pic: null, world: { ...t.world }, theme, themes: [theme], paths: [], alts: [], ways: [], count: 0, strokes: [], stored: [], props: [], t };
 }
 export const newSeg = D => ({ theme: D.theme, style: 1, bridge: 0, tunnel: false, left: 'A', right: 'A' });
 
@@ -68,21 +71,40 @@ export function lanes(D) {
 
 // ---- worked out from the points: samples along the road, for drawing, driving and measuring ----
 export function compute(D) {
-  const P = D.pts, n = P.length, S = [], pi = [], segs = n < 2 ? 0 : D.closed ? n : n - 1; let La = null, Ta = null;
+  W.tag(D); const P = D.pts, n = P.length, segs = n < 2 ? 0 : D.closed ? n : n - 1; let La = null, Ta = null;
   if (n > 1) { if (D.closed) { La = lanes(D); Ta = La.map(K.tangents); } else { const e = (a, b) => ({ ...a, raw: null, x: 2 * a.x - b.x, z: 2 * a.z - b.z, h: a.h }), Q = [e(P[0], P[1]), ...P, e(P[n - 1], P[n - 2])], L = lanes({ ...D, pts: Q }), T = L.map(K.tangents); La = L.map(l => l.slice(1, n + 1)); Ta = T.map(l => l.slice(1, n + 1)); } }
-  const at = (l, i, t, d) => { const j = i + 1, a = La[l][i], b = La[l][j], u = Ta[l][i], v = Ta[l][j], t2 = t * t, t3 = t2 * t; return d ? [0, 1, 2].map(k => (6 * t2 - 6 * t) * (a[k] - b[k]) + (3 * t2 - 4 * t + 1) * u[k] + (3 * t2 - 2 * t) * v[k]) : [0, 1, 2].map(k => (2 * t3 - 3 * t2 + 1) * a[k] + (t3 - 2 * t2 + t) * u[k] + (3 * t2 - 2 * t3) * b[k] + (t3 - t2) * v[k]); };
+  const g = run(La, Ta, segs, D.closed, n === 1 && P[0]); g.d = D; g.ways = D.closed && n > 4 ? D.ways.map((w, j) => W.build(w, j, D, g, run)) : []; W.judge(D, g); return g;
+}
+/** Samples along a road from its lanes: the lap, or a way beside it. */
+function run(La, Ta, segs, closed, alone) {
+  const S = [], pi = [], n = segs ? segs + (closed ? 0 : 1) : alone ? 1 : 0; const at = (l, i, t, d) => { const j = i + 1, a = La[l][i], b = La[l][j], u = Ta[l][i], v = Ta[l][j], t2 = t * t, t3 = t2 * t; return d ? [0, 1, 2].map(k => (6 * t2 - 6 * t) * (a[k] - b[k]) + (3 * t2 - 4 * t + 1) * u[k] + (3 * t2 - 2 * t) * v[k]) : [0, 1, 2].map(k => (2 * t3 - 3 * t2 + 1) * a[k] + (t3 - 2 * t2 + t) * u[k] + (3 * t2 - 2 * t3) * b[k] + (t3 - t2) * v[k]); };
   for (let i = 0; i < segs; i++) { const l = hypot(La[0][i + 1][0] - La[0][i][0], La[0][i + 1][1] - La[0][i][1]), m = max(2, round(l / 5)); pi[i] = S.length;
     for (let q = 0; q < m; q++) S.push(sample(i, q / m)); }
   function sample(i, t) { const c = at(0, i, t), r = at(1, i, t), l = at(2, i, t), d = at(0, i, t, 1), m = hypot(d[0], d[1]) || 1, w = hypot(r[0] - l[0], r[1] - l[1], r[2] - l[2]);
     return { seg: i, t, x: c[0], z: -c[1], h: c[2], w, b: -atan2(r[2] - l[2], hypot(r[0] - l[0], r[1] - l[1])) / RAD, tx: d[0] / m, tz: -d[1] / m, g: d[2] / m }; }
-  if (n && !D.closed) { pi[n - 1] = S.length; S.push(n > 1 ? { ...sample(n - 2, 1), seg: n - 2 } : { seg: 0, t: 0, x: P[0].x, z: P[0].z, h: P[0].h, w: P[0].w, b: P[0].b, tx: 1, tz: 0, g: 0 }); }
-  const M = S.length, wrap = i => D.closed ? mod(i, M) : clamp(i, 0, M - 1); let L = 0;
-  for (let i = 0; i < M; i++) { S[i].i = i; S[i].s = L; const b = S[wrap(i + 1)]; S[i].d = i < M - 1 || D.closed ? hypot(b.x - S[i].x, b.z - S[i].z) : 0; L += S[i].d; }
+  if (n && !closed) { pi[n - 1] = S.length; S.push(n > 1 ? { ...sample(n - 2, 1), seg: n - 2 } : { seg: 0, t: 0, x: alone.x, z: alone.z, h: alone.h, w: alone.w, b: alone.b, tx: 1, tz: 0, g: 0 }); }
+  const M = S.length, wrap = i => closed ? mod(i, M) : clamp(i, 0, M - 1); let L = 0;
+  for (let i = 0; i < M; i++) { S[i].i = i; S[i].s = L; const b = S[wrap(i + 1)]; S[i].d = i < M - 1 || closed ? hypot(b.x - S[i].x, b.z - S[i].z) : 0; L += S[i].d; }
   let time = 0; for (let i = 0; i < M; i++) { const a = S[wrap(i - 2)], b = S[wrap(i + 2)]; let da = atan2(b.tz, b.tx) - atan2(a.tz, a.tx); da = mod(da + PI, 2 * PI) - PI; S[i].k = da / (a.d + S[wrap(i - 1)].d + S[i].d + S[wrap(i + 1)].d || 1); }
   for (let i = 0; i < M; i++) { let k = 0; for (let j = -2; j < 3; j++) k += S[wrap(i + j)].k; S[i].ks = k / 5; time += S[i].d / min(33, Math.sqrt(17 / (abs(S[i].ks) + 1e-4))); }
   /** The road's own surface: part i of the road, t of the way along it (0 to 1), off metres to the right. The same bend the road's pieces get. */
   const on = (i, t, off) => { const c = at(0, i, t), e = at(off >= 0 ? 1 : 2, i, t), f = abs(off) / (hypot(e[0] - c[0], e[1] - c[1], e[2] - c[2]) || 1); return [c[0] + (e[0] - c[0]) * f, c[2] + (e[2] - c[2]) * f, -(c[1] + (e[1] - c[1]) * f)]; };
-  return { S, M, L, time, pi, ps: pi.map(i => S[i] ? S[i].s : 0), wrap, lanes: La, tangents: Ta, segs, on, d: D };
+  let box = [1e9, 1e9, -1e9, -1e9]; for (const s of S) { const r = s.w / 2 + 1; box = [min(box[0], s.x - r), min(box[1], s.z - r), max(box[2], s.x + r), max(box[3], s.z + r)]; }
+  return { S, M, L, time, pi, ps: pi.map(i => S[i] ? S[i].s : 0), wrap, lanes: La, tangents: Ta, segs, on, box };
+}
+/** Works out one way again after its points were moved. */
+export const rebuild = (D, g, j) => { g.ways[j] = W.build(D.ways[j], j, D, g, run); };
+/** The branches of a track worked out, without the trails. */
+export const branches = g => (g.ways || []).filter(y => y.branch);
+/** The nearest road, on the lap or on a branch (way: which). */
+export function nearAny(g, x, z, trails) { let b = nearRoad(g, x, z); for (const y of trails ? g.ways || [] : branches(g)) { const r = nearRoad(y, x, z); if (r && (!b || r.dist < b.dist)) b = { ...r, way: y }; } return b; }
+/** What stands under a place where the ground is y high: the ground, or the road above it. open(): whether the ground is cut open there. */
+export function onRoad(g, x, z, y, open) {
+  for (const q of g.ways?.length ? [g, ...branches(g)] : [g]) {
+    if (q.M < 3 || q !== g && (x < q.box[0] || z < q.box[1] || x > q.box[2] || z > q.box[3])) continue; const r = nearRoad(q, x, z); if (!(r && r.dist < r.s.w / 2 + .5 && abs(r.off) <= r.s.w / 2 + .5)) continue;
+    const s = (q.branch ? q.w.pts[r.s.pt] : g.d.pts[r.s.seg])?.s, h = roadY(r.s, r.off); if (s && s.tunnel && open(y)) y = h; else if (s && s.bridge && !s.tunnel ? true : h > y - 3) y = max(y, h);
+  }
+  return y;
 }
 export function nearRoad(g, x, z) { let b = null, q = 1e18; for (const s of g.S) { const e = (s.x - x) ** 2 + (s.z - z) ** 2; if (e < q) { q = e; b = s; } } if (!b) return null; return { s: b, dist: Math.sqrt(q), off: -(x - b.x) * b.tz + (z - b.z) * b.tx }; }
 export const roadY = (s, off) => s.h - off * Math.tan(s.b * RAD);
@@ -92,19 +114,30 @@ export const heading = s => atan2(s.tz, -s.tx) / RAD - 90;
 export const along = (k, s, back) => /^PROP_AI_(BoostPad(Directional)?DecalPlacer|Launcher(_Wide)?|Ramp(Thin|Wide)(Boost)?)$/.test(k?.part.name) ? heading(s) - 90 : heading(s) + (back ? 180 : 0);
 
 // ---- pieces ----
-/** One list of the game's road pieces per point. */
+/** One list of the game's road pieces per point. ways: the same for each branch, per part of it. */
 export function pieces(D, g, P, warn) {
-  const n = D.pts.length; if (n < 2) return []; const T = g.tangents[0], curve = i => { const a = T[i], b = T[(i + 1) % T.length], c = a[0] * b[1] - a[1] * b[0]; return abs(c) > 60 ? c : 0; };
-  const out = Array.from({ length: n }, () => []), over = crossings(g); let laid = null;
-  for (let i = 0; i < g.segs; i++) { const p = D.pts[i]; if (p.pieces && p.key === segKey(D.pts, i)) { out[i] = p.pieces; if (D.repair && p.s.bridge && p.pieces.some(q => P.byId.get(q.part)?.support) && over(i)) out[i] = p.pieces.map(q => { const a = P.byId.get(q.part), b = a && P.plain(a); return b && b !== a ? { ...q, part: b.id } : q; }); continue; }
-    if (!laid) { laid = Array.from({ length: n }, () => []); for (const q of layPieces(P, D.pts.map(p => p.s), curve, warn, over)) laid[round(q.at / STEP)].push(q); } out[i] = laid[i]; }
+  const n = D.pts.length; if (n < 2) return Object.assign([], { ways: [] }); const bent = T => i => { const a = T[i], b = T[(i + 1) % T.length], c = a[0] * b[1] - a[1] * b[0]; return abs(c) > 60 ? c : 0; }, curve = bent(g.tangents[0]);
+  const out = Array.from({ length: n }, () => []), over = crossings(g), z = g.ways.length ? W.zones(D) : new Map(); let laid = null; out.ways = g.ways.map(y => y.branch ? branch(y) : []);
+  function branch(y) {
+    const p = y.w.pts, m = p.length, own = Array.from({ length: y.N - 1 }, () => []), at = i => clamp(i - 2, 0, m - 2); let l = null; for (let i = 2; i < y.N - 3; i++) { const q = p[i - 2]; if (q.pieces && q.key === W.key(p, i - 2)) { own[i] = q.pieces; continue; }
+      if (!l) { l = own.map(() => []); const x = crossings(g, y); for (const r of layPieces(P, own.map((_, k) => p[at(k)].s), bent(y.all.tangents[0]), warn, k => x(k - 1))) l[round(r.at / STEP)].push({ ...r, path: y.w.n }); } own[i] = l[i]; } return own;
+  }
+  for (let i = 0; i < g.segs; i++) { const p = D.pts[i]; if (p.pieces && p.key === segKey(D.pts, i) + W.zoneKey(z.get(i))) { out[i] = p.pieces; if (D.repair && p.s.bridge && p.pieces.some(q => P.byId.get(q.part)?.support) && over(i)) out[i] = p.pieces.map(q => { const a = P.byId.get(q.part), b = a && P.plain(a); return b && b !== a ? { ...q, part: b.id } : q; }); continue; }
+    if (!laid) { laid = Array.from({ length: n }, () => []); for (const q of layPieces(P, D.pts.map(p => p.s), curve, warn, over)) laid[round(q.at / STEP)].push(q); } out[i] = W.fork(P, laid[i], z.get(i), p.s, i, warn); }
   return out;
 }
+/** The roads to lay: the lap, then the branches. Each with its lanes and its pieces per part. */
+export const strips = (g, list) => [{ lanes: g.lanes, tangents: g.tangents, segs: g.segs, closed: g.d.closed, list, way: null }, ...(g.ways || []).filter(y => y.branch).map(y => ({ ...y.all, segs: y.N - 1, closed: false, list: list.ways[y.j], way: y }))];
+/** How piece q on part i of a strip is bent: (pos, out, ref) => out. Null for a split or merge piece without a branch, which the game leaves out too. */
+export function shape(g, s, q, i) {
+  if (!s.way && q.flags & (W.SPLIT | W.MERGE)) { const y = W.forkWay(g, q, i); return y ? (pos, out, ref) => W.bendFork(bend, pos, s, i, y.all, !!(q.flags & W.MERGE), out, !!(q.flags & 1), ref) : null; }
+  return (pos, out) => bend(pos, s.lanes, s.tangents, i, out, !!(q.flags & 1));
+}
 /** Whether a part of the road passes over another part: supports would stand on the road below. */
-function crossings(g) {
-  const by = new Map(); return i => {
-    let r = by.get(i); if (r !== undefined) return r; r = false; const from = g.pi[i], to = i + 1 < g.pi.length ? g.pi[i + 1] : g.M;
-    for (let k = from; k <= to && !r; k++) { const a = g.S[g.wrap(k)]; for (const b of g.S) { const e = abs(b.seg - i); if (min(e, g.segs - e) < 3 && (g.d.closed || e < 3) || a.h - b.h < 3) continue; const w = (a.w + b.w) / 2 + 3, x = a.x - b.x, z = a.z - b.z; if (x * x + z * z < w * w) { r = true; break; } } }
+function crossings(g, me = g) {
+  const by = new Map(), roads = [g, ...branches(g)]; return i => {
+    let r = by.get(i); if (r !== undefined) return r; r = false; const from = me.pi[i], to = i + 1 < me.pi.length ? me.pi[i + 1] : me.M;
+    for (let k = from; k <= to && !r; k++) { const a = me.S[me.wrap(k)]; for (const q of roads) for (const b of q.S) { const e = abs(b.seg - i); if (q === me && (min(e, me.segs - e) < 3 && (me === g && g.d.closed || e < 3)) || a.h - b.h < 3) continue; const w = (a.w + b.w) / 2 + 3, x = a.x - b.x, z = a.z - b.z; if (x * x + z * z < w * w) { r = true; break; } } }
     by.set(i, r); return r;
   };
 }
@@ -143,11 +176,11 @@ export class Land {
     (this.bare ||= new Float32Array(H.length)).set(H); H.set(this.base); for (const p of this.pads) this.g.dab(p.b, p.x, p.y, p.z, p.size, p.turn); this.lay(g, list, P);
   }
   lay(g, list, P) {
-    if (g.segs) list.forEach((l, i) => { if (i < g.segs) for (const q of l) { const p = P.byId.get(q.part); if (p) for (const b of this.br.of(p.id)) this.g.mesh(bend(b.pos, g.lanes, g.tangents, i, undefined, !!(q.flags & 1)), b.index, b.blend, null, null, this.g.masked(b)); } });
+    if (g.segs) for (const s of strips(g, list)) s.list.forEach((l, i) => { if (i < s.segs) for (const q of l) { const p = P.byId.get(q.part), put = p && shape(g, s, q, i); if (put) for (const b of this.br.of(p.id)) this.g.mesh(put(b.pos), b.index, b.blend, null, null, this.g.masked(b)); } });
     this.g.soften();
   }
   /** The holes tunnels make. Returns the part of their map that changed, or null. */
-  holes(D, g, list, P) { const l = []; if (g.segs) list.forEach((q, i) => { if (i < g.segs) for (const r of q) if (P.byId.has(r.part)) for (const mesh of this.br.cuts(r.part)) l.push({ mesh, i }); }); return this.cuts.set(l, g.lanes || [], g.tangents, g.segs, D.closed); }
+  holes(D, g, list, P) { const l = []; if (g.segs) for (const s of strips(g, list)) s.list.forEach((q, i) => { if (i < s.segs) for (const r of q) if (P.byId.has(r.part)) for (const mesh of this.br.cuts(r.part)) l.push({ mesh, i, s }); }); return this.cuts.set(l); }
   at(x, z) { return this.g.at(x, -z); }
   /** The height there if no prop had levelled the ground. */
   under(x, z) { const g = this.g, H = g.H; if (!this.bare) return this.at(x, z); g.H = this.bare; const y = g.at(x, -z); g.H = H; return y; }
@@ -173,11 +206,11 @@ function surface(q) {
  */
 export function buried(g, list, P, land) {
   const out = [], at = new Float32Array(3);
-  for (let i = 0; i < g.segs; i++) {
-    let n = 0, high = 0, X = 0, Y = 0, Z = 0;
-    for (const r of list[i] || []) { const q = P.byId.get(r.part); if (!q || q.style === 9 || q.to === 9 || !q.types.some(t => /^(ROAD|START_?LINE|BRIDGE|BRIDGE_START|BRIDGE_END)$/.test(t))) continue; const top = surface(q), dirt = q.src?.meshes.some(m => m.material === 'paint'), least = dirt ? .8 : .15; if (!top) continue; // (a dirt road is the ground itself: only what blocks it counts)
-      for (let c = 0; c < SPOTS; c++) { if (isNaN(top[c])) continue; at[0] = spotX(c); at[1] = spotT(c); at[2] = top[c]; bend(at, g.lanes, g.tangents, i, at, !!(r.flags & 1)); const y = land.g.at(at[0], at[1]), up = y - at[2]; if (up < least || up > 25 || land.cuts.open(at[0], at[1], y)) continue; n++; if (up > high) { high = up; X = at[0]; Y = y; Z = -at[1]; } } }
-    if (n < 3 || high < .25) continue; const l = out.at(-1); if (l && i - l.to < 2) { l.to = i; if (high > l.high) Object.assign(l, { high, x: X, y: Y, z: Z, s: g.ps[i] + 10 }); } else out.push({ from: i, to: i, high, x: X, y: Y, z: Z, s: g.ps[i] + 10 });
+  if (g.segs) for (const S of strips(g, list)) for (let i = 0; i < S.segs; i++) {
+    let n = 0, high = 0, X = 0, Y = 0, Z = 0; const s = S.way ? S.way.ps[max(0, i - 2)] || 0 : g.ps[i], way = S.way;
+    for (const r of S.list[i] || []) { const q = P.byId.get(r.part); if (!q || q.style === 9 || q.to === 9 || !q.types.some(t => /^(ROAD|START_?LINE|BRIDGE|BRIDGE_START|BRIDGE_END)$/.test(t))) continue; const top = surface(q), dirt = q.src?.meshes.some(m => m.material === 'paint'), least = dirt ? .8 : .15; if (!top) continue; // (a dirt road is the ground itself: only what blocks it counts)
+      for (let c = 0; c < SPOTS; c++) { if (isNaN(top[c])) continue; at[0] = spotX(c); at[1] = spotT(c); at[2] = top[c]; bend(at, S.lanes, S.tangents, i, at, !!(r.flags & 1)); const y = land.g.at(at[0], at[1]), up = y - at[2]; if (up < least || up > 25 || land.cuts.open(at[0], at[1], y)) continue; n++; if (up > high) { high = up; X = at[0]; Y = y; Z = -at[1]; } } }
+    if (n < 3 || high < .25) continue; const l = out.at(-1); if (l && l.way === way && i - l.to < 2) { l.to = i; if (high > l.high) Object.assign(l, { high, x: X, y: Y, z: Z, s: s + 10 }); } else out.push({ from: i, to: i, high, x: X, y: Y, z: Z, s: s + 10, way });
   }
   return out;
 }
@@ -232,16 +265,17 @@ export function copyProp(D, p) { const r = K.copyProp(p.r, K.ids(D.t)); return {
 export const newStroke = (D, brush, o) => ({ changed: true, ...K.strokeName(K.ids(D.t)), brush, pos: [0, 0, 0], size: 1, turn: 0, tilt: [0, 0], mode: 0, power: 0, dabs: [], ...o });
 
 // ---- back to a track file ----
-export function toTrack(D, g, P, warn) {
+export function toTrack(D, g, P, warn, id = D.id) {
   const t = D.t, r = t.road, L = g.lanes, T = g.tangents, n = D.pts.length; if (!D.closed || n < 3) throw new Error('The loop has to be closed first.');
   const same = L[0].length === r.lanes[0].length && L.every((l, i) => l.every((p, j) => p === r.lanes[i][j] || p.every((v, k) => Math.fround(v) === Math.fround(r.lanes[i][j][k]))));
-  const list = pieces(D, g, P, warn), flat = []; list.forEach((l, i) => l.forEach(q => flat.push(q.at === i * STEP ? q : { ...q, at: i * STEP })));
-  const old = r.pieces.filter(q => !q.path && round(q.at / STEP) < D.count), samePieces = old.length === flat.length && old.every((q, i) => q === flat[i] || q.part === flat[i].part && q.at === flat[i].at && q.flags === flat[i].flags) || (!D.fewer && n === D.count && list.every((l, i) => l === D.pts[i].pieces));
+  const list = pieces(D, g, P, warn), flat = [], lay = (l, i) => l.forEach(q => flat.push(q.at === i * STEP ? q : { ...q, at: i * STEP })); list.forEach(lay); const lap = flat.length; list.ways.forEach(l => l.forEach(lay)); const more = flat.slice(lap), before = new Set(r.pieces);
+  const old = r.pieces.filter(q => !q.path && round(q.at / STEP) < D.count), samePieces = (old.length === lap && old.every((q, i) => q === flat[i] || q.part === flat[i].part && q.at === flat[i].at && q.flags === flat[i].flags) || (!D.fewer && n === D.count && list.every((l, i) => l === D.pts[i].pieces))) && more.every(q => before.has(q)) && old.length + more.length + D.paths.length === r.pieces.length;
   let road = r; if (!same || !samePieces || D.theme !== r.theme) road = { ...r, theme: D.theme, lanes: L, tangents: T, pieces: samePieces ? r.pieces : [...flat, ...D.paths], changed: true };
   const gate = placeGate(D, g) || D.gate, all = D.props.slice(); if (gate) all.splice(min(gate.index, all.length), 0, gate);
   const props = all.map(p => { const f = (now, was) => abs(now - was) < 1e-4 ? was : now, q = p.r; Object.assign(q, { pos: [f(p.x, q.pos[0]), f(-p.z, q.pos[1]), f(p.y, q.pos[2])], size: f(p.s, q.size), turn: f(p.rot * RAD, q.turn), tilt: [f(p.tx * RAD, q.tilt[0]), f(p.tz * RAD, q.tilt[1])], flags: p.flags, snap: p.snap, values: { ...p.values }, links: p.links.map(l => ({ ...l })) }); return q; });
   const world = { ...D.world, themes: D.themes.slice(), raw: t.world.raw, min: D.size > 1500 === abs(t.world.min[0]) > 600 ? t.world.min : [-D.size / 2, -D.size / 2, t.world.min[2]] };
   const now = new Set(D.strokes), was = new Set(D.stored); // stored in the file's own order, new ones last
-  return { ...t, road, alts: D.alts, props, strokes: [...D.stored.filter(s => now.has(s)), ...D.strokes.filter(s => !was.has(s))], world };
+  const name = (id >>> 0).toString(16).padStart(8, '0') + '_' + (D.name.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20) || 'TRACK');
+  return { ...t, road, alts: W.toAlts(D, g, t, same, name), props, strokes: [...D.stored.filter(s => now.has(s)), ...D.strokes.filter(s => !was.has(s))], world };
 }
-export { Pieces, Brushes, clamp, mod, smooth, mix, hashU };
+export { Pieces, Brushes, clamp, mod, smooth, mix, hashU, W };

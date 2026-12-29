@@ -1,7 +1,7 @@
 // What the track editor and the replay viewer share: the launcher's colours, the sky, and a track put together for looking at.
 import { matrix } from './gl.js';
 import * as M from './doc.js';
-const { max, abs } = Math, clamp = M.clamp;
+const clamp = M.clamp;
 
 /** The launcher's themes: name, whether it is a light one, colours. */
 export const LAUNCHER = [['Pit lane', 0, '#1f1f21 #19191b #2a2a2d #3a3a3e #f3f1ec #a9a6a0 #f59a00 #2b1800 #ffc94a'], ['Checkered red', 0, '#1b1a1e #151418 #26252a #38363d #f5f4f7 #a3a0aa #e0352b #ffffff #ff5a4f'], ['Boost', 0, '#181c18 #131613 #232823 #343b34 #eef3ec #9ca79a #7cc243 #142406 #96d95d'], ['Kart park night', 0, '#141c30 #101727 #1d2840 #2c3a57 #eef2fa #9aa6bf #ffb300 #2a1c00 #ffc845'], ['Studio light', 1, '#f5f0e7 #ece5d8 #ffffff #ddd3c2 #2b2118 #7a6c5c #e87500 #ffffff #c96500']];
@@ -27,5 +27,5 @@ export class World {
   painted() { const gate = M.placeGate(this.D, this.g); this.scene.painted(gate ? [...this.D.props, gate] : this.D.props); }
   pads() { const l = [], m = new Float32Array(12); for (const p of this.D.props) { const k = this.game.kind(p.type); if (!k || !k.pieces.some(q => q.pin && q.pad)) continue; for (const q of k.pieces) { const b = q.pin && q.pad && this.game.brushes.get(M.hashU(q.pin)); if (!b) continue; matrix(m, 0, p, p.y, k.group ? q : null); l.push({ b, x: m[3], y: -m[11], z: m[7], size: q.pad * Math.hypot(m[0], m[4], m[8]), turn: Math.atan2(-m[8], m[0]) }); } } return l; }
   /** What stands under a place: the ground, or the road above it. */
-  floor = (x, z) => { let y = this.land.at(x, z); const g = this.g; if (g.M > 2) { const r = M.nearRoad(g, x, z); if (r && r.dist < r.s.w / 2 + .5 && abs(r.off) <= r.s.w / 2 + .5) { const s = this.D.pts[r.s.seg]?.s, q = M.roadY(r.s, r.off); if (s && s.tunnel && this.land.open(x, z, y)) y = q; else if (s && s.bridge && !s.tunnel ? true : q > y - 3) y = max(y, q); } } return y; };
+  floor = (x, z) => { const y = this.land.at(x, z); return M.onRoad(this.g, x, z, y, h => this.land.open(x, z, h)); };
 }

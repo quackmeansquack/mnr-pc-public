@@ -182,6 +182,11 @@ a59e0c prehook_game_printf pre
 398838 750:1500:studio_animated imm
 3991ac 750:1500:studio_animated imm
 393968 hook_studio_budget native
+# ... and its road: 7500 m with the branches instead of 2500, 5000 of it for the lap (host.c, hook_road_*)
+40f040 hook_road_meter native
+40f218 hook_road_meter_done native
+3fa73c hook_road_left native
+3fc1ac hook_branch_begin native
 # Theme Select: the Map Size row (its list is committed through 6b2e20, prehook_rs_list_commit)
 7aaf34 hook_theme_selected native
 # two map sizes (host.c, BIG_MAP)

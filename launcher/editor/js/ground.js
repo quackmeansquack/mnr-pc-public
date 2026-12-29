@@ -98,12 +98,12 @@ export class Ground {
 /** Where tunnels open the ground: for every square metre the heights between which there is none. */
 export class Cuts {
   constructor(half) { this.half = half; this.w = 2 * half; this.R = null; this.key = ''; this.box = null; }
-  /** list: [{ mesh, i }] with the road piece each shape belongs to. Returns the part of the map that changed, or null. */
-  set(list, lanes, tan, segs, closed) {
-    const near = new Set(list.flatMap(q => [q.i - 1, q.i, q.i + 1, q.i + 2])), key = list.map(q => q.i).join() + '|' + [...near].map(i => { const j = closed ? (i + segs) % segs : Math.min(segs, Math.max(0, i)); return lanes.map(l => l[j]).join(); }).join(';');
+  /** list: [{ mesh, i, s }] with the road and the piece of it each shape belongs to. Returns the part of the map that changed, or null. */
+  set(list) {
+    const seen = new Map(), near = []; for (const { i, s } of list) for (let k = i - 1; k < i + 3; k++) { const j = s.closed ? (k + s.segs) % s.segs : Math.min(s.segs, Math.max(0, k)), l = seen.get(s) || seen.set(s, new Set()).get(s); if (!l.has(j)) { l.add(j); near.push(s.lanes.map(l => l[j]).join()); } } const key = list.map(q => q.i).join() + '|' + near.join(';');
     if (key === this.key) return null; this.key = key; if (!list.length && !this.R) return null; const { half, w } = this, R = this.R ||= new Float32Array(2 * w * w).fill(0), was = this.box, b = [w, w, -1, -1];
     if (was) for (let y = was[1]; y <= was[3]; y++) R.fill(0, 2 * (y * w + was[0]), 2 * (y * w + was[2] + 1));
-    for (const { mesh, i } of list) {
+    for (const { mesh, i, s: { lanes, tangents: tan, segs, closed } } of list) {
       // these shapes reach into the pieces before and after
       const P = new Float32Array(mesh.pos.length), one = new Float32Array(3);
       for (let k = 0; k < P.length; k += 3) { const at = i + mesh.pos[k + 1] / 20; let j = Math.floor(at + 1e-6); if (!closed) j = Math.min(segs - 1, Math.max(0, j)); one[0] = mesh.pos[k]; one[1] = (at - j) * 20; one[2] = mesh.pos[k + 2]; bend(one, lanes, tan, closed ? (j + segs) % segs : j, one); P.set(one, k); }

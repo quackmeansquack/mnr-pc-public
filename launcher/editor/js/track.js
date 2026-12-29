@@ -95,6 +95,8 @@ function readAlt(d) {
   for (let i = 0; i < n; i++) { const o = 80 + 192 * i, l = []; for (let k = 0; k < 8; k++) l.push([vec(v, o + 24 * k), vec(v, o + 24 * k + 12)]); nodes.push(l); }
   return { raw: d, name: text(d, 28, 36), key: v.getUint32(64), from: v.getFloat32(68), to: v.getFloat32(72), nodes, changed: false };
 }
+/** The start of a new record for a branch or a trail. All of a track have the same name and id. */
+export function makeAlt(name) { const uid = hash(name); return { raw: blank(80, ID.alt, uid), name, uid }; }
 function writeAlt(a) {
   if (!a.changed) return a.raw;
   const d = new Uint8Array(80 + 192 * a.nodes.length), v = view(d); d.set(a.raw.subarray(0, 64));

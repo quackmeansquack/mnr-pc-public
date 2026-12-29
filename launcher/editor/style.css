@@ -99,3 +99,4 @@ dialog{background:var(--bg);color:var(--text);border:1px solid var(--line);borde
 .keys{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:8px 12px;align-items:center}.list{display:grid;gap:4px;max-height:52vh;overflow:auto}.list button{display:flex;justify-content:space-between;gap:14px;text-align:left}
 #boot{position:fixed;inset:0;display:flex;flex-direction:column;gap:10px;align-items:center;justify-content:center;background:var(--bg);z-index:80;text-align:center;padding:30px}#boot b{font:400 44px/1 var(--title);color:var(--acc)}
 @media(max-width:1180px){#ed{grid-template-columns:46px minmax(0,1fr) 278px}#tname{width:150px}.f{grid-template-columns:74px minmax(0,1fr) 60px}}
+@media(max-height:830px){#tools{gap:1px}#tools button{height:27px}#tools hr{margin:2px 0}}

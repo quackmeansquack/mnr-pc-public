@@ -8396,12 +8396,17 @@ static int guest_main(int argc, char **argv) {
  * (64) and 1500 animated props (750; both in hooks_v111.txt), with the main arena grown to fit. Races and downloaded tracks
  * use the same pools, so every player needs them to load such a track; PS3s and versions before 2026-12-22 may run out.
  * The values are the game's own variables, set before it starts. MNR_TRACK_LIMITS=0 (tests): the PS3's. */
+/* All road of a track, the lap and its branches, in steps of 2 m. The PS3's 1250 (2500 m) also is the size of the track's
+ * buffers and of the Branches tool's lists, which hold a word per 20 m of the lap (125) and are filled without a check: on a
+ * lap over 2500 m, which the launcher's track editor makes, the tool wrote past their end, and had no road left for a branch. */
+#define ROAD_STEPS 3750
 static void track_limits_apply(void) {
     const char *e = getenv("MNR_TRACK_LIMITS"); if (e && *e == '0') return;
     st_u32(0x1381908, 48u << 20);                       /* the pool mapped for the RSX that holds track sections */
     st_u32(0xF036B0, ld_u32(0xF036B0) + (20u << 20));   /* KartTrackMemPool: its size, and the part of it for small blocks */
     st_u32(0xF036B4, ld_u32(0xF036B4) + (20u << 20));
     st_u32(0x1547840, 200);                             /* the main arena in MB (a developer setting; 0: from the memory left, 178) */
+    st_u32(0xF03D30, ROAD_STEPS);                       /* all road of a track (hook_road_*) */
 }
 /* Two map sizes. The PS3's terrain is 1024 x 1024 m around the origin in 512 x 512 cells of 2 m; new tracks get 2048 x 2048 m
  * (the cells kept). A track made on the big map says so in its file: BIG_MAP in a spare word of the packed file's header
@@ -8471,6 +8476,36 @@ void hook_studio_budget(ctx_t *c) {    /* 0x393968(bar): +24 props, +28 video me
     if (video > v) st_f32(bar + 28, v = video);
     float all = (p > v ? p : v) * ld_f32(0x39394C + 8);   /* (the game calls 95% full) */
     if (all > ld_f32(bar + 32) && ld_f32(bar + 32) >= 0) st_f32(bar + 32, all);
+}
+/* The road's limits: 7500 m in all, 5000 m of it for the lap (a road has 256 points, 20 m apart) and 2500 m for one branch, as
+ * much as the PS3 can have. A track made with Original: the PS3's 2500 m in all. The buffers have the big size for each of them. */
+static int road_steps(void) { return (int)ld_u32(0xF03D30); }
+static int road_all(void) { return area_orig || road_steps() < 2500 ? 1250 : road_steps(); }
+static int road_branches(uint32_t track) {   /* the steps that branches take (0x40F040 counts them the same way; +13: a breadcrumb trail) */
+    int n = 0, k = (int)ld_u32(track + 0x17A4);
+    for (int i = 0; i < k && i < 64; i++) { uint32_t a = ld_u32(track + 0x17A8 + 4 * i); if (!a || ld_u8(a + 13)) continue; int m = (int16_t)ld_u16(ld_u32(a + 16) + 4) - 1; n += (m > 0 ? m : 0) * 10 - 20; }
+    return n;
+}
+static void road_meter(ctx_t *c, uint32_t track) {   /* a share of the buffers' size -> how full the track is: all its road or its lap, whichever is nearer to its limit */
+    float used = (float)c->f[1].d * (float)road_steps(), all = used / (float)road_all(), lap = (used - (float)road_branches(track)) / (area_orig || road_steps() < 2500 ? 1250.0f : 2500.0f);
+    if (lap > all) all = lap;
+    c->f[1].d = all > 1 ? 1 : all;
+}
+void f_0040f040_orig(ctx_t *restrict c); void f_0040f218_orig(ctx_t *restrict c);
+void hook_road_meter(ctx_t *c) { uint32_t t = ARG32(0); f_0040f040_orig(c); road_meter(c, t); }        /* 0x40F040(track) -> 0 to 1, with the road being laid */
+void hook_road_meter_done(ctx_t *c) { uint32_t t = ARG32(0); f_0040f218_orig(c); road_meter(c, t); }   /* 0x40F218: without it */
+static int road_left(int left) { return left - (road_steps() - road_all()) / 10; }                     /* 20 m pieces */
+void f_003fa73c_orig(ctx_t *restrict c); void f_003fc1ac_orig(ctx_t *restrict c);
+void hook_road_left(ctx_t *c) {        /* 0x3FA73C(track) -> how many more pieces it can have (Auto Complete) */
+    uint32_t track = ARG32(0); f_003fa73c_orig(c);
+    int n = road_left((int32_t)c->r[3]), lap = 250 - ((int16_t)ld_u16(track + 0x3100) - 1); if (n > lap) n = lap;
+    c->r[3] = (uint64_t)(int64_t)n;
+}
+void hook_branch_begin(ctx_t *c) {     /* 0x3FC1AC(Branches tool): a branch is about to be placed; +0x9B4: the pieces it can have (0 with 16 of them) */
+    uint32_t tool = ARG32(0); f_003fc1ac_orig(c);
+    int n = (int32_t)ld_u32(tool + 0x9B4); if (n <= 0) return;
+    n = road_left(n); if (n > 125) n = 125; if (n < 0) n = 0;
+    st_u32(tool + 0x9B4, (uint32_t)n);
 }
 static uint32_t area_bounds;           /* the editor's bounds (min x, max x, min y, max y; made once, 0x374110) */
 static void area_vec(uint32_t p, int n) {   /* the floats at p that are the PS3's +-512 or 1024 m, or twice that, to the size in use */
