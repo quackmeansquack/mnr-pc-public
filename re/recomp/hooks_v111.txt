@@ -221,3 +221,6 @@ b64e28 prehook_height_field pre
 5cd140 prehook_wait_draw pre
 458168 prehook_wait_draw pre
 4546f8 prehook_wait_set pre
+# a mesh that holds something else by the time it is drawn (host.c)
+7be2fc prehook_draw_list pre
+82b024 gate_mesh_draw gate

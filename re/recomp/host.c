@@ -7953,6 +7953,7 @@ static void crash_heap_report(void) {
     fprintf(stderr, "    game heap: %d pages of small blocks looked at, %d damaged\n", pages, bad);
 }
 static void log_drain(void);
+static int draw_fault(plat_fault_t *f);
 static void crash_handler(const plat_fault_t *f) {
     log_drain();
 #ifdef _WIN32
@@ -8229,6 +8230,7 @@ int main(int argc, char **argv) {
     log_async_setup();
     plat_cpu_setup(cpu_msg, sizeof cpu_msg);
     plat_timer_hires_begin();   /* 1 ms timer resolution: guest sleeps and timed waits are short */
+    plat_fault_install(draw_fault);
     plat_crash_install(crash_handler);   /* on the main thread (Linux: it gets its alternate signal stack here) */
 #ifdef _WIN32
     return guest_main(argc, argv);
@@ -8666,6 +8668,46 @@ void prehook_wait_draw(ctx_t *c) {
     call_guest(&t, 0x7CCE9Cu);
 }
 void prehook_wait_set(ctx_t *c) { if (c->r[3]) prehook_wait_draw(c); }
+/* 0x7BE2FC(list): the render thread is about to draw a list: chunks (+4 next, +12 how many) of entries (kind, slot, what). Kind 18
+ * is a mesh, 19 a record with a mesh first; the mesh has its vertex layout at +0x38 and how many triangles at +0x78. Twice, on
+ * the way into the Creation Station, a mesh held something else by then and the read of its layout ended the game (lr 0x7BE5DC).
+ * What overwrote it isn't known. Such an entry is left out (kind 0 is none the game draws), and so is the one that sets the
+ * same mesh up (kind 2, which can also be other things). The log says what was in it. */
+static int mesh_ptr(uint32_t a) { return a >= 0x10000u && a < 0x40000000u && !(a & 3); }
+#define DRAW_ENTRIES(l, e) for (uint32_t k = ld_u32((l) + 12); k != (l) + 8; k = ld_u32(k + 4)) for (uint32_t e = k + 16, end = e + 8 * ld_u32(k + 12); e != end; e += 8)
+void prehook_draw_list(ctx_t *c) {
+    uint32_t l = ARG32(0), bad[16]; int n = 0; if (!ld_u32(l + 24)) return;
+    DRAW_ENTRIES(l, e) {
+        int kind = ld_u16(e); if (kind != 19 && kind != 18) continue;
+        uint32_t rec = ld_u32(e + 4), m = kind == 18 ? rec : mesh_ptr(rec) ? ld_u32(rec) : 0, v = mesh_ptr(m) ? ld_u32(m + 0x38) : 1;
+        if ((!v || mesh_ptr(v)) && ld_u32(m + 0x78) <= 0x200000u) continue;
+        st_u16(e, 0); if (n < 16) bad[n++] = m;
+        static int said; if (said++ >= 24) continue;
+        printf("[draw] broken mesh left out: kind %d %08x mesh %08x, messages %u of %u done", kind, rec, m, ld_u32(0x155C0D0u + 60), ld_u32(0x155C0D0u + 56));
+        for (int i = 0; i < 6 && kind == 19 && mesh_ptr(rec); i++) printf("%s%08x", i ? " " : "; record ", ld_u32(rec + 4 * i));
+        for (int i = -4; i < 36 && mesh_ptr(m); i++) printf("%s%08x", i > -4 ? " " : "; from 16 bytes before the mesh ", ld_u32(m + 4 * i));
+        printf("\n"); fflush(stdout);
+    }
+    if (n) DRAW_ENTRIES(l, e) if (ld_u16(e) == 2) for (int i = 0; i < n; i++) if (ld_u32(e + 4) == bad[i]) { st_u16(e, 0); break; }
+}
+/* The same when the mesh is overwritten after that look, while its list is drawn: a read at an address the game has no memory
+ * at (0x40000000 to 0xBFFFFFFF) from inside 0x7BE2FC gets zeros instead of ending the game, and the draw it was for (0x82B024)
+ * is left out. So is a mesh's draw (lr 0x7BE6D8) with more indices than fit in the video chip's 256 MB. */
+#define IN_DRAW_LIST(lr) ((uint32_t)(lr) - 0x7BE2FCu < 0x97Cu)
+static volatile uint32_t mesh_fault;
+static int draw_fault(plat_fault_t *f) {   /* (in a signal handler on Linux: nothing but memory protection here) */
+    uintptr_t g = (uintptr_t)f->addr - (uintptr_t)guest_mem;
+    if (f->kind != PLAT_FAULT_ACCESS || f->is_write || g < 0x40000000u || g >= 0xC0000000u || !crash_ctx || !IN_DRAW_LIST(crash_ctx->lr)) return PLAT_FAULT_CONTINUE_SEARCH;
+    if (!plat_mem_commit(guest_mem + (g & ~(uintptr_t)0xFFFF), 0x10000) || !plat_mem_protect(guest_mem + (g & ~(uintptr_t)0xFFFF), 0x10000, PLAT_PROT_RW)) return PLAT_FAULT_CONTINUE_SEARCH;
+    mesh_fault = (uint32_t)g; return PLAT_FAULT_HANDLED;
+}
+int gate_mesh_draw(ctx_t *c) {   /* 0x82B024(video chip, triangles, how many indices, their size, memory, where) */
+    int big = (uint32_t)c->lr == 0x7BE6D8 && (uint64_t)ARG32(5) + 2 * (uint64_t)ARG32(2) > 0x10000000u;
+    if (!big && (!mesh_fault || !IN_DRAW_LIST(c->lr))) return 0;
+    static int said; if (said++ < 24) { printf("[draw] a mesh broke while it was drawn: read at %08x, %u indices at %08x, its draw (lr %08x) left out\n", mesh_fault, ARG32(2), ARG32(5), (uint32_t)c->lr); fflush(stdout); }
+    if (mesh_fault) { plat_mem_protect(guest_mem + (mesh_fault & ~0xFFFFu), 0x10000, PLAT_PROT_NONE); mesh_fault = 0; }
+    return 1;
+}
 #define FIXED_STEP 0x1478065u
 uint32_t fixed_step_on;   /* what 0x1B0B7C compares the byte with: equal = no fixed step there */
 void prehook_clock_step(ctx_t *c) {   /* 0x1B0B74(clock; f2 = this frame's time, also at +36) */
