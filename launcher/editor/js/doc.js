@@ -196,6 +196,12 @@ export function respace(D, g, keep = -1) {
   D.pts = out; return k;
 }
 const cr = (a, b, c, d, t) => { const u = (c - a) / 2, v = (d - b) / 2, t2 = t * t, t3 = t2 * t; return (2 * t3 - 3 * t2 + 1) * b + (t3 - 2 * t2 + t) * u + (3 * t2 - 2 * t3) * c + (t3 - t2) * v; };
+/** The game's limits are circles around the middle of the map: road up to 450 m, props up to 475 m, and past 500 m a kart is put back on the road. A big map has twice that. */
+export const far = (D, m) => m * D.size / 1024;
+/** Pulls road points back into the circle for roads. One that was further out before (`base`) may stay there, but not go further. */
+export function within(D, base) {
+  const R = far(D, 450); D.pts.forEach((p, i) => { const b = base && base[i], m = b ? max(R, hypot(b.x, b.z)) : R, d = hypot(p.x, p.z); if (d > m) { p.x *= m / d; p.z *= m / d; } });
+}
 /** Moves one point and, fading out over `reach` metres of road, its neighbours. what: 'x','z','h','w' or 'b'. */
 export function nudge(D, g, i, what, dv, reach, base) {
   const s0 = g.ps[i], P = D.pts; for (let j = 0; j < P.length; j++) { let e = abs(g.ps[j] - s0); if (D.closed) e = min(e, g.L - e); const f = j === i ? 1 : reach > 0 ? smooth(1 - e / (reach + .01)) : 0; const v0 = base ? base[j][what] : P[j][what]; if (!f) { if (base) P[j][what] = v0; continue; }
