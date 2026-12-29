@@ -24,6 +24,8 @@ The recompiler scripts read these while they translate (rebuild with `build.py -
 `MNR_PPU_NOALIAS=0`, `MNR_SPU_DIRECT=0`, `MNR_SPU_CLEAN=0` and `MNR_SPU_TASK_BLOCKS=0` go back to the older, slower
 generated code; `MNR_SPU_LOOPS=<programs>|all` picks the SPU programs whose loops keep their registers in one place (default:
 skinning); `MNR_SPU_FNREGS=1` is an experiment; `MNR_HOOKS` (set by build.py) names the hook list.
+`MNR_SPU_SPLIT=<programs>|all` picks the SPU programs that are cut into several files so they compile on several cores (default: two
+that a race hardly uses), `MNR_SPU_PART=<MB>` how much C each of those files gets (default 6).
 
 ## Set by the launcher for the game
 

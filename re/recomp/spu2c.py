@@ -1,6 +1,6 @@
 """Ahead-of-time compiler for the SPU programs embedded in the EBOOT.
 
-Each program becomes one C function: every instruction gets a label and a call
+Each program becomes one C function (two of them several, one per file: SPLIT): every instruction gets a label and a call
 `spu_exec(s, <word>, <pc>)` (spu_core.h, always inlined), so Clang constant-folds the decoding. After
 each instruction the generated code falls through if the PC moved on by 4, and otherwise re-dispatches
 through a switch over all instruction addresses (branches, calls, returns). A PC outside the program
@@ -12,7 +12,7 @@ Programs:
 - SPURS job binaries ("jobbin2"), named `job:<guest address>:<size>`: position-independent code that
   spu_run_job (spu.c) loads at LS 0x1000 (JOB_BIN).
 
-Output: out/spu_p_<addr>.c per program and out/spu_progs.c with the table {guest address, function}.
+Output: out/spu_p_<addr>.c per program (SPLIT ones in parts: spu_p_<addr>_<n>.c) and out/spu_progs.c with the table {guest address, function}.
 
 Usage: python -I spu2c.py <EBOOT.elf> <out dir> [elf_va_hex | job:va_hex:size_hex ...]   (default: the
 skin/morph tasks and the Wwise audio jobs)"""
@@ -79,6 +79,11 @@ NATIVE = {('013c8a80', 0x66e0): ('part', 'SPN_CULL'), ('013c8a80', 0x8578): ('wh
           ('013a9d00', 0xbd4c): ('part', 'SPN_BIT'),
           ('01396080', 0x4360): ('whole', 'SPN_CURVE'), ('01396080', 0x4bc0): ('part', 'SPN_STEPS'),
           ('013c8a80', 0x4b58): ('part', 'SPN_ROWS'), ('013c1e80', 0x3740): ('part', 'SPN_SKIN')}
+# Programs cut into several files, so that more than one core can compile them. Only these two: each is one huge function that compiled
+# alone for minutes after everything else was done, and a race hardly uses them (4% and 1.6% of its SPU steps). Cutting all big
+# programs cost 6 to 11% of the frame rate: the others are the ones a race runs all the time. 'all' or '' to compare.
+SPLIT = os.environ.get('MNR_SPU_SPLIT', '01386600,013d7d00')
+PART = int(float(os.environ.get('MNR_SPU_PART', '6')) * 2**20)   # ... into files of about this much C
 TASK_BLOCKS = os.environ.get('MNR_SPU_TASK_BLOCKS', '1') != '0'   # task ELFs as blocks too (0: one dispatch per instruction)
 
 
@@ -151,7 +156,33 @@ def find_loops(blocks):
     return out
 
 
+def split(blocks, loops):
+    """Where to cut a big program into parts, each a function in a file of its own: [(first block, end), ...]. One function of
+    20 MB of C compiled on one core for minutes after everything else was done. The cuts are where the fewest branches cross
+    (those go through the program's dispatcher), never inside a loop emitted as one piece."""
+    size = [sum(260 + 45 * len(regs(w)) for _, w in b) + 60 * len(set().union(*(regs(w) for _, w in b))) * len(b) for b in blocks]   # about its C, in bytes
+    total = sum(size); n = round(total / PART)
+    if n < 2: return [(0, len(blocks))]
+    at = {b[0][0]: i for i, b in enumerate(blocks)}
+    cross = [0] * (len(blocks) + 1)   # cross[i]: static branches over the boundary before block i
+    for i, b in enumerate(blocks):
+        t = at.get(branch_target(*b[-1]))
+        if t is not None:
+            for k in range(min(i, t) + 1, max(i, t) + 1): cross[k] += 1
+    for h, t in loops.items():
+        for k in range(h + 1, t + 1): cross[k] = 1 << 30
+    acc = [0]
+    for x in size: acc.append(acc[-1] + x)
+    cuts = [0]
+    for k in range(1, n):
+        lo, hi = (k - 0.3) * total / n, (k + 0.3) * total / n
+        near = [i for i in range(cuts[-1] + 1, len(blocks)) if lo <= acc[i] <= hi and cross[i] < 1 << 30]
+        if near: cuts.append(min(near, key=lambda i: (cross[i], abs(acc[i] - k * total / n))))
+    return list(zip(cuts, cuts[1:] + [len(blocks)]))
+
+
 def emit(name, insns):
+    """The program's C files: [text, ...], the first with the function `name`."""
     # Straight-line blocks. A block copies the registers its instructions name into a local array, runs them,
     # and writes them back when it leaves, so the compiler keeps them in CPU registers inside the block (see
     # spu_exec_r in spu_core.h). After every instruction the next PC is checked (for all but branches it is a
@@ -175,9 +206,24 @@ def emit(name, insns):
             blocks.append(cur); cur = []
         cur.append((pc, w))
     if cur: blocks.append(cur)
-    lo, hi = insns[0][0], insns[-1][0] + 4
+    all_loops = find_loops(blocks) if (LOOPS == 'all' or name[-8:] in LOOPS.split(',')) and DIRECT and not FNREGS else {}
+    parts = split(blocks, all_loops) if not FNREGS and (SPLIT == 'all' or name[-8:] in SPLIT.split(',')) else [(0, len(blocks))]
+    if len(parts) == 1: return [emit_part(name, blocks, all_loops, insns[0][0], insns[-1][0] + 4, None)]
+    # Parts: a part returns 1 when the PC left it (the program goes on in another part, or is over), 0 when the program stops.
+    ends = [blocks[a][0][0] for a, _ in parts[1:]] + [insns[-1][0] + 4]
+    out = [emit_part(f'{name}_{k}', blocks[a:b], {h - a: t - a for h, t in all_loops.items() if a <= h < b}, blocks[a][0][0], ends[k], k)
+           for k, (a, b) in enumerate(parts)]
+    pick = ' : '.join([f's->pc < 0x{e:x}u ? {name}_{k}(s)' for k, e in enumerate(ends[:-1])] + [f'{name}_{len(parts) - 1}(s)'])
+    out[0] += '\n'.join([f'int {name}_{k}(spu_t *s);' for k in range(1, len(parts))] +
+                        [f'void {name}(spu_t *s) {{', f'  while (s->pc >= 0x{insns[0][0]:x}u && s->pc < 0x{ends[-1]:x}u)', f'    if (!({pick})) return;', '}', ''])
+    return out
+
+
+def emit_part(name, blocks, loops, lo, hi, part):
+    """One function over these blocks: the whole program (part None) or a part of it."""
+    stop, leave = ('return;', 'return;') if part is None else ('return 0;', 'return 1;'); prog = name.split('_')[2]   # (spu_prog_<address>, with _<part> behind it)
     lines = ['/* Generated by spu2c.py */', '#include "spu_core.h"', '#pragma clang diagnostic ignored "-Wunused-label"', '',
-             f'void {name}(spu_t *s) {{']
+             f'{"void" if part is None else "int"} {name}(spu_t *s) {{']
     if FNREGS:   # one register file for the whole program, copied in once and back out at every exit
         lines += ['  q_t rf[128]; memcpy(rf, s->r, sizeof rf);']
         sync_out, sync_in = 'memcpy(s->r, rf, sizeof rf);', 'memcpy(rf, s->r, sizeof rf);'
@@ -186,14 +232,13 @@ def emit(name, insns):
     lines += ['  uint32_t pcx = 0; (void)pcx;', '  for (;;) {', '    switch (s->pc) {']
     lines += [f'    case 0x{b[0][0]:x}: goto L_{b[0][0]:x};' for b in blocks]
     lines += ['    default:',
-              f'      if (s->pc < 0x{lo:x}u || s->pc >= 0x{hi:x}u) {{ {sync_out} return; }}',
-              f'      if (spu_mid_log) spu_mid_note(0x{name[-8:]}u, s->pc);',
-              f'      {sync_out} if (!spu_exec(s, rd32(s, s->pc), s->pc)) return; {sync_in}',
+              f'      if (s->pc < 0x{lo:x}u || s->pc >= 0x{hi:x}u) {{ {sync_out} {leave} }}',
+              f'      if (spu_mid_log) spu_mid_note(0x{prog}u, s->pc);',
+              f'      {sync_out} if (!spu_exec(s, rd32(s, s->pc), s->pc)) {stop} {sync_in}',
               '      continue;', '    }']
     heads = {bb[0][0] for bb in blocks}
-    natives = {} if FNREGS else {k: v for k, v in NATIVE.items() if k[0] == name[-8:]}
+    natives = {} if FNREGS else {k: v for k, v in NATIVE.items() if k[0] == prog and lo <= k[1] < hi}
     if natives: lines[1] = '#include "spu_native.h"'
-    loops = find_loops(blocks) if (LOOPS == 'all' or name[-8:] in LOOPS.split(',')) and DIRECT and not FNREGS else {}
     for h, t in loops.items():
         # A loop: its registers are loaded once on the way in (always at its first block) and written back on the way out. Its
         # other blocks are also emitted on their own below, for jumps into the middle.
@@ -214,7 +259,7 @@ def emit(name, insns):
                 if x in inner: lines.append(f'    if (npc == 0x{x:x}) goto I_{x:x};')
                 elif x in heads: lines.append(f'    if (npc == 0x{x:x}) {{ {wb} goto L_{x:x}; }}')
             lines.append(f'    goto O_{h};')
-        lines += [f'O_{h}: {wb} s->pc = npc; continue;', f'X_{h}: {wb} s->pc = pcx; return;', '  }']
+        lines += [f'O_{h}: {wb} s->pc = npc; continue;', f'X_{h}: {wb} s->pc = pcx; {stop}', '  }']
     for bi, b in enumerate(blocks):
         if bi in loops: continue
         used = sorted(set().union(*(regs(w) for _, w in b)))
@@ -222,14 +267,14 @@ def emit(name, insns):
         wb = '' if FNREGS else ' '.join(f's->r[{r}] = rf[{r}];' for r in used)
         nxt = blocks[bi + 1][0][0] if bi + 1 < len(blocks) else None
         lines.append(f'L_{b[0][0]:x}: {{')
-        if (name[-8:], b[0][0]) in natives:
-            kind, fn = natives.pop((name[-8:], b[0][0]))
+        if (prog, b[0][0]) in natives:
+            kind, fn = natives.pop((prog, b[0][0]))
             lines.append(f'    if (SPN_CALL(s, {fn})) continue;' if kind == 'whole' else f'    SPN_CALL(s, {fn});')
         lines.append(f'    {"" if FNREGS else "q_t rf[128]; "}uint32_t npc; {load}')
         clean = set()
         for k, (pc, w) in enumerate(b):
             cl = clean_bits(w, clean)
-            lines.append(f'    if (!spu_exec_r(s, rf, &npc, 0x{w:08x}u, 0x{pc:x}, {cl})) {{ {wb}{sync_out} s->pc = 0x{pc:x}; return; }}')
+            lines.append(f'    if (!spu_exec_r(s, rf, &npc, 0x{w:08x}u, 0x{pc:x}, {cl})) {{ {wb}{sync_out} s->pc = 0x{pc:x}; {stop} }}')
             fo = float_out(w)
             clean -= regs(w)   # anything else the instruction may write is no longer known clean (regs: a superset)
             if fo is not None: clean.add(fo)
@@ -256,7 +301,7 @@ def emit(name, insns):
 def main():
     eboot, outdir = sys.argv[1], sys.argv[2]
     d = open(eboot, 'rb').read()
-    table = []
+    table, made = [], set()
     for spec in sys.argv[3:] or DEFAULT:
         if spec.startswith('job:'):
             _, va, size = spec.split(':')
@@ -270,13 +315,17 @@ def main():
                 raise ValueError(f'no SPU ELF at 0x{va:x}')
             insns = elf_insns(d, off)
         name = f'spu_prog_{va:08x}'
-        path = os.path.join(outdir, f'spu_p_{va:08x}.c')
         # block code for the SPURS jobs (Wwise's audio renderer: checked against the interpreter with MNR_SPU_VERIFY);
         # the task ELFs keep one dispatch per instruction until they are checked the same way
-        src = emit(name, insns) if spec.startswith('job:') or TASK_BLOCKS else emit_per_insn(name, insns)
-        if not os.path.exists(path) or open(path).read() != src:   # keep the mtime when unchanged
-            open(path, 'w').write(src)
+        texts = emit(name, insns) if spec.startswith('job:') or TASK_BLOCKS else [emit_per_insn(name, insns)]
+        for k, src in enumerate(texts):
+            base = f'spu_p_{va:08x}' + (f'_{k}' if k else ''); made.add(base)
+            path = os.path.join(outdir, base + '.c')
+            if not os.path.exists(path) or open(path).read() != src:   # keep the mtime when unchanged
+                open(path, 'w').write(src)
         table.append((va, name, insns[0][0], insns[-1][0] + 4))
+    for f in os.listdir(outdir):   # parts from an earlier cut: build.py compiles and links whatever is there
+        if f.startswith('spu_p_') and f.split('.')[0] not in made: os.remove(os.path.join(outdir, f))
     lines = ['/* Generated by spu2c.py: SPU programs compiled ahead of time (see spu_core.h). */', '#include "spu_core.h"', '']
     lines += [f'void {name}(spu_t *s);' for _, name, _, _ in table]
     lines += ['typedef struct { uint32_t elf; void (*fn)(spu_t *); uint32_t lo, hi; } spu_prog_t;', 'const spu_prog_t spu_progs[] = {']
