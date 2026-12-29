@@ -113,21 +113,36 @@ const SHOT = 2.4, cuts = new Map();
 function shots(s) {
   let c = cuts.get(s); if (c) return c; const w = S.way[s], T = Q.sum.t, n = w.length; c = [0]; let a = 0; for (let i = 1; i < n; i++) if (w[i] - w[a] >= 62 && T[i] - T[a] >= SHOT) c.push(a = i); if (c.length > 1 && T[n - 1] - T[a] < SHOT) c.pop(); c.push(n - 1); cuts.set(s, c); return c;
 }
+/** The parts of the road in a tunnel near a place, and whether a point is inside one of them (1), beyond its walls or roof (2) or neither (0). */
+const tunnels = (p, far) => world ? world.g.S.filter(a => world.D.pts[a.seg]?.s?.tunnel && hypot(a.x - p.x, a.z - p.z) < far && abs(a.h - p.y) < 25) : [];
+function inside(l, x, y, z) {
+  let r = 0; for (const a of l) { const dx = x - a.x, dz = z - a.z, on = dx * a.tx + dz * a.tz; if (abs(on) > a.d / 2 + .6) continue; const off = -dx * a.tz + dz * a.tx, h = y - M.roadY(a, off); if (abs(off) > a.w / 2 + 25 || abs(h) > 30) continue; if (abs(off) < a.w / 2 + .7 && h > -.6 && h < 6) return 1; r = 2; } return r;
+}
+/** Whether the ground, a road or a tunnel's wall is between two points. */
+function shutOff(l, a, b) {
+  const d = hypot(b[0] - a[0], b[2] - a[2]), step = clamp((l.length ? 1.5 : 3) / (d || 1), l.length ? .015 : .03, .12); let was = l.length ? inside(l, ...a) : 0;
+  for (let k = 0; k < .97; k += step) { const X = lerp(a[0], b[0], k), Y = lerp(a[1], b[1], k), Z = lerp(a[2], b[2], k), now = l.length ? inside(l, X, Y, Z) : 0; if (was + now === 3) return true; was = now; if (now === 1) continue; /* (the hill over a tunnel hides nothing in it) */ const up = under(X, Z) - Y; if (ground(X, Z) > Y + .1 || up > -.05 && up < 4.5) return true; } return false;
+}
 /** The place beside the track for one of them: where the kart is seen for most of the shot and the camera needn't swing round too fast. */
 function stand_(s, n) {
   const key = s + ':' + n; let c = sides.get(key); if (c) return c; const cut = shots(s), T = Q.sum.t, t0 = T[cut[n]], t1 = T[cut[n + 1]], w = S.way[s], v = clamp((w[cut[n + 1]] - w[cut[n]]) / max(.1, t1 - t0), 0, 120), g = clamp(v / 30, 1, 2.6), pts = [];
   for (let i = 0; i < 9; i++) { const t = lerp(t0, t1, i / 8), q = spot(s, t); if (q) pts.push({ ...q, at: t }); } if (!pts.length) { c = { e: [0, 60, 90] }; sides.set(key, c); return c; }
-  const top = max(...pts.map(q => q.y)), l = [];
+  const top = max(...pts.map(q => q.y)), l = [], swing = (x, y, z) => { // (how fast the camera has to turn at most, and how near they come)
+    let turn = 0, near_ = 1e9; for (let i = 0; i < pts.length; i++) { const q = pts[i], d = [q.x - x, q.y - y, q.z - z], m = hypot(...d) || 1; near_ = min(near_, m); if (i) { const r = pts[i - 1], e = [r.x - x, r.y - y, r.z - z], h = hypot(...e) || 1; turn = max(turn, Math.acos(clamp((d[0] * e[0] + d[1] * e[1] + d[2] * e[2]) / (m * h), -1, 1)) / max(.02, q.at - r.at)); } } return [turn, near_]; };
   for (const k of [.5, .3, .7]) { const p = pts[Math.round(k * (pts.length - 1))], fl = hypot(p.f[0], p.f[2]) || 1; for (const side of [1, -1]) for (const out of [6, 9, 13, 18]) for (const up of [1.4, 3.2, 6, 10]) {
-    const o = out * g, x = p.x - p.f[2] / fl * side * o, z = p.z + p.f[0] / fl * side * o, on = under(x, z), y = max((on > p.y + 4 ? ground(x, z) : on) + up, top - 6 + up, p.y + .5 + up * .3); if (y - p.y > 24) continue; let turn = 0, near_ = 1e9;
-    for (let i = 0; i < pts.length; i++) { const q = pts[i], d = [q.x - x, q.y - y, q.z - z], m = hypot(...d) || 1; near_ = min(near_, m); if (i) { const r = pts[i - 1], e = [r.x - x, r.y - y, r.z - z], h = hypot(...e) || 1; turn = max(turn, Math.acos(clamp((d[0] * e[0] + d[1] * e[1] + d[2] * e[2]) / (m * h), -1, 1)) / max(.02, q.at - r.at)); } }
+    const o = out * g, x = p.x - p.f[2] / fl * side * o, z = p.z + p.f[0] / fl * side * o, on = under(x, z), y = max((on > p.y + 4 ? ground(x, z) : on) + up, top - 6 + up, p.y + .5 + up * .3); if (y - p.y > 24) continue; const [turn, near_] = swing(x, y, z);
     l.push({ e: [x, y, z], v: -out * .12 - abs(up - 3) * .5 - max(0, turn - 1.1) * 14 - max(0, 5 - near_) * 6 + (side === (n % 2 ? 1 : -1) ? 1 : 0) + (k === .5 ? .5 : 0) });
   } }
-  l.sort((a, b) => b.v - a.v); let best = null; const mid = pts[pts.length >> 1], about = near(mid, 45 + v * SHOT);
+  // in a tunnel it stands inside, by the wall or over the road, somewhere the karts come towards it or drive away from it
+  const mid = pts[pts.length >> 1], pipe = tunnels(mid, 60 + v * SHOT), g0 = world?.g; if (pipe.length && pts.some(q => inside(pipe, q.x, q.y + .5, q.z) === 1)) {
+    const a = M.nearRoad(g0, pts[0].x, pts[0].z).s.s, b = M.nearRoad(g0, pts[pts.length - 1].x, pts[pts.length - 1].z).s.s, L = g0.L; let len = b - a; if (world.D.closed) len -= Math.round(len / L) * L; const way = Math.sign(len) || 1;
+    for (const at of [-9, -4, len * way * .3, len * way * .5, len * way * .7, len * way + 5, len * way + 12, len * way + 20]) { const q = M.atS(g0, a + at * way); if (!q || !world.D.pts[q.seg]?.s?.tunnel) continue; for (const o of [-1, 1, -.5, .5]) for (const up of [1.3, 2.3, 3.4]) { const [x, y0, z] = g0.on(q.seg, q.t, o * (q.w / 2 - 1.2)), y = y0 + .14 + up, [turn, near_] = swing(x, y, z); l.push({ e: [x, y, z], v: -abs(up - 2.3) * .5 - max(0, turn - 1.1) * 14 - max(0, 4 - near_) * 6 }); } }
+  }
+  l.sort((a, b) => b.v - a.v); let best = null; const about = near(mid, 45 + v * SHOT);
   for (const h of l) { if (best && h.v + 10 * pts.length <= best.v) break; const [x, y, z] = h.e; let seen_ = 0, left = pts.length;
-    for (const q of pts) { left--; let ok = 1; const step = clamp(3 / (hypot(q.x - x, q.z - z) || 1), .03, .12); for (let k = 0; k < .97; k += step) { const X = lerp(x, q.x, k), Z = lerp(z, q.z, k), Y = lerp(y, q.y + .8, k), up = under(X, Z) - Y; if (ground(X, Z) > Y + .1 || up > -.05 && up < 4.5) { ok = 0; break; } } if (ok && hidden([x, y, z], [q.x, q.y + .7, q.z], about)) ok = 0; seen_ += ok; if (best && h.v + 10 * (seen_ + left) <= best.v) break; }
+    for (const q of pts) { left--; let ok = shutOff(pipe, [x, y, z], [q.x, q.y + .8, q.z]) ? 0 : 1; if (ok && hidden([x, y, z], [q.x, q.y + .7, q.z], about)) ok = 0; seen_ += ok; if (best && h.v + 10 * (seen_ + left) <= best.v) break; }
     if (best && h.v + 10 * seen_ <= best.v) continue; let shut = 0; // (nothing big right in front of the camera either, even where the kart is still seen)
-    for (const q of [pts[1] || mid, mid, pts[pts.length - 2] || mid]) { const d = [q.x - x, q.y + .5 - y, q.z - z], m = hypot(...d) || 1, c = hypot(d[0], d[2]) || 1, w = clamp(3.3 * g / m, .1, .6) * m * .8, r = [-d[2] / c, 0, d[0] / c]; for (const [i, j] of [[-1, .3], [1, .3], [-.5, .45], [.5, .45], [-.7, -.2], [.7, -.2]]) { const b = [x + (d[0] + r[0] * i * w) * .55, y + (d[1] + j * w) * .55, z + (d[2] + r[2] * i * w) * .55]; if (ground(b[0], b[2]) > b[1] + .3 || hidden([x, y, z], b, about)) shut++; } }
+    for (const q of [pts[1] || mid, mid, pts[pts.length - 2] || mid]) { const d = [q.x - x, q.y + .5 - y, q.z - z], m = hypot(...d) || 1, c = hypot(d[0], d[2]) || 1, w = clamp(3.3 * g / m, .1, .6) * m * .8, r = [-d[2] / c, 0, d[0] / c]; for (const [i, j] of [[-1, .3], [1, .3], [-.5, .45], [.5, .45], [-.7, -.2], [.7, -.2]]) { const b = [x + (d[0] + r[0] * i * w) * .55, y + (d[1] + j * w) * .55, z + (d[2] + r[2] * i * w) * .55]; if (ground(b[0], b[2]) > b[1] + .3 && inside(pipe, ...b) !== 1 || hidden([x, y, z], b, about)) shut++; } }
     const u = h.v + 10 * seen_ - 2.5 * shut; if (!best || u > best.v) best = { v: u, e: h.e, g, seen: seen_ / pts.length };
   }
   c = best || { e: [mid.x, mid.y + 8, mid.z] }; sides.set(key, c); return c;
