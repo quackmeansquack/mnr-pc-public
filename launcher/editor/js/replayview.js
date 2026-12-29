@@ -8,6 +8,9 @@ import * as K from './track.js';
 import { World, LAUNCHER, sky } from './world.js';
 import { Replay, STATE, NSTATE, PROP } from './replay.js';
 import { Res, Cars, seen } from './cars.js';
+import { readActing } from './acting.js';
+import { readParts, Faces } from './faces.js';
+import { Watch, readMiens, mienAt } from './gestures.js';
 import { effects as around, wheels, follow, chase, cross, MARKS, PIT, DIST } from './fx.js';
 
 const $ = s => document.querySelector(s), { min, max, abs, floor, round, hypot, sin, cos, atan2, PI, exp } = Math, clamp = (v, a, b) => min(b, max(a, v)), lerp = (a, b, k) => a + (b - a) * k;
@@ -25,17 +28,25 @@ function colours(name) { const t = LAUNCHER.find(t => t[0] === name) || LAUNCHER
 (async () => {
   try {
     const game = new Game(), [b] = await Promise.all([fetch('/api/replay?file=' + encodeURIComponent(file)).then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'The replay could not be read.'); return r.arrayBuffer(); }), game.load(say)]);
-    colours(game.info.theme); S.mph = game.info.mph === true; say('Reading the race'); Q = await Replay.open(b, k => say(`Reading the race, ${round(k * 100)}%`));
+    colours(game.info.theme); S.mph = game.info.mph === true; say('Reading the race'); const held = new Watch(); Q = await Replay.open(b, k => say(`Reading the race, ${round(k * 100)}%`), false, f => held.add(f, STATE));
     gl = makeGL($('#cv')); if (!gl) throw new Error('The 3D view needs WebGL 2. Update your graphics driver.'); size();
     say('Building the track'); await new Promise(r => setTimeout(r, 30)); scene = new Scene(game, gl, () => { dirty = true; if (scene.again && world && !scene.busy) { scene.again = false; world.cover(); } }); scene.lift = .012; scene.solid = (pos, index) => wall({ mats: [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0], l: [0] }, { meshes: [{ material: '', pos, index }] }); res = new Res(gl); await scene.real();
     let info = null; if (Q.track) try { info = Q.cmd ? K.readInfo(Q.cmd) : null; const D = M.fromTrack(K.read(Q.track), game.pieces, info || {}); D.name = info?.name || 'Track'; world = new World(game, gl, scene, D); world.build(); gl.tod = Q.info?.light?.length === 60 ? Float32Array.from(Q.info.light, (v, i) => i === 3 || i === 55 ? 1 : v) : /* (shadows and spots are still off as a race starts) */ daylight(D.world); } catch (e) { console.warn('track', e); }
     Object.assign(S, { Q, gl, scene, world, spot }); S.D = world?.D; $('#title').textContent = tidy(info?.name) || (Q.info.track ? 'Track ' + Q.info.track : 'Race'); const d = new Date(Q.info.date); $('#about').textContent = [info?.creator && 'by ' + info.creator, Q.info.extreme && 'Extreme', Q.info.online && 'online', isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })].filter(Boolean).join(', '); document.title = $('#title').textContent;
-    if (world) res.track = id => game.texture(id, game.packOf(world.D.theme)).catch(() => null); say('Loading karts and drivers'); S.cars = cars = new Cars(gl, res, Q); cars.load().then(() => dirty = true); prepare(); await props();
+    if (world) res.track = id => game.texture(id, game.packOf(world.D.theme)).catch(() => null); say('Loading karts and drivers'); S.cars = cars = new Cars(gl, res, Q); prepare(); faces(held).then(() => dirty = true); await props();
     if (/[\\/]saved[\\/]|^saved/.test(file)) saved();
     S.who = Math.max(0, Q.racers.findIndex(r => r?.type === 1)); S.t = Q.start; ui(); $('#boot').hidden = true; S.on = true; last = performance.now(); requestAnimationFrame(tick); addEventListener('resize', () => { size(); dirty = true; });
   } catch (e) { fail(e); }
 })();
 function size() { const r = min(2, devicePixelRatio || 1); for (const c of [$('#cv'), $('#ov')]) { c.width = round(innerWidth * r); c.height = round(innerHeight * r); } S.r = r; }
+
+// ---- the drivers' faces: which parts they have is in their characters' files, what they did with them in how they moved ----
+async function faces(held) {
+  const get = async p => { const d = await res.get(p); if (!d) throw new Error('Could not read ' + p.slice(6)); return d; };
+  try { cars.faces = new Faces(res, readParts(await get('/game/GLOBAL-KART/PARTS.BIN'))); } catch (e) { console.warn('Drivers keep one face', e); }
+  await cars.load(); if (!cars.faces) return; dirty = true; try { const A = await readActing(get); S.miens = await readMiens(held, A, S.go); S.script = A.faces; } catch (e) { console.warn('Drivers keep one face', e); }
+  await Promise.all(cars.cars.map(c => c.face?.load()));
+}
 
 // ---- what is known of the whole race before it is shown ----
 const at = (i, s) => Q.sum.at[i][s], X = 1 / 4096;
@@ -183,7 +194,7 @@ async function tick(now) {
   try { await draw(S.t); if (now - tickUi > 90 || !S.on) { tickUi = now; live(); } } catch (e) { console.error(e); } busy = false;
 }
 async function draw(t) {
-  const { a, b, k } = await Q.around(t); gl.now = t; cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = S.view = look(t); effects(t); { const k = spot(S.who, t); if (k && S.cam !== 'map') scene.tufts(k.x, k.z); } const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
+  const { a, b, k } = await Q.around(t); gl.now = t; if (S.miens) cars.cars.forEach((c, s) => c.face?.show(mienAt(S.miens[s], S.script, t))); cars.show(a, b, k, S.cam === 'driver' ? S.who : -1); move(a, b, k); cam = S.view = look(t); effects(t); { const k = spot(S.who, t); if (k && S.cam !== 'map') scene.tufts(k.x, k.z); } const L = scene.look || {}, o = world ? sky(world.D, L, cam) : { sun: [.4, .8, .4], sunC: [1, .92, .8], sky: { top: [.18, .4, .7], hor: [.62, .74, .84] }, fog: [.62, .74, .84], fd: 3000, noLand: true };
   if (S.cam === 'map') o.fog = null; PM = gl.draw(cam, { ...o, small: S.cam !== 'map', grid: 0, lim: world ? world.D.size / 2 : 1e9 }).P; over(t);
 }
 /** Names over the karts; everybody as a dot on the map. */

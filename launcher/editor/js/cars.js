@@ -2,6 +2,7 @@
 import { modelPack, readModel, boneNames, unpackDxt } from './models.js';
 import { unpack } from './pack.js';
 import { NSTATE, POSES } from './replay.js';
+import { plain, slopes } from './faces.js';
 const { min, max, hypot } = Math, COLOUR = 0xdce06689, SHINE = 0xcb460ec7, BUMPS = [0xecadc789, 0xadbe1a5a], FLASH = 0x19410f73, KART_PAINT = 0xee4686e1, DRIVER_PAINT = 0x0899822d, ACROSS = 320, NAMES = new TextDecoder('latin1');
 // the colours a player gives a part go over its picture in these two materials (Vynl, skCarPartPaint); a mask says which of the three goes where, mostly the first
 const DYED = [0x6a025ef5, 0x6a466c58], MASK = 0xcefc139c;
@@ -60,12 +61,12 @@ function baked(gl, file) {
 export class Cars {
   constructor(gl, res, replay) { this.gl = gl; this.res = res; this.q = replay; this.paint = new Map(); this.cars = replay.racers.map(r => new Car(this, r)); this.rows = null; }
   /** A racer's baked pictures, { tex, nrm, spc } or null: a creation's come with the recording, the game's own racers' are on the disc. */
-  painted(hash) {
+  painted(hash, driver) {
     if (!hash) return null; let p = this.paint.get(hash); if (p) return p; const q = this.q.pictures, kinds = ['FINAL', 'BASE'].flatMap(a => [...'51'].map(b => [a, b]));
     const one = async k => {
-      const had = kinds.map(([a, b]) => q.get(`${hash}_${a}_${k}_${b}`)).find(f => f), tries = had ? [had] : [];
-      if (!tries.length) for (const a of ['FINAL', 'BASE']) { const f = await this.res.get(`/game/COMPOSITES/ROM/COMPRESSED/${hash}_${a}_${k}_1.BIN`).catch(() => null); if (f) { tries.push(f); break; } }
-      try { return tries.length ? baked(this.gl, tries[0]) : null; } catch (e) { console.warn(e); return null; }
+      const from = kinds.find(([a, b]) => q.get(`${hash}_${a}_${k}_${b}`)), had = from && q.get(`${hash}_${from[0]}_${k}_${from[1]}`), tries = had ? [had] : []; let bare = from?.[0] === 'BASE';
+      if (!tries.length) for (const a of ['FINAL', 'BASE']) { const f = await this.res.get(`/game/COMPOSITES/ROM/COMPRESSED/${hash}_${a}_${k}_1.BIN`).catch(() => null); if (f) { tries.push(f); bare = a === 'BASE'; break; } }
+      try { return !tries.length ? null : driver && bare && k === 'N' ? this.gl.painted(slopes(plain(tries[0])), 512) : baked(this.gl, tries[0]); } /* (a driver without a face yet has heights there) */ catch (e) { console.warn(e); return null; }
     };
     this.paint.set(hash, p = Promise.all(['D', 'N', 'S'].map(one)).then(([tex, nrm, spc]) => tex && { tex, nrm, spc })); return p;
   }
@@ -80,7 +81,7 @@ export class Cars {
 class Car {
   constructor(all, r) { this.all = all; this.r = r; this.items = []; this.at = new Float32Array(IDENT); this.on = false; this.lit = null; }
   async load() {
-    const { res, gl } = this.all, r = this.r, mine = this.loading = Symbol(), jobs = [], out = []; if (this.all.faces && this.whose !== r) { this.whose = r; this.face = await this.all.faces.of(r, this.all.q.pictures).catch(e => { console.warn(r.name, e); return null; }); if (this.loading !== mine) return; this.face?.show({}); this.face?.load(); }
+    const { res, gl } = this.all, r = this.r, mine = this.loading = Symbol(), jobs = [], out = []; if (this.all.faces && this.whose !== r) { this.whose = r; this.face = await this.all.faces.of(r, this.all.q.pictures, this).catch(e => { console.warn(r.name, e); return null; }); if (this.loading !== mine) return; this.face?.show({}); this.face?.load(); }
     const add = (ids, item) => { const id = (ids || []).find(x => x); if (!id) return; const at = out.push(null) - 1; jobs.push((async () => { const m = await res.model(id); if (m) out[at] = await this.parts(m, item); })()); };
     (r.wheels || []).forEach((w, i) => add(w, { node: 2 + i, tint: r.wheelTints?.[i] })); add(r.body, { node: 1, tint: r.bodyTint });
     for (const name of POSES) {
@@ -98,7 +99,7 @@ class Car {
     if (item.put === null && item.names && m.bones?.[0] === 'Bip01 Head' && m.max[2] < .45) return l; // (spikes and the like without their place would lie at the driver's feet)
     for (const x of m.meshes) {
       const of = (...s) => x.textures.find(t => s.includes(t.slot))?.id, c = of(COLOUR); if (!c && x.textures.some(t => t.slot === FLASH)) continue;
-      const own = c === KART_PAINT ? await all.painted(this.r.kartPaint) : c === DRIVER_PAINT ? this.face?.own || await all.painted(this.r.driverPaint) : null, dyed = !own && item.tint?.length === 9 && DYED.includes(x.shader), [t, n, s, u] = own ? [null, null, null] : await Promise.all([c, of(...BUMPS), of(SHINE), dyed && of(MASK)].map(i => res.picture(i))), k = u || dyed && t && !of(MASK) && await res.maskOf(t.name); if (c && !own && !t && c !== KART_PAINT && c !== DRIVER_PAINT) continue;
+      const own = c === KART_PAINT ? await all.painted(this.r.kartPaint) : c === DRIVER_PAINT ? this.face?.own || await all.painted(this.r.driverPaint, true) : null, dyed = !own && item.tint?.length === 9 && DYED.includes(x.shader), [t, n, s, u] = own ? [null, null, null] : await Promise.all([c, of(...BUMPS), of(SHINE), dyed && of(MASK)].map(i => res.picture(i))), k = u || dyed && t && !of(MASK) && await res.maskOf(t.name); if (c && !own && !t && c !== KART_PAINT && c !== DRIVER_PAINT) continue;
       let q = x; if (item.names && m.bones && x.bone) { const to = m.bones.map(b => max(0, item.names.indexOf(b))); q = { ...x, bone: x.bone.map(b => to[b] || 0) }; if (item.put?.length) moved(q, item.put); }
       const bent = !!(item.names && m.bones && x.bone); x.fig ||= new Map(); const key = bent ? item.names.join() + (item.put || '') : ''; let fig = x.fig.get(key); if (!fig) x.fig.set(key, fig = gl.figure(q));
       l.push({ ...item, tint: dyed ? item.tint : null, mask: k?.t, mesh: fig, row: -1, skin: bent ? item.row : -1, bone: item.pose && !bent ? item.bone ?? 0 : undefined, at: new Float32Array(12), tex: own ? own.tex : t?.t, nrm: own ? own.nrm : n?.t, spc: own ? own.spc : s?.t, cut: /glass/i.test(x.material) && t?.dxt === 5 ? -2 : own ? 0 : t ? t.cut === -1 ? -2 : t.cut : 0, name: x.material, brake: /BRAKELIGHT/i.test(x.material), lamp: /HEADLIGHT/i.test(x.material), al: item.look?.length ? item.look[9] / 255 : 1 });

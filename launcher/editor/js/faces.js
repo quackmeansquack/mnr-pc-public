@@ -39,9 +39,9 @@ function head(q) {
   }
   const n = at.size, i = new Int32Array(n), p = new Float32Array(3 * n); let o = 0; for (const [k, w] of at) { i[o] = k; p.set(w, 3 * o++); } return { i, p };
 }
-/** The points of the head a slide falls on: { i, u, v }. The left eye is the right one in a mirror. */
+/** The points of the head a slide falls on: { i, u, v }. The right eye is thrown in a mirror. */
 function thrown(H, k, s) {
-  const i = [], u = [], v = [], [a, b, c] = s.turn, ca = cos(a), sa = -sin(a), cb = cos(b), sb = sin(b), cc = cos(c), sc = -sin(c), w = SIZE[k] * s.size[0] * (k === 'L' ? 1 : -1), h = SIZE[k] * s.size[1]; if (!w || !h) return { i, u, v };
+  const i = [], u = [], v = [], [a, b, c] = s.turn, ca = cos(a), sa = -sin(a), cb = cos(b), sb = sin(b), cc = cos(c), sc = -sin(c), w = SIZE[k] * s.size[0] * (k === 'R' ? -1 : 1), h = SIZE[k] * s.size[1]; if (!w || !h) return { i, u, v };
   for (let n = 0; n < H.i.length; n++) {
     const x = H.p[3 * n], y = H.p[3 * n + 1], z = H.p[3 * n + 2] - FROM, X = x * cc + y * sc, Y = -x * sc + y * cc, y2 = Y * ca + z * sa, z2 = -Y * sa + z * ca; if (y2 > 0) continue;
     const U = .5 + (X * cb + z2 * sb) / w, V = .5 - (-X * sb + z2 * cb) / h; if (U < 0 || V < 0 || U >= 1 || V >= 1) continue; i.push(H.i[n]); u.push(U); v.push(V);
@@ -54,8 +54,8 @@ function spot(p, u, v, o) {
   for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { const q = 4 * (min(p.h - 1, max(0, y0 + j)) * p.w + min(p.w - 1, max(0, x0 + i))), a = (i ? fx : 1 - fx) * (j ? fy : 1 - fy), t = p.px[q + 3] / 255 * a; o[0] += p.px[q] * t; o[1] += p.px[q + 1] * t; o[2] += p.px[q + 2] * t; o[3] += t; }
   if (o[3] > 0) { o[0] /= o[3]; o[1] /= o[3]; o[2] /= o[3]; } return o;
 }
-/** Half as large. */
-function halved(p) { const w = p.w >> 1, h = p.h >> 1, px = new Uint8Array(4 * w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let a = 0; const s = [0, 0, 0]; for (const q of [0, 1, p.w, p.w + 1]) { const k = 4 * (2 * y * p.w + 2 * x + q), t = p.px[k + 3]; a += t; for (let c = 0; c < 3; c++) s[c] += p.px[k + c] * t; } const o = 4 * (y * w + x); for (let c = 0; c < 3; c++) px[o + c] = a ? s[c] / a : 0; px[o + 3] = a / 4; } return { w, h, px }; }
+/** Half as large. apart: its four channels have nothing to do with each other (a mask). */
+function halved(p, apart) { const w = p.w >> 1, h = p.h >> 1, px = new Uint8Array(4 * w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let a = 0; const s = [0, 0, 0]; for (const q of [0, 1, p.w, p.w + 1]) { const k = 4 * (2 * y * p.w + 2 * x + q), t = p.px[k + 3], z = apart ? 1 : t; a += t; for (let c = 0; c < 3; c++) s[c] += p.px[k + c] * z; } const o = 4 * (y * w + x); for (let c = 0; c < 3; c++) px[o + c] = apart ? s[c] / 4 : a ? s[c] / a : 0; px[o + 3] = a / 4; } return { w, h, px }; }
 /** What an expression puts on the picture: { i, d: colour and how much of it covers, s: shine }. */
 function slide(T, s, D, S, M) {
   const n = T.i.length, i = [], d = [], g = [], c = [0, 0, 0, 0], m = [0, 0, 0, 0], h = [0, 0, 0, 0]; for (let k = 0; k < n; k++) {
@@ -66,25 +66,26 @@ function slide(T, s, D, S, M) {
   return { i: Int32Array.from(i), d: Float32Array.from(d), s: S ? Float32Array.from(g) : null };
 }
 /** One of the game's baked pictures as plain colours. */
-function plain(file) {
+export function plain(file) {
   const d = unpack(file); if (d.length < N * N * 2) return Uint8Array.from(unpackDxt(d, N, N, 1)); const o = new Uint8Array(N * N * 4), v = new DataView(d.buffer, d.byteOffset);
   for (let i = 0; i < N * N; i++) { const p = v.getUint16(2 * i); o[4 * i] = round((p >> 11) * 255 / 31); o[4 * i + 1] = round((p >> 5 & 63) * 255 / 63); o[4 * i + 2] = round((p & 31) * 255 / 31); o[4 * i + 3] = 255; } return o;
 }
 /** The picture without a face has heights where the finished one has directions. */
-function slopes(h) { const o = new Uint8Array(h.length), at = (x, y) => h[4 * ((y & N - 1) * N + (x & N - 1)) + 1]; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const q = 4 * (y * N + x); o[q] = max(0, min(255, 124 + .6 * (at(x + 1, y) - at(x - 1, y)))); o[q + 1] = max(0, min(255, 125 + .6 * (at(x, y + 1) - at(x, y - 1)))); o[q + 2] = 255; o[q + 3] = 255; } return o; }
+export function slopes(h) { const o = new Uint8Array(h.length), at = (x, y) => h[4 * ((y & N - 1) * N + (x & N - 1)) + 1]; for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const q = 4 * (y * N + x); o[q] = max(0, min(255, 124 + .6 * (at(x + 1, y) - at(x - 1, y)))); o[q + 1] = max(0, min(255, 125 + .6 * (at(x, y + 1) - at(x, y - 1)))); o[q + 2] = 255; o[q + 3] = 255; } return o; }
 
 /** Makes faces for racers. res: the game's models and pictures (cars.js), parts: readParts. */
 export class Faces {
-  constructor(res, parts) { this.res = res; this.parts = parts; this.heads = new WeakMap(); this.spare = 0; }
-  /** The face of racer r, or null: it has none, or this copy of the game doesn't know the character. */
-  async of(r, pictures) {
+  constructor(res, parts) { this.res = res; this.parts = parts; this.heads = new WeakMap(); this.made = new WeakMap(); }
+  /** The face of racer r in a kart (two karts can have the same driver, each with a face of their own), or null: it has none, or this copy of the game doesn't know the character. */
+  of(r, pictures, car) { let l = this.made.get(car); if (!l) this.made.set(car, l = new Map()); let p = l.get(r); if (!p) l.set(r, p = this.make(r, pictures)); return p; }
+  async make(r, pictures) {
     const { res } = this, key = r.driverPaint; if (!/^[0-9A-F]{16}$/.test(key || '')) return null; const file = await res.get('/api/res/character/' + key).catch(() => null); if (!file) return null; const slots = readFace(file); if (!Object.keys(slots).length) return null;
     const from = async (a, k) => { for (const b of '51') { const p = pictures.get(`${key}_${a}_${k}_${b}`) || (a === 'BASE' ? await res.get(`/game/COMPOSITES/ROM/COMPRESSED/${key}_${a}_${k}_${b}.BIN`).catch(() => null) : null); if (p) return plain(p); } return null; };
     const [d, s, n, had] = await Promise.all([from('BASE', 'D'), from('BASE', 'S'), from('BASE', 'N'), from('FINAL', 'N')]); if (!d) return null;
     let H = null; for (const ids of r.pose.driver?.skins || []) { const m = await res.model((ids || []).find(x => x)), q = m && m.max[2] > 1.1 && m.min[2] < .1 && m.meshes.find(x => x.textures.find(t => t.slot === COLOUR)?.id === PAINT); if (q) { H = this.heads.get(q); if (!H) this.heads.set(q, H = head(q)); break; } }
     return H ? new Face(this, slots, H, d, s, had || n && slopes(n)) : null;
   }
-  async pixels(id) { if (!id) return null; const d = await this.res.get('/api/res/picture/' + id).catch(() => null); if (!d) return null; const v = new DataView(d.buffer, d.byteOffset), w = v.getInt32(0, true), h = v.getInt32(4, true); let p = { w, h, px: unpackDxt(d.subarray(64), w, h, v.getInt32(12, true)) }; while (p.w > 160) p = halved(p); return p; }
+  async pixels(id, apart) { if (!id) return null; const d = await this.res.get('/api/res/picture/' + id).catch(() => null); if (!d) return null; const v = new DataView(d.buffer, d.byteOffset), w = v.getInt32(0, true), h = v.getInt32(4, true); let p = { w, h, px: unpackDxt(d.subarray(64), w, h, v.getInt32(12, true)) }; while (p.w > 160) p = halved(p, apart); return p; }
 }
 class Face {
   constructor(all, slots, H, d, s, n) {
@@ -95,7 +96,7 @@ class Face {
   /** Which part a slot shows for an expression: every eye and mouth names its own for all of them. */
   part(slot, name) { const p = this.all.parts.get(slot.q.part), id = p.at.get(hash('ANIM_' + (/^sil$/i.test(name) ? 'REST' : name.toUpperCase()))); return id && this.all.parts.has(id) ? id : slot.q.part; }
   /** An expression, once its pictures are there. */
-  slide(slot, id) { let p = slot.has.get(id); if (!p) { const at = this.all.parts.get(id).at, one = k => this.all.pixels(at.get(k)); slot.has.set(id, p = { ready: null }); p.done = Promise.all([one(PICTURE), one(SHINE), one(MASK)]).then(([D, S, M]) => { p.ready = D ? slide(slot.T, slot.q, D, S, M) : { i: [], d: [], s: null }; }).catch(() => { p.ready = { i: [], d: [], s: null }; }); } return p; }
+  slide(slot, id) { let p = slot.has.get(id); if (!p) { const at = this.all.parts.get(id).at, one = k => this.all.pixels(at.get(k), k === MASK); slot.has.set(id, p = { ready: null }); p.done = Promise.all([one(PICTURE), one(SHINE), one(MASK)]).then(([D, S, M]) => { p.ready = D ? slide(slot.T, slot.q, D, S, M) : { i: [], d: [], s: null }; }).catch(() => { p.ready = { i: [], d: [], s: null }; }); } return p; }
   /** Gets every expression the character has, so that none is late. */
   load() { return Promise.all(this.slots.flatMap(s => { const p = this.all.parts.get(s.q.part), ids = new Set([s.q.part]); for (const id of p.at.values()) if (this.all.parts.has(id)) ids.add(id); return [...ids].map(id => this.slide(s, id).done); })); }
   /** Shows a face: { L, R, M }, names of expressions. True if that changed the picture. */

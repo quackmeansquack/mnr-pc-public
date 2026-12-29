@@ -12,7 +12,7 @@ function layout(r) {
 
 export class Replay {
   /** The file's parts; frames are unpacked when they are looked at. `progress` hears how far the first look through it is (0 to 1). */
-  static async open(buffer, progress, few) { // (few: without the look at every frame)
+  static async open(buffer, progress, few, look) { // (few: without the look at every frame; look: gets each part on the way)
     const b = new Uint8Array(buffer), v = new DataView(buffer), q = new Replay(); if (text.decode(b.subarray(0, 4)) !== 'MNRP' || b[4] !== 1) throw new Error('This is not a replay this launcher can show.');
     Object.assign(q, { racers: [], versions: [], blocks: [], pictures: new Map(), props: [], track: null, cmd: null, info: null, cache: new Map() });
     for (let o = 8; o + 8 <= b.length;) {
@@ -31,7 +31,7 @@ export class Replay {
     for (const [i, k] of q.blocks.entries()) {
       const f = await q.block(i); k.t0 = f.t[0]; k.t1 = f.t[f.t.length - 1]; k.first = S.n; S.n += f.t.length;
       for (let j = 0; j < f.t.length; j++) { S.t.push(f.t[j]); S.at.push(f.racers.map(r => r.v.slice(j * r.n, j * r.n + NSTATE + 8))); }
-      for (const m of f.moving) moves.add(m); if (progress && ++done % 8 === 0) { progress(done / q.blocks.length); await new Promise(r => setTimeout(r)); }
+      for (const m of f.moving) moves.add(m); look?.(f); if (progress && ++done % 8 === 0) { progress(done / q.blocks.length); await new Promise(r => setTimeout(r)); }
     }
     q.moves = moves; q.start = S.t[0]; q.end = S.t.at(-1); return q;
   }
