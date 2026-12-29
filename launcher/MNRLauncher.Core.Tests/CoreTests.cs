@@ -1601,7 +1601,7 @@ sealed class CoreTests(string tmp)
         Write(Path.Combine(disc, "WORLD", "TRACKSTUDIO", "GLOBAL", "MODELS.BIN"), "disc");
         Write(Path.Combine(update, "SECRET.BIN"), "no"); Write(Path.Combine(update, "GLOBAL-KART", "OTHER.BIN"), "no");
         Write(Path.Combine(update, "GLOBAL-KART", "TEXTUREPACK.PERM.BIN"), "noise"); Write(Path.Combine(update, "GLOBAL-KART", "TEXTUREPACK.PERM.BIN.OLD"), "no");
-        Write(Path.Combine(update, "ANIMATION", "KART.BIN"), "moves"); Write(Path.Combine(disc, "GLOBAL", "ACT", "KARTBLEND.BTR"), "blends"); Write(Path.Combine(update, "GLOBAL", "ACT", "ROBOTOYLITE.ACT"), "rules"); Write(Path.Combine(update, "GLOBAL", "ACT", "ROBOTOY.AUD"), "no");
+        Write(Path.Combine(update, "ANIMATION", "KART.BIN"), "moves"); Write(Path.Combine(disc, "GLOBAL", "ACT", "KARTBLEND.BTR"), "blends"); Write(Path.Combine(update, "GLOBAL", "ACT", "ROBOTOYLITE.ACT"), "rules"); Write(Path.Combine(update, "GLOBAL", "ACT", "ROBOTOY.AUD"), "faces"); Write(Path.Combine(update, "GLOBAL", "ACT", "KART.AUD"), "no");
         var s = new Settings();
         using var ed = new TrackEditor(() => s);
         using var web = new HttpClient(new HttpClientHandler { UseCookies = true, AllowAutoRedirect = true });
@@ -1628,8 +1628,16 @@ sealed class CoreTests(string tmp)
             Eq(((int)r.StatusCode, r.Content.ReadAsStringAsync().GetAwaiter().GetResult()), (206, "345"), "editor: a part of a pack");
         }
         Eq(Code(web, "/game/GLOBAL-KART/TEXTUREPACK.PERM.BIN"), 200, "editor: the pictures behind the noise brushes");
-        Eq((Text("/game/ANIMATION/KART.BIN"), Text("/game/GLOBAL/ACT/ROBOTOYLITE.ACT"), Text("/game/GLOBAL/ACT/KARTBLEND.BTR")), ("moves", "rules", "blends"), "editor: how the racers move");
-        foreach (var bad in new[] { "SECRET.BIN", "GLOBAL/ACT/ROBOTOY.AUD", "GLOBAL-KART/OTHER.BIN", "GLOBAL-KART/TEXTUREPACK.PERM.BIN.OLD", "WORLD/TRACKSTUDIO/..%2f..%2fSECRET.BIN", "WORLD/TRACKSTUDIO/..%5c..%5cSECRET.BIN", "WORLD/TRACKSTUDIO//THEME01/MODELS.BIN" })
+        Eq((Text("/game/ANIMATION/KART.BIN"), Text("/game/GLOBAL/ACT/ROBOTOYLITE.ACT"), Text("/game/GLOBAL/ACT/KARTBLEND.BTR"), Text("/game/GLOBAL/ACT/ROBOTOY.AUD")), ("moves", "rules", "blends", "faces"), "editor: how the racers move");
+        // a character of two parts, by the number its pictures have: the parts' numbers in the game's order, then the four before them
+        var who = new byte[0x40 + 2 * 0x114]; for (var i = 0; i < who.Length; i++) who[i] = (byte)(i * 7 % 251); foreach (var a0 in new[] { 0x40, 0x154 }) new byte[] { 0x52, 0x88, 0xbf, 0x5b }.CopyTo(who, a0);
+        var order = new[] { 0x40, 0x154 }.SelectMany(a0 => who[(a0 + 0x50)..(a0 + 0xe4)].Concat(who[(a0 + 0xfc)..(a0 + 0x114)])).Concat(who[0x30..0x40]).ToArray(); var number = CreationDownload.Crc64(order, 0);
+        Eq(GameCharacters.KeyOf(who), number, "characters: the number of a plain one"); var packed = new byte[0x40 + who.Length + (who.Length + 31) / 32]; "QCMP"u8.CopyTo(packed); packed[11] = 0x40; packed[0x1e] = (byte)(who.Length >> 8); packed[0x1f] = (byte)who.Length;
+        for (int i = 0, o = 0x40; i < who.Length; i += 32) { var n = Math.Min(32, who.Length - i); packed[o++] = (byte)(n - 1); who.AsSpan(i, n).CopyTo(packed.AsSpan(o)); o += n; }
+        Eq(GameCharacters.KeyOf(packed), number, "characters: the number of a packed one"); Eq(GameCharacters.KeyOf([1, 2, 3]), 0ul, "characters: anything else"); Eq(GameCharacters.KeyOf(packed[..200]), 0ul, "characters: a file cut short");
+        Eq(Code(web, $"/api/res/character/{number:X16}"), 404, "characters: not there yet"); var home = Path.Combine(Paths.CreationsData, "DOWNLOAD", "CHARACTER"); Directory.CreateDirectory(home); File.WriteAllBytes(Path.Combine(home, "00001388_BEAR.SAV"), packed);
+        Check(web.GetByteArrayAsync($"{at}/api/res/character/{number:X16}").GetAwaiter().GetResult().AsSpan().SequenceEqual(packed), "characters: found among those from the server"); Eq(Code(stranger, $"/api/res/character/{number:X16}"), 403, "characters: no key, no character"); Eq(Code(web, "/api/res/character/0000000000000000"), 404, "characters: no number");
+        foreach (var bad in new[] { "SECRET.BIN", "GLOBAL/ACT/KART.AUD", "GLOBAL-KART/OTHER.BIN", "GLOBAL-KART/TEXTUREPACK.PERM.BIN.OLD", "WORLD/TRACKSTUDIO/..%2f..%2fSECRET.BIN", "WORLD/TRACKSTUDIO/..%5c..%5cSECRET.BIN", "WORLD/TRACKSTUDIO//THEME01/MODELS.BIN" })
             Eq(Code(web, "/game/" + bad), 404, "editor: not handed out: " + bad);
 
         var mine = Path.Combine(Paths.CreationsData, "LOCAL", "TRACK");

@@ -110,11 +110,12 @@ public static class GameModels
         }
     }
 
-    /// <summary>Unpacks what the game packed ("PMCQ", little endian here), as far as there is room and data; other data is copied. Returns how much came out.</summary>
-    static int Unpack(ReadOnlySpan<byte> b, Span<byte> o)
+    /// <summary>Unpacks what the game packed ("PMCQ" with little endian numbers, "QCMP" with big endian ones), as far as there is room and data; other data is copied. Returns how much came out.</summary>
+    internal static int Unpack(ReadOnlySpan<byte> b, Span<byte> o)
     {
-        if (b.Length < 0x40 || BinaryPrimitives.ReadUInt32BigEndian(b) != 0x504D4351) { int c = Math.Min(b.Length, o.Length); b[..c].CopyTo(o); return c; }
-        int i = BinaryPrimitives.ReadInt32LittleEndian(b[8..]), n = (int)Math.Min(o.Length, BinaryPrimitives.ReadInt64LittleEndian(b[0x18..])), p = 0, h = 0; Span<int> lengths = stackalloc int[32], backs = stackalloc int[32];
+        var big = b.Length >= 0x40 && BinaryPrimitives.ReadUInt32BigEndian(b) == 0x51434D50;
+        if (b.Length < 0x40 || !big && BinaryPrimitives.ReadUInt32BigEndian(b) != 0x504D4351) { int c = Math.Min(b.Length, o.Length); b[..c].CopyTo(o); return c; }
+        int i = big ? BinaryPrimitives.ReadInt32BigEndian(b[8..]) : BinaryPrimitives.ReadInt32LittleEndian(b[8..]), n = (int)Math.Min(o.Length, big ? BinaryPrimitives.ReadInt64BigEndian(b[0x18..]) : BinaryPrimitives.ReadInt64LittleEndian(b[0x18..])), p = 0, h = 0; Span<int> lengths = stackalloc int[32], backs = stackalloc int[32];
         while (i < b.Length && p < n)
         {
             int c = b[i++];

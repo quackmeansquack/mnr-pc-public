@@ -65,14 +65,23 @@ function rules(e) {
 /** The actions of an .ACT file: path -> action. */
 export function readActs(text, out = new Map()) {
   const num = (e, k, d = 0) => e.a[k] === undefined ? d : +e.a[k], node = (e, path) => {
-    const n = { path: path + '\\' + e.a.Name, play: e.tag === 'ActionNodePlayable', ...rules(kid(e, 'Conditions')), clips: [], opps: [], hands: [], spawns: [], next: null, kids: [] }; out.set(low(n.path), n);
+    const n = { path: path + '\\' + e.a.Name, play: e.tag === 'ActionNodePlayable', ...rules(kid(e, 'Conditions')), clips: [], opps: [], hands: [], spawns: [], faces: [], next: null, kids: [] }; out.set(low(n.path), n);
     const tracks = l => { for (const t of l) {
       if (t.tag === 'TrackGroup' || t.tag === 'Tracks') tracks(t.kids); else if (t.tag === 'AnimationTrack' || t.tag === 'BlendTreeTrack') n.clips.push({ clip: low(t.a.Animation || t.a.BlendTreeName || ''), tree: t.tag === 'BlendTreeTrack', lead: t.a.Master === 'true', from: num(t, 'TimeBegin'), to: num(t, 'TimeEnd', -1), start: num(t, 'StartTime'), in: num(t, 'BlendInTime'), out: num(t, 'BlendOutTime'), how: t.a.PlayMode, add: t.a.BlendMode === 'ADD', set: /^(none)?$/i.test(t.a.WeightSet || '') ? null : low(t.a.WeightSet) });
       else if (t.tag === 'OpportunityTrack') n.opps.push({ to: low(t.a.Node), from: num(t, 'TimeBegin'), till: num(t, 'TimeEnd', -1), first: num(t, 'Priority'), ...rules(kid(t, 'Conditions')) });
+      else if (t.tag === 'FacialAnimTrack') n.faces.push({ at: num(t, 'TimeBegin'), name: low(t.a.FacialName), loop: t.a.PlayMode === 'CYCLIC' });
       else if (t.tag === 'SequenceTrack') n.next = low(t.a.Node); else if (t.tag === 'SpawnTrack') n.spawns.push({ at: num(t, 'TimeBegin'), node: low(t.a.Node), lead: t.a.Master === 'true' });
       else if (/^Target(At|De)tachTrack$/.test(t.tag) && / Hand$/.test(t.a.AttachJoint)) n.hands.push({ at: num(t, 'TimeBegin'), hand: / L /.test(t.a.AttachJoint) ? 0 : 1, on: t.tag === 'TargetAttachTrack' }); } };
     tracks(e.kids.filter(k => k.tag === 'Tracks')); n.opps.sort((a, b) => b.first - a.first); n.hands.sort((a, b) => a.at - b.at); for (const k of kid(e, 'Children')?.kids || []) n.kids.push(node(k, n.path)); return n; };
   for (const e of xml(text).kids) if (e.a.Name) node(e, '\\Global'); return out;
+}
+/** The game's face script: name -> { L, R, M: what each eye and the mouth do, [from, expression], till: when the last of it starts }. What is said counts as the mouth. */
+export function readFaces(text) {
+  const out = new Map(); for (const m of text.matchAll(/<DialogTrack2 Name="([^"]*)"([\s\S]*?)<\/DialogTrack2>/g)) {
+    const f = { L: [], R: [], M: [], till: 0 }; for (const t of m[2].matchAll(/<(MouthTrack|PhonemeTrack|EyeLeftTrack|EyeRightTrack)\s([^>]*)>/g)) { const at = +(/TimeBegin="([^"]*)"/.exec(t[2])?.[1] || 0), name = /Name="([^"]*)"/.exec(t[2])?.[1]; if (name) { f[t[1][0] === 'E' ? t[1][3] : 'M'].push([at, name]); f.till = max(f.till, at); } }
+    for (const k of 'LRM') f[k].sort((a, b) => a[0] - b[0]); out.set(low(m[1]), f);
+  }
+  return out;
 }
 /** Clips that go over into one another with the steering wheel: name -> [{ at: angle, clip }]. */
 export function readBlends(text) { const out = new Map(), walk = e => { if (e.tag === 'BlendDirectionNode') out.set(low(e.a.Name), kid(e, 'Children').kids.map((k, i) => ({ at: +e.a['Weight' + i], clip: low(k.a.Name) }))); else e.kids.forEach(walk); }; walk(xml(text)); return out; }
@@ -82,7 +91,7 @@ export function readSets(text) { const out = new Map(); for (const s of xml(text
 const DIR = '/game/GLOBAL/ACT/', HOME = { driver: ['\\global\\player\\kart\\master', '\\global\\playerlite\\kart\\master'], kart: ['\\global\\chassis\\steering\\idle', '\\global\\chassislite\\steering\\idle'] };
 /** Everything there is to know about how racers move. get: path -> bytes. */
 export async function readActing(get) {
-  const text = async n => new TextDecoder().decode(await get(DIR + n)), [bank, blends, sets, ...acts] = await Promise.all([get('/game/ANIMATION/KART.BIN').then(readBank), text('KARTBLEND.BTR').then(readBlends), text('CHASSISWEIGHTSETS.XML').then(readSets), ...['ROBOTOY', 'ROBOTOYLITE', 'CHASSIS', 'CHASSISLITE'].map(n => text(n + '.ACT'))]), nodes = new Map(); acts.forEach(t => readActs(t, nodes)); return { bank, blends, sets, nodes };
+  const text = async n => new TextDecoder().decode(await get(DIR + n)), [bank, blends, sets, ...acts] = await Promise.all([get('/game/ANIMATION/KART.BIN').then(readBank), text('KARTBLEND.BTR').then(readBlends), text('CHASSISWEIGHTSETS.XML').then(readSets), ...['ROBOTOY', 'ROBOTOYLITE', 'CHASSIS', 'CHASSISLITE'].map(n => text(n + '.ACT'))]), nodes = new Map(); acts.forEach(t => readActs(t, nodes)); return { bank, blends, sets, nodes, faces: await text('ROBOTOY.AUD').then(readFaces).catch(() => new Map()) };
 }
 const than = (a, how, b) => how === '<' ? a < b : how === '>' ? a > b : how === '<=' ? a <= b : how === '>=' ? a >= b : a === b, ease = w => w * w * (3 - 2 * w);
 /** One thing that is animated by the rules: a driver or a kart. what it knows of the race comes with every step:
@@ -90,7 +99,7 @@ const than = (a, how, b) => how === '<' ? a < b : how === '>' ? a > b : how === 
 export class Actor {
   constructor(A, kind, lite, names, rnd = Math.random) {
     this.A = A; this.names = names; this.n = names.length; this.rnd = rnd; this.p = new Float32Array(this.n * 7); this.s = new Float32Array(this.n * 7); this.has = new Uint8Array(this.n); for (let i = 0; i < this.n; i++) this.p[7 * i + 6] = 1;
-    this.voices = []; this.turns = new Map(); this.hands = [1, 1]; this.on = [true, true]; this.main = { home: A.nodes.get(HOME[kind][lite ? 1 : 0]), node: null, kids: [] }; this.parts = Array.from({ length: 4 }, () => ({ d: null, map: null, o: 0, w: 0 }));
+    this.voices = []; this.turns = new Map(); this.hands = [1, 1]; this.on = [true, true]; this.main = { home: A.nodes.get(HOME[kind][lite ? 1 : 0]), node: null, kids: [] }; this.parts = Array.from({ length: 4 }, () => ({ d: null, map: null, o: 0, w: 0 })); this.mien = null; this.looks = { L: 'STANDARD', R: 'STANDARD', M: 'REST' };
   }
   holds(l) {
     const w = this.w, one = c => c.k === 'ActionRequest' ? w.ask.has(c.what) : c.k === 'VehicleSpeed' ? than(w.speed, c.than, c.x) : c.k === 'KartAirTime' ? than(w.air, c.than, c.x) : c.k === 'RacePosition' ? than(w.place, c.than, c.x) : c.k === 'LastRacePositionChange' ? than(w.gained, c.than, c.x) : c.k === 'TimeSinceChangeRacePosition' ? than(w.since, c.than, c.x) : c.k === 'WeaponShoulderCheck' ? than(0, c.than, c.x) : false;
@@ -104,16 +113,18 @@ export class Actor {
   }
   /** A branch leaves what it plays, for n or nothing. What it added on top fades, the rest stays until something else has taken over. */
   go(b, n) {
-    if (b.node) for (const h of b.node.hands) if (h.at < 0) this.on[h.hand] = h.on; const drop = x => { for (const v of this.voices) if (v.by === x && (v.add || v.set)) v.gone = true; x.kids.forEach(drop); x.kids = []; }; drop(b); b.node = n; b.t = 0; b.odds = null; if (!n) return;
-    b.clips = n.clips.map(c => ({ c, len: this.long(c) })).filter(c => c.len > 0); b.hands = n.hands.filter(h => h.at >= 0); b.spawns = n.spawns.slice(); const lead = b.clips.filter(c => c.c.lead); b.end = n.spawns.some(s => s.lead) ? Infinity : lead.length ? max(...lead.map(c => c.c.from + c.len)) : 0;
+    if (b.node) { for (const h of b.node.hands) if (h.at < 0) this.on[h.hand] = h.on; for (const f of b.node.faces) if (f.at < 0) this.wear(f); } const drop = x => { for (const v of this.voices) if (v.by === x && (v.add || v.set)) v.gone = true; x.kids.forEach(drop); x.kids = []; }; drop(b); b.node = n; b.t = 0; b.odds = null; if (!n) return;
+    b.clips = n.clips.map(c => ({ c, len: this.long(c) })).filter(c => c.len > 0); b.hands = n.hands.filter(h => h.at >= 0); b.spawns = n.spawns.slice(); b.faces = n.faces.filter(f => f.at >= 0); const lead = b.clips.filter(c => c.c.lead); b.end = n.spawns.some(s => s.lead) ? Infinity : lead.length ? max(...lead.map(c => c.c.from + c.len)) : 0;
   }
+  /** Starts a face. One that goes round starts again a moment after its last change. */
+  wear(f) { const q = this.A.faces.get(f.name); if (q) this.mien = { q, t: 0, round: f.loop ? q.till + .5 : 0 }; }
   /** How long a clip of an action lasts, 0 if the game doesn't have it. */
   long(c) { if (c.tree) return this.A.blends.has(c.clip) ? Infinity : 0; const k = this.A.bank.get(c.clip); return !k ? 0 : c.to >= 0 ? max(.01, c.to - c.from) : c.how === 'CYCLIC' || c.how === 'HOLDLASTFRAME' ? Infinity : max(.01, k.dur - c.start); }
   run(b, dt) {
     let d = dt; for (let hop = 0; hop < 9; hop++) {
       const n = b.node; if (!n) { const to = this.pick(b.home); if (!to) return; this.go(b, to); continue; } b.t += d; d = 0;
       b.clips = b.clips.filter(({ c, len }) => { if (b.t < c.from) return true; this.voices.push({ by: b, c, clips: c.tree ? this.A.blends.get(c.clip) : null, clip: c.tree ? null : this.A.bank.get(c.clip), t: 0, len, w: 0, add: c.add, set: c.set, gone: false }); return false; });
-      while (b.hands.length && b.t >= b.hands[0].at) { const h = b.hands.shift(); this.on[h.hand] = h.on; } b.spawns = b.spawns.filter(s => { if (b.t < s.at) return true; b.kids.push({ home: this.A.nodes.get(s.node), node: null, kids: [] }); return false; });
+      while (b.hands.length && b.t >= b.hands[0].at) { const h = b.hands.shift(); this.on[h.hand] = h.on; } b.faces = b.faces.filter(f => b.t < f.at || this.wear(f)); b.spawns = b.spawns.filter(s => { if (b.t < s.at) return true; b.kids.push({ home: this.A.nodes.get(s.node), node: null, kids: [] }); return false; });
       let to = null; for (const o of n.opps) { if (b.t < o.from || o.till >= 0 && b.t > o.till || !this.holds(o.all)) continue; if (o.odds !== null) { b.odds ||= new Map(); if (!b.odds.has(o)) b.odds.set(o, this.rnd() * 100 < o.odds); if (!b.odds.get(o)) continue; } if (to = this.pick(this.A.nodes.get(o.to))) break; }
       if (to) this.go(b, to); else if (b.t >= b.end) this.go(b, n.next ? this.pick(this.A.nodes.get(n.next)) : null); else break;
     }
@@ -123,6 +134,7 @@ export class Actor {
     this.w = w; this.run(this.main, dt); const V = this.voices; let over = -1;
     V.forEach((v, i) => { v.t += dt; const c = v.c; if (v.add && !v.gone && v.t >= v.len) v.gone = true; v.w = v.gone ? c.out > 0 ? v.w - dt / c.out : 0 : c.in > 0 ? min(1, v.w + dt / c.in) : 1; if (!v.add && !v.set && v.w >= 1) over = i; });
     this.voices = V.filter((v, i) => (v.add || v.set ? !v.gone || v.w > 0 : i >= over)); for (let h = 0; h < 2; h++) this.hands[h] = max(0, min(1, this.hands[h] + (this.on[h] ? dt : -dt) / .15));
+    const m = this.mien; if (m) { m.t += dt; if (m.round && m.t >= m.round) m.t %= m.round; for (const k in this.looks) for (const [at, name] of m.q[k]) { if (at > m.t) break; this.looks[k] = name; } }
     this.pose();
   }
   /** What a voice looks like just now goes into s: one clip, or two next to each other round the steering wheel. */

@@ -87,6 +87,9 @@ vec3 k=lit(c*1.3,n,z)*(1.-.35*s.r);k+=sunC*z*pow(max(dot(n,H),0.),mix(12.,140.,s
     /** Karts and drivers: { mesh (figure), at: 12 numbers or null, row: of the bones or -1, tex, nrm, spc, cut, glow, hide }. */
     actors: [],
     /** The bones' matrices, `w` numbers of four across, one skeleton a row. */
+    /** A square picture of n x n plain colours that changes now and then: part of it is painted anew. */
+    painted(d, n) { const x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, d); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); if (an) gl.texParameterf(gl.TEXTURE_2D, an.TEXTURE_MAX_ANISOTROPY_EXT, 8); return x; },
+    repaint(t, d, x, y, w, h) { const was = gl.getParameter(gl.TEXTURE_BINDING_2D); gl.bindTexture(gl.TEXTURE_2D, t); gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, w, h, gl.RGBA, gl.UNSIGNED_BYTE, d); gl.generateMipmap(gl.TEXTURE_2D); gl.bindTexture(gl.TEXTURE_2D, was); },
     bones(d, w, h) { gl.bindTexture(gl.TEXTURE_2D, bones); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, w, h, 0, gl.RGBA, gl.FLOAT, d); },
     /** Sparks and flames (they add light), smoke, and marks on the road (triangles). */
     fire: null, smoke: null, marks: null,

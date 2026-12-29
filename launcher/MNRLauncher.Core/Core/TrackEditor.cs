@@ -109,8 +109,8 @@ public sealed class TrackEditor : IDisposable
         "downloaded" => Path.Combine(Paths.CreationsData, "DOWNLOAD", "TRACK"),
         _ => Path.Combine(UpdateData, "ROM", "TRACK"),
     };
-    /// <summary>What the page may read of the game: the building parts, their models, pictures and movements, how its racers move and when, the shaders with their settings, the paint of its own racers, the texts and the game's tracks.</summary>
-    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|ANIMATION/KART\.BIN$|GLOBAL/ACT/(ROBOTOY|ROBOTOYLITE|CHASSIS|CHASSISLITE)\.ACT$|GLOBAL/ACT/(KARTBLEND\.BTR|CHASSISWEIGHTSETS\.XML)$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/STATEBLOCKS\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
+    /// <summary>What the page may read of the game: the building parts, their models, pictures and movements, how its racers move and look and when, the shaders with their settings, the paint of its own racers, the texts and the game's tracks.</summary>
+    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|ANIMATION/KART\.BIN$|GLOBAL/ACT/(ROBOTOY|ROBOTOYLITE|CHASSIS|CHASSISLITE)\.ACT$|GLOBAL/ACT/(KARTBLEND\.BTR|CHASSISWEIGHTSETS\.XML|ROBOTOY\.AUD)$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/STATEBLOCKS\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
 
     static Dictionary<string, byte[]>? grounds;
     /// <summary>The grounds of the two themes that came with the update: their colour (TERRAINDIFFUSE_n), and what lights them and the edges of their roads
@@ -433,6 +433,10 @@ public sealed class TrackEditor : IDisposable
             {   // one model or picture of a kart, a driver or a prop
                 var d = m.Groups[1].Value == "model" ? await GameModels.ModelOf(res) : await GameModels.PictureOf(res);
                 if (d != null) { await Send(net, 200, "application/octet-stream", d); return; }
+            }
+            else if ((m = Regex.Match(p, "^/api/res/character/([0-9A-F]{16})$")).Success)
+            {   // who a racer is, by the number of its pictures
+                if (GameCharacters.Of(Convert.ToUInt64(m.Groups[1].Value, 16)) is { } who) { await Send(net, 200, "application/octet-stream", who); return; }
             }
             else if (p.StartsWith("/game/")) { var f = GameFile(p["/game/".Length..]); if (f != null) { await SendFile(net, q, f); return; } if (Ground(p["/game/".Length..]) is { } g) { await Send(net, 200, "application/octet-stream", g); return; } }
             else if (Page(p == "/" ? "index.html" : p[1..]) is { } page) { await Send(net, 200, Mime(p == "/" ? ".html" : Path.GetExtension(p)), page); return; }

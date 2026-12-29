@@ -10,6 +10,7 @@ import { matrix } from './gl.js';
 import { speeds, limits, lap, BOOST } from './pace.js';
 import { line, fresh, drive, sway } from './driver.js';
 import { readActing, Acting } from './acting.js';
+import { readParts, Faces } from './faces.js';
 import { effects, wheels, follow, chase, rnd, MARKS } from './fx.js';
 const { hypot, sin, cos, atan2, sqrt, min, max, abs, sign, round, floor, ceil, PI } = Math, clamp = M.clamp, mod = M.mod, mix = M.mix, AT = NSTATE, ONE = 4096, TURN = 16384, G = 29, WHEEL = .2; // (a wheel's size)
 /** What a prop does with karts. */
@@ -28,7 +29,7 @@ export class TestKarts {
     const { A } = this; this.n = n; if (!n) { this.list = []; this.quiet(); return; } if (!this.src) this.src = this.read(); let q; try { q = await this.src; } catch (e) { this.src = null; this.n = 0; this.list = []; this.quiet(); throw e; }
     if (this.n !== n) return; const me = q.racers.find(r => r?.type === 1) || q.racers.find(Boolean), rest = q.racers.filter(r => r && r !== me), who = Array.from({ length: n }, (_, i) => !i || !rest.length ? me : rest[(i - 1) % rest.length]);
     this.res ||= new Res(A.gl); this.res.track = id => A.game.texture(id, A.game.packOf(A.D.theme)).catch(() => null); this.cars = new Cars(A.gl, this.res, { racers: who, pictures: q.pictures });
-    this.list = who.map((r, i) => { const w = q.ways.get(r), k = this.list[i]; return { i, r, name: !i ? A.game.info.player || r.name : tidy(r.name) + (i > rest.length && rest.length ? ' ' + Math.ceil(i / rest.length) : ''), w, a: { r, n: r.n, v: w.on.slice() }, hist: [], ...fresh(), play: null, old: null, mix: 0, picked: 0, ...(k ? { set: true, way: k.way, v: k.v, from: k.from, last: k.last, best: k.best, laps: k.laps } : { set: false, way: 0, v: 0 }), s: k?.s ?? 0, off: k?.off ?? 0, y: null, vy: 0, spin: i, charge: 0, boost: 0, pads: 0 }; }); await this.cars.load(); this.acting ||= readActing(get).catch(e => { this.acting = null; console.warn('Drivers sit still', e); }); const rules = await this.acting; if (this.n !== n) return; if (rules) for (const c of this.list) if (c.r.pose?.kart?.bones && c.r.pose.driver?.bones) c.acts = new Acting(rules, c.r.pose, c.i > 0); A.V.paint();
+    this.list = who.map((r, i) => { const w = q.ways.get(r), k = this.list[i]; return { i, r, name: !i ? A.game.info.player || r.name : tidy(r.name) + (i > rest.length && rest.length ? ' ' + Math.ceil(i / rest.length) : ''), w, a: { r, n: r.n, v: w.on.slice() }, hist: [], ...fresh(), play: null, old: null, mix: 0, picked: 0, ...(k ? { set: true, way: k.way, v: k.v, from: k.from, last: k.last, best: k.best, laps: k.laps } : { set: false, way: 0, v: 0 }), s: k?.s ?? 0, off: k?.off ?? 0, y: null, vy: 0, spin: i, charge: 0, boost: 0, pads: 0 }; }); this.parts ||= get('/game/GLOBAL-KART/PARTS.BIN').then(readParts).catch(e => { this.parts = null; console.warn('Drivers keep one face', e); }); const parts = await this.parts; if (this.n !== n) return; if (parts) this.cars.faces = new Faces(this.res, parts); await this.cars.load(); this.acting ||= readActing(get).catch(e => { this.acting = null; console.warn('Drivers sit still', e); }); const rules = await this.acting; if (this.n !== n) return; if (rules) for (const c of this.list) if (c.r.pose?.kart?.bones && c.r.pose.driver?.bones) c.acts = new Acting(rules, c.r.pose, c.i > 0); A.V.paint();
   }
   /** The newest replay for the player, and with fewer than seven others in it, the one with the most racers for the rest. */
   async read() {
@@ -75,7 +76,7 @@ export class TestKarts {
     const cls = A.set.kclass, skill = A.set.kskill; if (!this.lim || this.for !== cls + '.' + skill) { this.for = cls + '.' + skill; this.pace = speeds(cls, skill); this.lim = limits(g, this.pace); this.line = line(g); this.guess = lap(g, cls, skill); }
     this.things(); this.decks = this.ramps.size ? A.scene.decks(this.ramps) : null; const n = max(1, ceil(dt * 90)), h = dt / n; for (let k = 0; k < n; k++) { this.t += h; this.list.forEach((c, i) => this.drive(c, i, h)); }
     this.meet(); for (const c of this.list) { this.act(c, dt); if (dt && c.acts) c.acts.step(min(dt, .1), this.feel(c, min(dt, .1))); this.put(c); c.hist.push({ t: this.t, x: c.p[0], y: c.p[1], z: c.p[2], f: c.f, u: c.u, g: (c.drift && !c.air ? 1 : 0) | (c.scrape > 0 ? 4 : 0), side: c.side || 1, air: c.air, fire: c.boost > 0 ? 1 : 0, v: c.v }); while (c.hist.length > 2 && c.hist[0].t < this.t - MARKS - .5) c.hist.shift(); }
-    this.fly(dt); const block = k => ({ block: { racers: this.list.map(c => c[k]) }, f: 0 }); this.cars.show(block('a'), block('a'), 0); this.lean();
+    let faces = 2; for (const c of this.list) if (faces && c.acts && this.cars.cars[c.i].face?.show(c.acts.driver.looks)) faces--; this.fly(dt); const block = k => ({ block: { racers: this.list.map(c => c[k]) }, f: 0 }); this.cars.show(block('a'), block('a'), 0); this.lean();
   }
   drive(c, i, h) {
     const { A } = this, g = A.g, L = g.L, loop = A.D.closed, P = this.pace, set = A.set, many = this.list.length;
