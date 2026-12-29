@@ -1601,6 +1601,7 @@ sealed class CoreTests(string tmp)
         Write(Path.Combine(disc, "WORLD", "TRACKSTUDIO", "GLOBAL", "MODELS.BIN"), "disc");
         Write(Path.Combine(update, "SECRET.BIN"), "no"); Write(Path.Combine(update, "GLOBAL-KART", "OTHER.BIN"), "no");
         Write(Path.Combine(update, "GLOBAL-KART", "TEXTUREPACK.PERM.BIN"), "noise"); Write(Path.Combine(update, "GLOBAL-KART", "TEXTUREPACK.PERM.BIN.OLD"), "no");
+        Write(Path.Combine(update, "ANIMATION", "KART.BIN"), "moves"); Write(Path.Combine(disc, "GLOBAL", "ACT", "KARTBLEND.BTR"), "blends"); Write(Path.Combine(update, "GLOBAL", "ACT", "ROBOTOYLITE.ACT"), "rules"); Write(Path.Combine(update, "GLOBAL", "ACT", "ROBOTOY.AUD"), "no");
         var s = new Settings();
         using var ed = new TrackEditor(() => s);
         using var web = new HttpClient(new HttpClientHandler { UseCookies = true, AllowAutoRedirect = true });
@@ -1627,7 +1628,8 @@ sealed class CoreTests(string tmp)
             Eq(((int)r.StatusCode, r.Content.ReadAsStringAsync().GetAwaiter().GetResult()), (206, "345"), "editor: a part of a pack");
         }
         Eq(Code(web, "/game/GLOBAL-KART/TEXTUREPACK.PERM.BIN"), 200, "editor: the pictures behind the noise brushes");
-        foreach (var bad in new[] { "SECRET.BIN", "GLOBAL-KART/OTHER.BIN", "GLOBAL-KART/TEXTUREPACK.PERM.BIN.OLD", "WORLD/TRACKSTUDIO/..%2f..%2fSECRET.BIN", "WORLD/TRACKSTUDIO/..%5c..%5cSECRET.BIN", "WORLD/TRACKSTUDIO//THEME01/MODELS.BIN" })
+        Eq((Text("/game/ANIMATION/KART.BIN"), Text("/game/GLOBAL/ACT/ROBOTOYLITE.ACT"), Text("/game/GLOBAL/ACT/KARTBLEND.BTR")), ("moves", "rules", "blends"), "editor: how the racers move");
+        foreach (var bad in new[] { "SECRET.BIN", "GLOBAL/ACT/ROBOTOY.AUD", "GLOBAL-KART/OTHER.BIN", "GLOBAL-KART/TEXTUREPACK.PERM.BIN.OLD", "WORLD/TRACKSTUDIO/..%2f..%2fSECRET.BIN", "WORLD/TRACKSTUDIO/..%5c..%5cSECRET.BIN", "WORLD/TRACKSTUDIO//THEME01/MODELS.BIN" })
             Eq(Code(web, "/game/" + bad), 404, "editor: not handed out: " + bad);
 
         var mine = Path.Combine(Paths.CreationsData, "LOCAL", "TRACK");

@@ -109,8 +109,8 @@ public sealed class TrackEditor : IDisposable
         "downloaded" => Path.Combine(Paths.CreationsData, "DOWNLOAD", "TRACK"),
         _ => Path.Combine(UpdateData, "ROM", "TRACK"),
     };
-    /// <summary>What the page may read of the game: the building parts, their models, pictures and movements, the shaders with their settings, the paint of its own racers, the texts and the game's tracks.</summary>
-    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/STATEBLOCKS\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
+    /// <summary>What the page may read of the game: the building parts, their models, pictures and movements, how its racers move and when, the shaders with their settings, the paint of its own racers, the texts and the game's tracks.</summary>
+    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|ANIMATION/KART\.BIN$|GLOBAL/ACT/(ROBOTOY|ROBOTOYLITE|CHASSIS|CHASSISLITE)\.ACT$|GLOBAL/ACT/(KARTBLEND\.BTR|CHASSISWEIGHTSETS\.XML)$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/STATEBLOCKS\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
 
     static Dictionary<string, byte[]>? grounds;
     /// <summary>The grounds of the two themes that came with the update: their colour (TERRAINDIFFUSE_n), and what lights them and the edges of their roads
