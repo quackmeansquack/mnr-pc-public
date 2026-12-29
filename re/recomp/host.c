@@ -1629,7 +1629,7 @@ static void gcm_get_tiled_pitch(ctx_t *c) {
     for (unsigned i = 0; i < sizeof pitches / 4; i++) if (pitches[i] >= ARG32(0)) { RET(pitches[i]); return; }
     RET(0);
 }
-/* [perf] lines (always on): every 30 s and for the whole session at exit - fps, slow frames, GPU time per frame,
+/* [perf] lines (always on): every 30 s and for the whole session at exit - fps, slow frames,
  * time blocked in Present (GPU backlog), and the busiest guest threads by CPU time - so any machine's log shows its bottleneck */
 typedef struct { uint32_t hist[256]; long frames; double t0, gpu, pres; long gpuf; uint64_t thr[128], proc, sys; long shc, shus, shskip, shwait; } perf_win_t;
 static perf_win_t perf_w, perf_s;   /* window, session */

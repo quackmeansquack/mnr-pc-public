@@ -88,11 +88,24 @@ plat_thread_t *plat_thread_self(void) {
 void plat_thread_exit(void) { ExitThread(0); __builtin_unreachable(); }
 void plat_thread_set_priority(plat_thread_t *t, int prio) { SetThreadPriority(t ? (HANDLE)t : GetCurrentThread(), prio); }
 static uint64_t ft64(FILETIME a) { return ((uint64_t)a.dwHighDateTime << 32) | a.dwLowDateTime; }
+/* CPU time from the cycles Windows counts at every switch. GetThreadTimes only looks who is running at each clock tick: threads
+ * that work in short bursts between ticks hardly show (bug report, Core Ultra 9 185H: 5% for threads that were busy).
+ * The rate of those cycles (the time stamp counter's) is measured once, over the time since the program started. */
+static uint64_t cyc_t0; static int64_t cyc_q0;
+__attribute__((constructor)) static void cyc_begin(void) { LARGE_INTEGER q; QueryPerformanceCounter(&q); cyc_q0 = q.QuadPart; cyc_t0 = __rdtsc(); }
+static double cyc_100ns(void) {   /* 100 ns units per cycle */
+    static double k; if (k > 0) return k;
+    LARGE_INTEGER q, f; QueryPerformanceFrequency(&f); QueryPerformanceCounter(&q);
+    if (q.QuadPart - cyc_q0 < f.QuadPart / 10) { Sleep(100); QueryPerformanceCounter(&q); }
+    uint64_t t = __rdtsc() - cyc_t0; return k = (double)(q.QuadPart - cyc_q0) * 1e7 / (double)f.QuadPart / (double)(t ? t : 1);
+}
 uint64_t plat_thread_cpu_100ns(plat_thread_t *t) {
+    ULONG64 cy = 0; if (t && QueryThreadCycleTime((HANDLE)t, &cy) && cy) return (uint64_t)((double)cy * cyc_100ns());
     FILETIME c, e, k, u;
     return t && GetThreadTimes((HANDLE)t, &c, &e, &k, &u) ? ft64(k) + ft64(u) : 0;
 }
 uint64_t plat_process_cpu_100ns(void) {
+    ULONG64 cy = 0; if (QueryProcessCycleTime(GetCurrentProcess(), &cy) && cy) return (uint64_t)((double)cy * cyc_100ns());
     FILETIME c, e, k, u;
     return GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u) ? ft64(k) + ft64(u) : 0;
 }
