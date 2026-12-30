@@ -50,6 +50,7 @@ public class CreationsPage(Action<int, int>? counted = null) : CreationCards
         if (check != null) return;
         check = AddButton("Check for problems", Check);
         AddButton("Import…", async () => { var f = await Dialogs.OpenFiles("Import", [("ModNation creations", ["*.mnrcreation"])], multiple: true); if (f.Count > 0) await Import(f); });
+        AddButton("Import Vita tracks\u2026", ImportVita);
     }
 
     /// <summary>The names the player's own creations carry.</summary>
@@ -171,6 +172,30 @@ public class CreationsPage(Action<int, int>? counted = null) : CreationCards
         if (failed.Count > 0) await Dialogs.Message(string.Join("\n\n", failed.Take(8)) + (failed.Count > 8 ? $"\n\n…and {failed.Count - 8} more." : ""), "Import failed", DialogIcon.Error);
     }
 
+    /// <summary>Adds the tracks the player made in Road Trip on the PS Vita, from a zip or a folder of its decrypted save.</summary>
+    async Task ImportVita()
+    {
+        const string Title = "Import Vita tracks";
+        if (!await GameClosed()) return;
+        var zip = await Dialogs.OpenFiles("Your Road Trip save (zip)", [("Road Trip save (zip)", ["*.zip"])]);
+        string? path = zip.Count > 0 ? zip[0] : null;
+        if (path == null)
+        {
+            if (!await Dialogs.Confirm("No zip picked. Pick a folder instead? It can be the decrypted Road Trip save, or a folder with its .TRK and .CMD files.", Title)) return;
+            path = await Dialogs.OpenFolder("The Road Trip save's folder");
+        }
+        if (string.IsNullOrEmpty(path)) return;
+        VitaImport.Result r;
+        try { var me = Accounts.ExportName(S); r = await Task.Run(() => VitaImport.Import(path, me)); }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { await Dialogs.Message("Nothing was imported.\n\n" + ex.Message, Title, DialogIcon.Warning); return; }
+        if (r.Added.Count > 0) Say(r.Added.Count == 1 ? $"{r.Added[0]} imported" : $"{r.Added.Count} tracks imported");
+        Refresh();
+        var more = new List<string>();
+        if (r.Had.Count > 0) more.Add(r.Had.Count == 1 ? $"You already have {r.Had[0]}." : $"You already have {r.Had.Count} of these tracks.");
+        if (r.Others > 0) more.Add($"{(r.Others == 1 ? "One track was" : r.Others + " tracks were")} made by other players and left out. Only your own can be imported.");
+        if (r.Failed.Count > 0) more.Add("Not imported:\n" + string.Join("\n", r.Failed.Take(8)) + (r.Failed.Count > 8 ? $"\nand {r.Failed.Count - 8} more." : ""));
+        if (more.Count > 0) await Dialogs.Message(string.Join("\n\n", more), Title, r.Failed.Count > 0 ? DialogIcon.Warning : DialogIcon.Information);
+    }
     async Task Check()
     {
         check!.IsEnabled = false;

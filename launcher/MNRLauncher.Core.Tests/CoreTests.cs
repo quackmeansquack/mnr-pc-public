@@ -83,6 +83,7 @@ sealed class CoreTests(string tmp)
             ThumbnailAndInstallerTests(); Reset();
             CreationStoreTests(); Reset();
             CreationLibraryTests(); DlcListTests(); Reset();
+            VitaImportTests(); Reset();
             ModTests(); Reset();
             CreationSyncTests(); Reset();
             BugReportTests(); Reset();
@@ -1574,6 +1575,33 @@ sealed class CoreTests(string tmp)
         return (trk, cmd);
     }
 
+    // ------------------------------------------------------------------------------------------------------------ VitaImport
+    void VitaImportTests()
+    {
+        var save = Path.Combine(Paths.Root, "vita", "PCSA00001", "DATA");
+        void Put(string dir, uint id, string name, uint state, byte filler, Action<byte[], byte[]>? spoil = null)
+        {
+            var trk = OwnTrack(id, name, filler).trk; var cmd = FullCmd(id, name, "VitaName", 1, state, trk); spoil?.Invoke(trk, cmd);
+            var stem = Path.Combine(save, dir, "TRACK", $"{id:X8}_{name.Replace(" ", "").ToUpperInvariant()}"); Directory.CreateDirectory(Path.GetDirectoryName(stem)!);
+            File.WriteAllBytes(stem + ".TRK", trk); File.WriteAllBytes(stem + ".CMD", cmd); File.WriteAllBytes(stem + ".PNG", Png(256, 256, SKColors.Green));
+        }
+        Put("LOCAL", 5000, "Loop One", 0, 1); Put("LOCAL", 5001, "Loop Two", 0, 2); Put("LOCAL", 70000, "Shared", 2, 3);
+        Put("LOCAL", 5002, "Bad Data", 0, 4, (t, c) => t[0x70] ^= 1); Put("LOCAL", 5003, "Not One", 0, 5, (t, c) => t[0] = 0); Put("LOCAL", 5004, "Cut", 0, 6, (t, c) => { c[0x98] = 0x7F; });
+        Put("DOWNLOAD-NGP", 80000, "Theirs", 3, 7);
+        var zip = Path.Combine(Paths.Root, "vita.zip"); System.IO.Compression.ZipFile.CreateFromDirectory(Path.Combine(Paths.Root, "vita"), zip);
+        var r = VitaImport.Import(Path.Combine(Paths.Root, "vita"), "Me");
+        Eq(string.Join(",", r.Added), "Loop One,Loop Two,Shared", "vita: the player's own tracks"); Eq(r.Others, 1, "vita: others' are left out"); Eq(r.Failed.Count, 3, "vita: damaged ones: " + string.Join(" / ", r.Failed));
+        var l = CreationLibrary.Scan(["Me"]); Eq(l.Count, 3, "vita: three in the game"); Check(l.All(c => c is { Area: "LOCAL", Kind: "Track", Mine: true, Creator: "Me", Files.Count: 4 } && c.Problems.Count == 0), "vita: whole: " + string.Join(" ", l.SelectMany(c => c.Problems)));
+        Eq(string.Join(",", l.Select(c => c.Id).Order()), "5000,5001,5002", "vita: numbers of the game's own");
+        foreach (var c in l)
+        {
+            var trk = File.ReadAllBytes(c.Stem + ".TRK"); Check(VitaImport.Marked(trk), "vita: marked"); Check(CreationDownload.Valid(File.ReadAllBytes(c.Stem + ".CMD"), trk), "vita: signed again");
+        }
+        Check(!VitaImport.Marked(OwnTrack(5000, "x", 1).trk), "vita: others aren't marked");
+        r = VitaImport.Import(zip); Eq((r.Added.Count, r.Had.Count, r.Others), (0, 3, 1), "vita: the same again, from a zip");
+        Eq(CreationLibrary.Scan([]).Count, 3, "vita: not added twice");
+        var none = Path.Combine(Paths.Root, "none"); Directory.CreateDirectory(none); var said = ""; try { VitaImport.Import(none); } catch (InvalidDataException e) { said = e.Message; } Check(said.StartsWith("No tracks here"), "vita: a folder without tracks");
+    }
     /// <summary>The recorded races: reading the list, keeping, importing and handing one to the viewer; the settings that go with them.</summary>
     void ReplayTests()
     {

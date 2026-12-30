@@ -66,6 +66,14 @@ public static class TestModes
             }
             if (a.Length >= 2 && a[0] == "--rpcn-friends") return RpcnFriends(a);
             if (a.Length >= 2 && a[0] == "--selftest") return SelfTest(a);
+            if (a.Length == 3 && a[0] == "--import-vita")   // the My creations page's Import Vita tracks
+            {
+                var o = new StringWriter();
+                try { var r = VitaImport.Import(a[2]); o.WriteLine($"added {string.Join(" / ", r.Added)}; had {r.Had.Count}; others {r.Others}"); foreach (var f in r.Failed) o.WriteLine("failed " + f); foreach (var i in CreationLibrary.Scan([])) o.WriteLine($"{i.Id} {i.Name} by {i.Creator}, {i.Files.Count} files, picture {i.Picture != null}: {(i.Problems.Count == 0 ? "in order" : string.Join(" ", i.Problems))}"); }
+                catch (Exception ex) { o.WriteLine("ERROR " + ex.Message); }
+                File.WriteAllText(a[1], o.ToString());
+                return 0;
+            }
             if (a.Length == 4 && a[0] == "--import-save")   // the Save profiles page's Import PS3 save, into a new profile (not switched to)
             {
                 var o = new StringWriter();

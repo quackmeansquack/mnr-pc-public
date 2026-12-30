@@ -239,7 +239,7 @@ public sealed class TrackEditor : IDisposable
 
     /// <summary>Writes a track as Track Studio saves one. The track and its info file must pass the game's own checks (their
     /// checksums and id), and the version it replaces is kept in the launcher's data folder.</summary>
-    static uint Save(byte[] trk, byte[] cmd, byte[]? png, uint? replaces)
+    internal static uint Save(byte[] trk, byte[] cmd, byte[]? png, uint? replaces)
     {
         if (trk.Length < 0x40 || Encoding.ASCII.GetString(trk, 0, 4) != "QCMP") throw new InvalidDataException("That is not a track.");
         if (!CreationDownload.Valid(cmd, trk)) throw new InvalidDataException("The track's checksums don't match, so the game would not load it.");
@@ -290,7 +290,7 @@ public sealed class TrackEditor : IDisposable
     }
 
     /// <summary>The player's id on the server they play on, as the game wrote it into their newest creation (0 before the first).</summary>
-    static uint PlayerId()
+    internal static uint PlayerId()
     {
         foreach (var f in new[] { "TRACK", "VEHICLE", "CHARACTER" }.Select(k => PathCase.Resolve(Path.Combine(Paths.CreationsData, "LOCAL", k))).Where(Directory.Exists)
                      .SelectMany(d => PathCase.Files(d, "*.CMD")).OrderByDescending(File.GetLastWriteTimeUtc))
