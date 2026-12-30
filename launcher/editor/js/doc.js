@@ -98,15 +98,21 @@ export const rebuild = (D, g, j) => { g.ways[j] = W.build(D.ways[j], j, D, g, ru
 export const branches = g => (g.ways || []).filter(y => y.branch);
 /** The nearest road, on the lap or on a branch (way: which). */
 export function nearAny(g, x, z, trails) { let b = nearRoad(g, x, z); for (const y of trails ? g.ways || [] : branches(g)) { const r = nearRoad(y, x, z); if (r && (!b || r.dist < b.dist)) b = { ...r, way: y }; } return b; }
-/** What stands under a place where the ground is y high: the ground, or the road above it. open(): whether the ground is cut open there. */
-export function onRoad(g, x, z, y, open) {
+/** What stands under a place where the ground is y high: the ground, or the road above it. open(): whether the ground is cut open there. top: roads that pass over that height don't count. */
+export function onRoad(g, x, z, y, open, top = Infinity) {
   for (const q of g.ways?.length ? [g, ...branches(g)] : [g]) {
     if (q.M < 3 || q !== g && (x < q.box[0] || z < q.box[1] || x > q.box[2] || z > q.box[3])) continue; const r = nearRoad(q, x, z); if (!(r && r.dist < r.s.w / 2 + .5 && abs(r.off) <= r.s.w / 2 + .5)) continue;
-    const s = (q.branch ? q.w.pts[r.s.pt] : g.d.pts[r.s.seg])?.s, h = roadY(r.s, r.off); if (s && s.tunnel && open(y)) y = h; else if (s && s.bridge && !s.tunnel ? true : h > y - 3) y = max(y, h);
+    const s = (q.branch ? q.w.pts[r.s.pt] : g.d.pts[r.s.seg])?.s, h = roadY(r.s, r.off); if (h > top && h > y + 3) continue; if (s && s.tunnel && open(y)) y = h; else if (s && s.bridge && !s.tunnel ? true : h > y - 3) y = max(y, h);
   }
   return y;
 }
 export function nearRoad(g, x, z) { let b = null, q = 1e18; for (const s of g.S) { const e = (s.x - x) ** 2 + (s.z - z) ** 2; if (e < q) { q = e; b = s; } } if (!b) return null; return { s: b, dist: Math.sqrt(q), off: -(x - b.x) * b.tz + (z - b.z) * b.tx }; }
+/** The parts of the road and its branches that are in tunnels. */
+export const pipes = g => g && g.M > 2 ? [g, ...branches(g)].flatMap(q => q.S.filter(a => (q.branch ? q.w.pts[a.pt] : g.d.pts[a.seg])?.s?.tunnel)) : [];
+/** The part of a tunnel a place is in: { s, off: metres to the right, h: how high the road is there }, or null. m: that much further out counts too. */
+export function pipe(l, x, y, z, m = 0) {
+  let b = null, q = 1e9; for (const s of l) { const dx = x - s.x, dz = z - s.z, d = hypot(dx, dz); if (d >= q || d > s.w / 2 + 12 + m) continue; const on = dx * s.tx + dz * s.tz, off = dz * s.tx - dx * s.tz, h = roadY(s, off) + s.g * on; if (abs(on) > s.d / 2 + 2 || abs(off) > s.w / 2 + .5 + m || y < h - 3 - m || y > h + 8 + m) continue; q = d; b = { s, off, h }; } return b;
+}
 export const roadY = (s, off) => s.h - off * Math.tan(s.b * RAD);
 export function atS(g, s) { if (!g.M) return null; s = mod(s, g.L || 1); let a = 0, b = g.M - 1; while (a < b) { const m = a + b + 1 >> 1; g.S[m].s <= s ? a = m : b = m - 1; } return g.S[a]; }
 export const heading = s => atan2(s.tz, -s.tx) / RAD - 90;
