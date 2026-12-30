@@ -229,3 +229,18 @@ b64e28 prehook_height_field pre
 # a mesh that holds something else by the time it is drawn (host.c)
 7be2fc prehook_draw_list pre
 82b024 gate_mesh_draw gate
+
+# Road Trip weapons (rtmode.h): the item manager's constructor (before it reads the weapons), its lists of classes, making a weapon
+484028 prehook_rt_items_new pre
+483c4c native_rt_items_lists native
+49dcb8 gate_rt_item_make gate
+# ... computer drivers and the new weapons; what a kart holds; the secondary's button = boost; the race screen's name and picture
+2c0f30 native_rt_ai_use native
+2c0e20 prehook_rt_ai_class pre
+5a4c3c native_rt_held_weapon native
+5a2718 native_rt_fire native
+5a45c8 prehook_rt_held_frame pre
+49e3b8 prehook_rt_item_start pre
+4a3194 native_rt_class_text native
+25b6f4 prehook_rt_hud_name pre
+1db47c prehook_rt_hud_picture pre

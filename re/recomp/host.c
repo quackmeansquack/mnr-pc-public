@@ -4033,10 +4033,10 @@ static void race_setup_ai_find(uint32_t self) {
         if (ld_u32(w + 188) == self + 0x178 && ld_u32(w + 192) == 0x013801F8u && ld_u32(w + 196) == 3) { rs_ai_self = self; rs_ai_widget = w; return; }
     }
 }
-static void shuffle_off_poll(ctx_t *c, uint32_t screen); static void speed_row_poll(uint32_t screen);
+static void shuffle_off_poll(ctx_t *c, uint32_t screen); static void speed_row_poll(uint32_t screen); static void rt_row_poll(uint32_t screen);
 void prehook_race_setup_update(ctx_t *c) {
     uint32_t self = (uint32_t)c->r[3];
-    shuffle_off_poll(c, self); speed_row_poll(self);
+    shuffle_off_poll(c, self); speed_row_poll(self); rt_row_poll(self);
     if (!self || self != rs_ai_self || !rs_ai_widget) return;
     uint32_t ring = self + 752, guard = 0, w = 0;   /* (still in this screen's list) */
     for (uint32_t n = ld_u32(ring + 4); n && n != ring && guard < 64; n = ld_u32(n + 4), guard++) if (n - 4 == rs_ai_widget) { w = rs_ai_widget; break; }
@@ -4099,6 +4099,10 @@ static uint32_t toggle_row(ctx_t *t, uint32_t tag, uint32_t caption, uint32_t va
     return w;
 }
 static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint32_t name, char *out, size_t outn);
+/* Road Trip's weapons (rtmode.h): the race setup's row, and what the room's settings and the server say */
+static void rt_row(ctx_t *c, uint32_t screen); static void rt_row_poll(uint32_t screen);
+static volatile int rt_armed, rt_online_armed, rt_room, rt_server;   /* rt_server: 1 it knows such rooms, -1 it doesn't, 0 not known */
+static int rt_files(void) { const char *e = getenv("MNR_RT_ITEMS"); return e && *e; }   /* this player has Road Trip's files */
 /* ------------------------------------------------------------------ A fourth speed class */
 /* The single-player race setup's Speed row (value screen+388, 0 Fast .. 2 Fastest, labels 0x13801E4) gets a fourth choice.
  * About 40 places in the game read the race's speed (race setup +0x2BC), and the one that turns it into the karts' physics
@@ -4150,16 +4154,18 @@ void prehook_room_settings(ctx_t *c) {
     if (op > 1 || o < 0x10000 || ld_u32(o + 0x58) != 0x14C) return;
     uint32_t ev = ld_u32(o + 0x54); if (ev < 0x10000) return;
     sc_room_set(ld_u32(ev + 0x78) >> 31 && ld_u32(ev + 0x50) == 2 && sc_top() > 0);
+    int rt = (ld_u32(ev + 0x78) >> 30 & 1) && rt_files();
+    if (rt != rt_room) { rt_room = rt; printf("[roadtrip] the room's races have %s weapons\n", rt ? "Road Trip's" : "the game's own"); }
 }
 static int so_server(char *buf, size_t n); static void np_user_url(char *out, size_t n);
 static int sc_hello(void *arg) {   /* tells the server what this game knows; its answer says what the server does */
     (void)arg;
     char srv[64], user[200], path[300], s[160] = ""; np_user_url(user, sizeof user);
-    snprintf(path, sizeof path, "/mnrpc/hello?user=%s&can=extreme", user);
+    snprintf(path, sizeof path, "/mnrpc/hello?user=%s&can=extreme%s", user, rt_files() ? ",roadtrip" : "");
     uint8_t *b = NULL; int n = *user && so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
     if (n > 0) { size_t k = (size_t)n < sizeof s - 1 ? (size_t)n : sizeof s - 1; memcpy(s, b, k); s[k] = 0; }
     free(b);
-    int was = sc_server; if (n > 0) sc_server = strstr(s, "extreme-rooms 1") ? 1 : -1;
+    int was = sc_server; if (n > 0) { sc_server = strstr(s, "extreme-rooms 1") ? 1 : -1; rt_server = strstr(s, "roadtrip-rooms 1") ? 1 : -1; }
     if (was != sc_server) printf("[speed] online rooms of the fourth speed class: %s\n", sc_server > 0 ? "the server has them" : "not on this server");
     return 0;
 }
@@ -4333,7 +4339,7 @@ static void studio_size_row(ctx_t *c);
 void prehook_rs_list_commit(ctx_t *c) {   /* 0x6B2E20 (list, 1): only populateList's call, and Theme Select's */
     if ((uint32_t)c->lr == 0x7AB1F0u) { studio_size_row(c); return; }
     if ((uint32_t)c->lr != 0x7155D0u) return;
-    speed_row(ARG32(0) - 736);
+    speed_row(ARG32(0) - 736); rt_row(c, ARG32(0) - 736);
     if (!shuffle_on()) return;
     uint32_t screen = ARG32(0) - 736, ring = screen + 752, guard = 0;
     int online = 0, offline = 0;
@@ -4386,7 +4392,7 @@ static void fav_update(void) {   /* on the game thread: sends the list if it isn
     if (!base || fav_state == FAV_SENDING) return;
     for (uint32_t i = 0; i < 256; i++) { uint32_t v = ld_u32(base + 0x61C + 4 * i); if (v) ids[n++] = v; }
     if (fav_state == FAV_SENT && n == fav_n && !memcmp(ids, fav_ids, 4 * n)) return;
-    if (!fav_list) { fav_list = (uint32_t)(plat_filetime_now() * 2654435761u ^ (uint32_t)(uintptr_t)&base * 40503u) & 0x0FFFFFFFu; if (!fav_list) fav_list = 1; }
+    if (!fav_list) { fav_list = (uint32_t)(plat_filetime_now() * 2654435761u ^ (uint32_t)(uintptr_t)&base * 40503u) & 0x07FFFFFFu; if (!fav_list) fav_list = 1; }
     memcpy(fav_ids, ids, 4 * n); fav_n = n; fav_state = FAV_SENDING;
     if (!plat_thread_create(NULL, fav_send, NULL, 1 << 20, 0)) fav_state = FAV_FAILED;
 }
@@ -4401,7 +4407,7 @@ void prehook_send_event_settings(ctx_t *c) {   /* NetGameSessionManager::SendEve
     uint32_t list = 0;
     if (pool == 2) { fav_update(); list = fav_wait(3000); }
     int x = sc_online_armed && ld_u32(ev + 0x50) == 2;
-    st_u32(ev + 0x78, (pool <= 4 ? pool | list << 3 : 0) | (x ? 0x80000000u : 0));   /* (the list's number has 28 bits) */
+    st_u32(ev + 0x78, (pool <= 4 ? pool | list << 3 : 0) | (x ? 0x80000000u : 0) | (rt_online_armed ? 0x40000000u : 0));   /* (the list's number has 27 bits) */
     if (x) { static int nlog; if (nlog++ < 8) printf("[speed] event settings sent for the fourth speed class\n"); }
     if (pool) { static int nlog; if (nlog++ < 8) printf("[shuffle] event settings sent with Track Shuffle pool %u (track %u)\n", pool, ld_u32(ev + 0x40)); }
 }
@@ -8690,6 +8696,7 @@ static int lay_count;
  * again: test drives and races ran at double speed after it. Its destructor (0x359D74) does that now. */
 #include "replay.h"
 #include "speedo.h"
+#include "rtmode.h"
 /* The main thread works on the next frame while the render thread still draws the last one. Before the game unloads a mesh it
  * waits for the render thread (0x7CCE9C), but not where it throws away parts of karts and characters: when a new look is put
  * on (0x5D3C90, 0x5CBFA4, 0x5CD140, 0x458168; the player's own character on the way back from Track Studio) and in 0x4546F8,
