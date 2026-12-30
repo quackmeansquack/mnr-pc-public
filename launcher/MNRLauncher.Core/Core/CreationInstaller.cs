@@ -180,6 +180,37 @@ public static class CreationInstaller
         finally { scaled?.Dispose(); }
     }
 
+    /// <summary>The size of the previews the game makes. The server refuses larger ones, and the game then only says that
+    /// sharing failed.</summary>
+    public const int BigSize = 256;
+
+    /// <summary>Makes 256x256 previews of larger ones among the player's own tracks, cut from the middle: the track editor
+    /// saved 640x360 at first, and those tracks could not be shared. Returns how many were fixed.</summary>
+    public static int FixLargePreviews()
+    {
+        int n = 0; var dir = PathCase.Resolve(Path.Combine(DataDir, "LOCAL", Folder("TRACK")));
+        if (!Directory.Exists(dir)) return 0;
+        foreach (var f in PathCase.Files(dir, "*.PNG"))
+        {
+            var (w, h) = PngSize(f);
+            if (w <= BigSize && h <= BigSize) continue;
+            try
+            {
+                using var src = Decode(File.ReadAllBytes(f)); if (src == null) continue;
+                int side = Math.Min(src.Width, src.Height), x = (src.Width - side) / 2, y = (src.Height - side) / 2;
+                using var cut = new SKBitmap();
+                if (!src.ExtractSubset(cut, SKRectI.Create(x, y, side, side))) continue;
+                using var scaled = cut.Resize(new SKImageInfo(BigSize, BigSize, SKColorType.Bgra8888, SKAlphaType.Unpremul), new SKSamplingOptions(SKCubicResampler.Mitchell));
+                using var image = SKImage.FromBitmap(scaled);
+                using var data = image?.Encode(SKEncodedImageFormat.Png, 100); if (data == null) continue;
+                File.WriteAllBytes(f + ".new", data.ToArray());   // (beside it first: a full disk leaves the old picture)
+                File.Move(f + ".new", f, true); n++;
+            }
+            catch (Exception) { try { File.Delete(f + ".new"); } catch (Exception) { } }
+        }
+        return n;
+    }
+
     /// <summary>SKBitmap.Decode, which throws ArgumentNullException (no codec) for data that isn't a picture, as null.</summary>
     static SKBitmap? Decode(byte[] data)
     {

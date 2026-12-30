@@ -824,6 +824,22 @@ sealed class CoreTests(string tmp)
         try { CreationInstaller.WriteSmallFrom(big, small); Check(false, "thumb: garbage should throw"); } catch (InvalidDataException) { Check(true, "thumb: garbage throws"); }
         Eq(CreationInstaller.PngSize(big), (0, 0), "thumb: PngSize of a non-PNG"); Eq(CreationInstaller.PngSize(Path.Combine(tmp, "missing.png")), (0, 0), "thumb: PngSize of a missing file");
 
+        // own tracks: a preview larger than the server takes is cut to the game's size, everything else is left alone
+        var tracks = Path.Combine(Paths.CreationsData, "LOCAL", "TRACK"); Directory.CreateDirectory(tracks);
+        string wide = Path.Combine(tracks, "00001580_WIDE.PNG"), right = Path.Combine(tracks, "00001581_RIGHT.png"), bad = Path.Combine(tracks, "00001582_BAD.PNG"), little = Path.Combine(tracks, "00001580_WIDE_SMALL.PNG");
+        using (var b = new SKBitmap(640, 360))
+        {   // red, the middle square blue
+            b.Erase(SKColors.Red); b.Erase(SKColors.Blue, SKRectI.Create(140, 0, 360, 360));
+            using var i = SKImage.FromBitmap(b); using var d = i.Encode(SKEncodedImageFormat.Png, 100); File.WriteAllBytes(wide, d.ToArray());
+        }
+        File.WriteAllBytes(right, Png(256, 256, SKColors.Green)); File.WriteAllBytes(little, Png(128, 128, SKColors.Green)); File.WriteAllText(bad, "not a picture");
+        var before = File.ReadAllBytes(right);
+        Eq(CreationInstaller.FixLargePreviews(), 1, "preview: the 640x360 one is fixed"); Eq(Decoded(wide), (256, 256), "preview: now 256x256");
+        using (var b = SKBitmap.Decode(wide)) Check(b.GetPixel(3, 128).Blue > 200 && b.GetPixel(252, 128).Blue > 200 && b.GetPixel(3, 128).Red < 60, "preview: cut from the middle, not squeezed");
+        Check(File.ReadAllBytes(right).SequenceEqual(before) && File.ReadAllText(bad) == "not a picture" && Decoded(little) == (128, 128), "preview: the others are left as they were");
+        Eq(CreationInstaller.FixLargePreviews(), 0, "preview: nothing left to fix"); Eq(Directory.GetFiles(tracks, "*.new").Length, 0, "preview: no leftovers");
+        foreach (var f in new[] { wide, right, bad, little }) File.Delete(f);
+
         // parsing
         var cmd = Cmd(0x1661, "WildDuck");
         var p = CreationInstaller.Parse(Cth(cmd));

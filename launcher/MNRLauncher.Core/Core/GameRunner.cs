@@ -224,6 +224,7 @@ public static class GameRunner
             }
         }
         catch (Exception) { }
+        try { CreationInstaller.FixLargePreviews(); } catch (Exception) { }   // or their tracks can't be shared
         bool toFile = !s.KeepConsole || s.DetailedLog || !Plat.Current.HasGameConsoleWindow;   // a detailed log always goes to the file
         try { Plat.Current.MakeExecutable(Paths.GameExe); } catch (Exception) { /* Process.Start says what's wrong */ }   // a copied or extracted build may have lost +x
         var psi = new ProcessStartInfo
