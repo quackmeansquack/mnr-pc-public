@@ -17,7 +17,9 @@ Two open-source programs, plus the patch below:
 | Bombd | Matchmaking and the race rooms (TCP 10412, 10501, 10505, 10510, 10513, 10514, 13452; UDP 50002) | [ennuo/Bombd](https://github.com/ennuo/Bombd) | `d7ab87c` |
 
 PLGarage gets one added file, and none of its own code is changed. Bombd gets a few small patches. The newest,
-`bombd/extreme-rooms.patch`, lets rooms race in the PC version's fourth speed class, Extreme: the host's game marks its
+`bombd/roadtrip-rooms.patch`, lets rooms race with ModNation Racers: Road Trip's weapons, for players who have added their
+own Road Trip files in the launcher: it works like the Extreme rooms below, and a room with someone in it who doesn't have
+them races with the game's own weapons. The one before it, `bombd/extreme-rooms.patch`, lets rooms race in the PC version's fourth speed class, Extreme: the host's game marks its
 race settings, Bombd shows the room only to games that know the class and lets nobody else in (it asks PLGarage,
 `mnrpc/can`, whether that player's game said so with `mnrpc/hello`), and games without it see everything else as before.
 The third,
@@ -61,8 +63,8 @@ the extra race types the PC version offers:
   (`mnrpc.hotlap.json` beside the app). Online Hot Lap times on other tracks are moved to that track's Time Trial
   board, so the daily board only shows today's track; their ghost moves with them (from the `ONLINE_HOT_SEAT_RACE`
   ghost folder to `ONLINE_TIME_TRIAL_RACE`, where the game downloads Time Trial ghosts).
-- **What a player's game knows** (`GET /mnrpc/hello?user=<name>&can=extreme`): the PC version says at the ModSpot that
-  it can race in Extreme rooms; kept for a day, in memory. `mnrpc/can` answers Bombd, from the server itself only.
+- **What a player's game knows** (`GET /mnrpc/hello?user=<name>&can=extreme,roadtrip`): the PC version says at the ModSpot that
+  it can race in Extreme rooms and in rooms with Road Trip's weapons; kept for a day, in memory. `mnrpc/can` answers Bombd, from the server itself only.
 - **A creation catalogue** for the launcher's Creations > Browse page: `GET /mnrpc/catalog` (search by name,
   creator or description, `type`, `sort` = newest, oldest, name or downloads, `pack`, `page`, `per_page`) and
   `GET /mnrpc/packs`; `GET /mnrpc/caps` answers `mnrpc catalog 1`. Players download from it the way the game does
@@ -124,6 +126,7 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
    git apply ~/srv/mnr/bombd/track-shuffle.patch
    git apply ~/srv/mnr/bombd/shuffle-series-fixes.patch
    git apply ~/srv/mnr/bombd/extreme-rooms.patch
+   git apply ~/srv/mnr/bombd/roadtrip-rooms.patch
    dotnet publish Bombd -c Release -o ~/srv/bombd-app
    ```
    The DATA folder is in your own game copy, where the launcher set the game up.

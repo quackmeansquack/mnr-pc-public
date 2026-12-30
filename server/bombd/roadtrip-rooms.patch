@@ -1,0 +1,100 @@
+--- a/Bombd/Core/RoomManager.cs
++++ b/Bombd/Core/RoomManager.cs
+@@ -225,9 +225,11 @@ public class RoomManager
+         }
+     }
+ 
+-    /// <summary>MNR PC: a room in the fourth speed class (Extreme) is only for games that know it.</summary>
++    /// <summary>MNR PC: a room in the fourth speed class (Extreme) is only for games that know it, one with Road Trip's
++    /// weapons for games that have them.</summary>
+     public static bool CanPlayIn(string? user, GameRoom room) =>
+-        !room.Simulation.IsExtreme || (user != null && WebApiManager.PlaysExtreme(user));
++        (!room.Simulation.IsExtreme || (user != null && WebApiManager.PlaysExtreme(user))) &&
++        (!room.Simulation.IsRoadTrip || (user != null && WebApiManager.PlaysRoadTrip(user)));
+ 
+     public List<GameBrowserGame> GetKartParkSubMatches(GameRoom room, string? user = null)
+     {
+--- a/Bombd/Core/SimServer.cs
++++ b/Bombd/Core/SimServer.cs
+@@ -66,6 +66,8 @@ public class SimServer
+     private string _shuffleUser = string.Empty;
+     /// <summary>MNR PC: the room races in the fourth speed class.</summary>
+     public bool IsExtreme => _raceSettings?.Value.Extreme ?? false;
++    /// <summary>MNR PC: the room races with Road Trip's weapons.</summary>
++    public bool IsRoadTrip => _raceSettings?.Value.RoadTrip ?? false;
+     
+     public SimServer(ServerType type, GameRoom room, int owner, bool isRanked, bool isSeries)
+     {
+@@ -1406,6 +1408,12 @@ public class SimServer
+                     Logger.LogInfo<SimServer>($"{player.Username}'s room can't race in Extreme: Fastest instead");
+                     settings.Extreme = false;
+                 }
++                // MNR PC: Road Trip's weapons only while everyone here has them; not in ranked races
++                if (settings.RoadTrip && (IsRanked || !_players.All(p => WebApiManager.PlaysRoadTrip(p.Username))))
++                {
++                    Logger.LogInfo<SimServer>($"{player.Username}'s room can't have Road Trip's weapons: the game's own instead");
++                    settings.RoadTrip = false;
++                }
+                 
+                 // Can't limit to less people than we actually have
+                 if (settings.MaxHumans < _players.Count)
+--- a/Bombd/Core/WebApiManager.cs
++++ b/Bombd/Core/WebApiManager.cs
+@@ -129,7 +129,17 @@ public class WebApiManager
+         return settings;
+     }
+ 
+-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> KnowsExtreme = new();
++    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> KnowsExtreme = new(), HasRoadTrip = new();
++
++    /// <summary>MNR PC: whether this player's game can race with Road Trip's weapons (they come from the player's own Road Trip
++    /// files, which the player can also take out again: a yes is kept for a minute only).</summary>
++    public static bool PlaysRoadTrip(string user)
++    {
++        if (HasRoadTrip.TryGetValue(user, out DateTime until) && until > DateTime.UtcNow) return true;
++        if (MakeRequest($"{BombdConfig.Instance.ApiURL}/mnrpc/can?user={Uri.EscapeDataString(user)}&what=roadtrip") != "1") return false;
++        HasRoadTrip[user] = DateTime.UtcNow.AddMinutes(1);
++        return true;
++    }
+ 
+     /// <summary>MNR PC: whether this player's game knows the fourth speed class. Each PC game says so at the ModSpot
+     /// ({ApiURL}/mnrpc/hello); a yes is kept for ten minutes, a no is asked again.</summary>
+@@ -162,7 +172,7 @@ public class WebApiManager
+                     RaceType = host.RaceType, KartSpeed = host.KartSpeed, NumLaps = host.NumLaps, AiEnabled = host.AiEnabled,
+                     OwnerNetcodeUserId = host.OwnerNetcodeUserId, Private = host.Private, IsRanked = host.IsRanked,
+                     MinHumans = host.MinHumans, MaxHumans = host.MaxHumans, KartParkHome = host.KartParkHome,
+-                    CareerEventIndex = host.CareerEventIndex, SeriesEventIndex = info.Events.Count, ShufflePool = host.ShufflePool, Extreme = host.Extreme, ShuffleList = host.ShuffleList,
++                    CareerEventIndex = host.CareerEventIndex, SeriesEventIndex = info.Events.Count, ShufflePool = host.ShufflePool, Extreme = host.Extreme, RoadTrip = host.RoadTrip, ShuffleList = host.ShuffleList,
+                 });
+             }
+         }
+--- a/Bombd/Types/Network/Objects/EventSettings.cs
++++ b/Bombd/Types/Network/Objects/EventSettings.cs
+@@ -43,6 +43,8 @@ public class EventSettings : INetworkReadable, INetworkWritable
+     // MNR PC: the room races in the PC version's fourth speed class, Extreme: sent by the host in the top bit of the word at
+     // 0x78 and sent back to every player, whose games then use it. Other games see Fastest.
+     public bool Extreme;
++    // MNR PC: the room races with Road Trip's weapons: bit 30 of the same word, sent back to every player too.
++    public bool RoadTrip;
+     // MNR PC: Track Shuffle (0 off, 1 all tracks, 2 hearted tracks, 3 hearted creators' tracks, 4 the picked track's
+     // creator), sent by the PC game's race setup in the event settings' unused word at 0x78. Not written back.
+     public int ShufflePool;
+@@ -106,7 +108,8 @@ public class EventSettings : INetworkReadable, INetworkWritable
+             int shuffle = reader.ReadInt32(); // 0x78: MNR PC Track Shuffle (0 in the game's own settings)
+             Extreme = shuffle < 0; // (the top bit; KartSpeed is Fastest)
+             ShufflePool = shuffle & 7;
+-            ShuffleList = (shuffle & int.MaxValue) >> 3;
++            RoadTrip = (shuffle >> 30 & 1) != 0;
++            ShuffleList = (shuffle & 0x3FFFFFFF) >> 3;
+             MinHumans = reader.ReadInt32();
+             MaxHumans = reader.ReadInt32();
+             reader.Offset += 4;
+@@ -156,7 +159,7 @@ public class EventSettings : INetworkReadable, INetworkWritable
+             writer.Write(Private ? 1 : 0); // 0x6v
+             writer.Write(CareerEventIndex); // 0x70
+             writer.Write(SeriesEventIndex); // 0x74
+-            writer.Write(Extreme ? int.MinValue : 0); // 0x78: MNR PC: the fourth speed class
++            writer.Write((Extreme ? int.MinValue : 0) | (RoadTrip ? 1 << 30 : 0)); // 0x78: MNR PC: the fourth speed class, Road Trip's weapons
+             writer.Write(MinHumans); // 0x7c
+             writer.Write(MaxHumans); // 0x80
+             writer.Write(0); // 0x84 - Padding?

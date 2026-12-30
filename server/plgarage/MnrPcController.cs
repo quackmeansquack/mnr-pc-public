@@ -638,12 +638,12 @@ namespace GameServer.Controllers.MnrPc
         /// <summary>What this server adds to stock PLGarage (the launcher reads it).</summary>
         [HttpGet]
         [Route("mnrpc/caps")]
-        public IActionResult Caps() => Content("mnrpc catalog 1 extreme 1", "text/plain");
+        public IActionResult Caps() => Content("mnrpc catalog 1 extreme 1 roadtrip 1", "text/plain");
 
         static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> Known = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>A PC game at the ModSpot says what it knows: GET /mnrpc/hello?user=&lt;name&gt;&amp;can=extreme (online rooms in
-        /// the fourth speed class). Bombd asks for it (mnrpc/can) before it lets a player into such a room. Kept for a day, in memory.</summary>
+        /// <summary>A PC game at the ModSpot says what it knows: GET /mnrpc/hello?user=&lt;name&gt;&amp;can=extreme,roadtrip (online
+        /// rooms in the fourth speed class; rooms with Road Trip's weapons, for players who have added their Road Trip files). Bombd asks for it (mnrpc/can) before it lets a player into such a room. Kept for a day, in memory.</summary>
         [HttpGet]
         [Route("mnrpc/hello")]
         public IActionResult Hello(string user, string can)
@@ -651,9 +651,11 @@ namespace GameServer.Controllers.MnrPc
             if (string.IsNullOrEmpty(user) || user.Length > 32) return BadRequest("no user");
             var now = DateTime.UtcNow;
             if (Known.Count > 5000) foreach (var old in Known.Where(k => k.Value < now)) Known.TryRemove(old.Key, out _);
-            foreach (var what in (can ?? "").Split(',').Where(w => w == "extreme"))
-                if (Known.Count <= 20000) Known[what + " " + user] = now.AddDays(1);
-            return Content("extreme-rooms 1", "text/plain");
+            var says = (can ?? "").Split(',');
+            foreach (var what in new[] { "extreme", "roadtrip" })
+                if (!says.Contains(what)) Known.TryRemove(what + " " + user, out _);
+                else if (Known.Count <= 20000) Known[what + " " + user] = now.AddDays(1);
+            return Content("extreme-rooms 1 roadtrip-rooms 1", "text/plain");
         }
 
         [HttpGet]
