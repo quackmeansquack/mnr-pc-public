@@ -216,10 +216,10 @@ namespace GameServer.Controllers.MnrPc
     /// with the track editor's "Auto Reset" setting; ours takes the official ones and doesn't repeat the last 60). The
     /// Coming Attractions booth (the game's DLC Demo booth, unused since the original servers): a track from the archive's
     /// "Top Tracks" pack and one uploaded to this server by turns, day by day (an upload from the last 30 days first; Top
-    /// Tracks again while nobody has uploaded one); Bombd
+    /// Tracks again while nobody has uploaded one; never one made in Road Trip on the PS Vita); Bombd
     /// reads it from mnrpc/booth. Picked shortly after PLGarage's own midnight pick, which this replaces. The first start
     /// picks at once. State: mnrpc.hotlap.json beside the app.</summary>
-    public sealed class MnrPcHotLapPick : Microsoft.Extensions.Hosting.BackgroundService
+    public sealed class MnrPcHotLapPick(IUGCStorage storage) : Microsoft.Extensions.Hosting.BackgroundService
     {
         public sealed class State
         {
@@ -265,7 +265,20 @@ namespace GameServer.Controllers.MnrPc
             catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] couldn't mail the creator: {e.Message}"); }
         }
 
-        static void Check()
+        /// <summary>A track made in Road Trip on the PS Vita, imported by the launcher (VitaImport.cs): "VITA" at 0x28 of the
+        /// track file's header, which follows data.bin's own 12 bytes.</summary>
+        static bool FromVita(IUGCStorage storage, int id)
+        {
+            try
+            {
+                using var s = storage.LoadPlayerCreation(id, "data.bin"); if (s == null) return false;
+                var head = new byte[12 + 0x2C]; int n = s.ReadAtLeast(head, head.Length, false);
+                return n == head.Length && head.AsSpan(0, 3).SequenceEqual("CTH"u8) && head.AsSpan(12, 4).SequenceEqual("QCMP"u8) && head.AsSpan(12 + 0x28, 4).SequenceEqual("VITA"u8);
+            }
+            catch (Exception e) { Console.WriteLine($"[mnrpc hotlap] can't read track {id}: {e.Message}"); return false; }
+        }
+
+        void Check()
         {
             var st = File.Exists(StateFile) ? JsonSerializer.Deserialize<State>(File.ReadAllText(StateFile)) ?? new() : null;
             var now = DateTime.Now; string today = now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -284,7 +297,8 @@ namespace GameServer.Controllers.MnrPc
             List<int> Fresh(IEnumerable<int> ids, List<int> recent) { var l = ids.ToList(); var f = l.Where(i => !recent.Contains(i)).ToList(); return f.Count > 0 ? f : l; }
             var official = ok.Where(c => c.Type == PlayerCreationType.STORY && c.AutoReset).Select(c => c.PlayerCreationId).ToList();
             var archive = ok.Where(c => c.Type == PlayerCreationType.TRACK && top.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
-            var community = ok.Where(c => c.Type == PlayerCreationType.TRACK && !archived.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
+            var community = ok.Where(c => c.Type == PlayerCreationType.TRACK && !archived.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId)
+                .Where(i => !FromVita(storage, i)).ToList();   // (tracks from the PS Vita are never a Hot Lap)
 
             if (newDay)
             {   // the Hot Lap booth: an official track
