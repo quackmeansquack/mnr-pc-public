@@ -127,6 +127,7 @@ public static class GameRunner
     /// - MNR_RUMBLE / MNR_RUMBLE_GAIN: the game's controller vibration
     /// - MNR_INPUT_CONFIG: Custom input mapping file
     /// - MNR_MODS / MNR_MOD_PATCHES: Mod paths and patch files
+    /// - MNR_RT_ITEMS: the weapons of the player's own Road Trip files
     /// - MNR_UNLOCK_TRACKS / MNR_ALLOW_REMIX: Game feature flags
     /// - MNR_LOW_DETAIL / MNR_GAME_AA: detail level and the game's own 2x anti-aliasing
     /// - MNR_STATUS_FILE: where the game writes what the player is doing (status.json, for the Discord status)
@@ -164,6 +165,11 @@ public static class GameRunner
         else if (s.RumbleStrength != 100) env["MNR_RUMBLE_GAIN"] = Math.Clamp(s.RumbleStrength, 0, 200).ToString();
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
         var (mods, patches) = ModManager.Environment(ModManager.ForPlay(s, enabledMods));   // (online: none that change gameplay)
+        if (RoadTrip.On(s))   // first in the list: its files belong together, so a mod with some of the same gives way
+        {
+            env["MNR_RT_ITEMS"] = RoadTrip.WeaponsFile;   // (rtmode.h)
+            mods = mods.Length > 0 ? RoadTrip.Folder + ";" + mods : RoadTrip.Folder;
+        }
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)

@@ -22,6 +22,7 @@ hdd0/
 firmware/
 logs/
 /replays/
+/roadtrip/
 mods/
 *.iso
 *.pkg

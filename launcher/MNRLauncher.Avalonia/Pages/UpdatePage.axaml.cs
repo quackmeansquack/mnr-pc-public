@@ -32,7 +32,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
             ShowState(!Paths.Installed ? "The game isn't installed yet" : newer ? $"Release {s.LatestRelease} is available" : installed == null ? "Check whether there's a newer release" : MainWindow.ReleaseKnown ? "You have the newest release" : $"Release {installed} is installed");
         }
         ShowNews(s.LatestRelease, s.LatestNotes);
-        _ = ShowDlc();
+        _ = ShowDlc(); ShowRoadTrip();
     }
 
     void ShowState(string text) => State.Text = text;
@@ -241,6 +241,45 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
         }
         PkgStatus.Text = string.Join("\n", lines);
         await ShowDlc();
+    }
+
+    /// <summary>The Road Trip card: whether the player's files are here, and whether the game gets them.</summary>
+    void ShowRoadTrip()
+    {
+        bool ready = RoadTrip.Ready, old = RoadTrip.Outdated;
+        RtState.Text = ready ? "Your Road Trip weapons are here." : old ? "This launcher needs your Road Trip files again." : "No Road Trip files added.";
+        RtRemove.IsVisible = ready || old; RtOn.IsVisible = ready; RtOn.IsChecked = MainWindow.Settings.RoadTrip;
+    }
+
+    /// <summary>Converts the weapons of the player's own Road Trip game (RoadTrip.cs) and turns them on.</summary>
+    async void RtAdd_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GameRunner.IsRunning) { RtNote.Text = "Close the game first."; return; }
+        var folder = await Dialogs.OpenFolder("Your decrypted Road Trip game"); if (string.IsNullOrEmpty(folder)) return;
+        RtAdd.IsEnabled = RtRemove.IsEnabled = false; RtNote.Text = "Reading your Road Trip files...";
+        try
+        {
+            var problems = await Task.Run(() => RoadTrip.Add(folder));
+            MainWindow.Settings.RoadTrip = true; MainWindow.Settings.Save();
+            RtNote.Text = problems.Count == 0 ? "Added. Choose Road Trip under Weapons in the race setup." : "Added, but some of it couldn't be converted:\n" + string.Join("\n", problems.Take(8));
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { RtNote.Text = "Nothing was added. " + ex.Message; }
+        finally { RtAdd.IsEnabled = RtRemove.IsEnabled = true; ShowRoadTrip(); }
+    }
+
+    void RtOn_Click(object? sender, RoutedEventArgs e)
+    {
+        MainWindow.Settings.RoadTrip = RtOn.IsChecked == true; MainWindow.Settings.Save();
+        RtNote.Text = GameRunner.IsRunning ? "From the next start of the game." : "";
+    }
+
+    /// <summary>Takes out what was converted; the player's own Road Trip files stay where they are.</summary>
+    void RtRemove_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GameRunner.IsRunning) { RtNote.Text = "Close the game first."; return; }
+        try { RoadTrip.Remove(); MainWindow.Settings.RoadTrip = false; MainWindow.Settings.Save(); RtNote.Text = "Removed. Your own Road Trip files weren't touched."; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RtNote.Text = ex.Message; }
+        ShowRoadTrip();
     }
 
     /// <summary>Switches the page between busy (progress bar and Cancel shown) and idle states.</summary>

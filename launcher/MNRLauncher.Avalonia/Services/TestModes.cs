@@ -66,6 +66,14 @@ public static class TestModes
             }
             if (a.Length >= 2 && a[0] == "--rpcn-friends") return RpcnFriends(a);
             if (a.Length >= 2 && a[0] == "--selftest") return SelfTest(a);
+            if (a.Length == 3 && a[0] == "--add-roadtrip")   // the Updates page's Add my Road Trip files
+            {
+                var o = new StringWriter(); var clock = System.Diagnostics.Stopwatch.StartNew();
+                try { var p = RoadTrip.Add(a[2]); o.WriteLine($"added in {clock.ElapsedMilliseconds} ms, ready {RoadTrip.Ready}; problems {p.Count}"); foreach (var x in p) o.WriteLine(x); }
+                catch (Exception ex) { o.WriteLine("ERROR " + ex); }
+                File.WriteAllText(a[1], o.ToString());
+                return 0;
+            }
             if (a.Length == 3 && a[0] == "--import-vita")   // the My creations page's Import Vita tracks
             {
                 var o = new StringWriter();

@@ -84,6 +84,7 @@ sealed class CoreTests(string tmp)
             CreationStoreTests(); Reset();
             CreationLibraryTests(); DlcListTests(); Reset();
             VitaImportTests(); Reset();
+            RoadTripTests(); Reset();
             ModTests(); Reset();
             CreationSyncTests(); Reset();
             BugReportTests(); Reset();
@@ -1573,6 +1574,43 @@ sealed class CoreTests(string tmp)
         Put(0, 0xBFDB1ACD, 4); Put(0x60, id, 4); Put(0x84, 1, 4); Put(0x98, 0xB8 - 0x98, 4); n.CopyTo(cmd, 0xB8);
         Put(0x50, CreationDownload.Crc64(trk), 8); Put(0x58, CreationDownload.CmdCheck(cmd), 8);
         return (trk, cmd);
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ RoadTrip
+    void RoadTripTests()
+    {
+        var dir = Path.Combine(Paths.Root, "vita game"); string hdr = Path.Combine(dir, "data", "wad_game_all.hdr"), dat = Path.ChangeExtension(hdr, ".dat");
+        string Fails(string path) { try { RoadTrip.Add(path); return ""; } catch (Exception ex) when (ex is InvalidDataException or FileNotFoundException) { return ex.Message; } }
+        // an archive of the given files, as the game has it: folder > file nodes, a list of brothers each
+        void Wad(params (string name, byte[] data)[] files)
+        {
+            var names = new List<byte>(); var nodes = new List<(uint name, uint size, ulong at, uint child, uint next)>(); var data = new List<byte>();
+            uint Name(string s) { var at = (uint)names.Count; names.AddRange(System.Text.Encoding.ASCII.GetBytes(s)); names.Add(0); return at; }
+            var tops = files.GroupBy(f => f.name.Split('/')[0]).ToList(); nodes.AddRange(tops.Select(t => (Name(t.Key), 0u, 0ul, 0u, 0u)));
+            for (int i = 0; i < tops.Count; i++)
+            {
+                nodes[i] = nodes[i] with { child = (uint)nodes.Count, next = i + 1 < tops.Count ? (uint)i + 1 : uint.MaxValue }; var l = tops[i].ToList();
+                for (int k = 0; k < l.Count; k++) { nodes.Add((Name(l[k].name.Split('/')[1]), (uint)l[k].data.Length, (ulong)data.Count, 0, k + 1 < l.Count ? (uint)nodes.Count + 1 : uint.MaxValue)); data.AddRange(l[k].data); }
+            }
+            var o = new MemoryStream(); var w = new BinaryWriter(o); w.Write((uint)nodes.Count); w.Write((uint)(8 + 32 * nodes.Count)); foreach (var n in nodes) { w.Write(n.name); w.Write(n.size); w.Write(n.at); w.Write(n.child); w.Write(n.next); w.Write(0ul); } w.Write(names.ToArray());
+            Directory.CreateDirectory(Path.GetDirectoryName(hdr)!); File.WriteAllBytes(hdr, o.ToArray()); File.WriteAllBytes(dat, data.ToArray());
+        }
+        Check(Fails(dir).StartsWith("Not found"), "road trip: no folder"); Directory.CreateDirectory(dir); Check(Fails(dir).StartsWith("There is no Road Trip game here"), "road trip: an empty folder");
+        Wad(("a/one.bin", [1, 2, 3]), ("a/two.bin", [4]), ("b/three.bin", [5, 6]));
+        using (var wad = new RoadTrip.Wad(hdr)) { Eq(wad.Count, 3, "road trip: the archive's files"); Eq(string.Join(",", wad.Read("/b/three.bin")), "5,6", "road trip: a file of it"); Eq(string.Join(",", wad.Read("/a/two.bin")), "4", "road trip: a brother"); Check(!wad.Has("/a"), "road trip: folders aren't files"); }
+        Check(Fails(dir).Contains("weapons can't be read"), "road trip: an archive of something else");
+        File.WriteAllBytes(dat, [1]); using (var wad = new RoadTrip.Wad(hdr)) { bool cut = false; try { wad.Read("/b/three.bin"); } catch (InvalidDataException) { cut = true; } Check(cut, "road trip: a cut archive"); }
+        var noise = new byte[4000]; new Random(5).NextBytes(noise); File.WriteAllBytes(hdr, noise); Check(Fails(dir).Contains("damaged or not decrypted"), "road trip: an encrypted header");
+        File.Delete(dat); Check(Fails(dir).StartsWith("There is no Road Trip game here"), "road trip: a header alone");
+        Check(!Directory.Exists(RoadTrip.Folder) && !Directory.Exists(RoadTrip.Folder + ".new"), "road trip: nothing left behind by a failed import");
+
+        // what the game gets
+        var s = new Settings { ServerAddress = "", RoadTrip = true }; Check(!GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: on without files is off");
+        Write(RoadTrip.WeaponsFile); Check(RoadTrip.Outdated && !RoadTrip.On(s), "road trip: an older launcher's files"); Write(Path.Combine(RoadTrip.Folder, "version.txt"), RoadTrip.Version.ToString()); Check(RoadTrip.Ready, "road trip: ready");
+        var env = GameRunner.Environment(s, []); Eq((env["MNR_RT_ITEMS"], env["MNR_MODS"]), (RoadTrip.WeaponsFile, RoadTrip.Folder), "road trip: the game's settings");
+        var mod = new Mod { Folder = Path.Combine(Paths.ModsDir, "Other") }; Directory.CreateDirectory(mod.Folder); Eq(GameRunner.Environment(s, [mod])["MNR_MODS"], RoadTrip.Folder + ";" + mod.Folder, "road trip: before the mods");
+        s.RoadTrip = false; env = GameRunner.Environment(s, []); Check(!env.ContainsKey("MNR_RT_ITEMS") && !env.ContainsKey("MNR_MODS"), "road trip: off");
+        Check(!new Settings().RoadTrip, "road trip: off to begin with"); RoadTrip.Remove(); Check(!RoadTrip.Ready && !RoadTrip.Outdated, "road trip: removed");
     }
 
     // ------------------------------------------------------------------------------------------------------------ VitaImport

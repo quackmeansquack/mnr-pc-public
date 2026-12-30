@@ -44,6 +44,22 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Text="ROAD TRIP" Classes="h2"/>
+            <Border Classes="card" Margin="0">
+                <StackPanel>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock x:Name="RtState" FontSize="14" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button x:Name="RtAdd" Content="Add my Road Trip files…" Click="RtAdd_Click" Margin="0"/>
+                            <Button x:Name="RtRemove" Content="Remove" Click="RtRemove_Click" Margin="8,0,0,0" IsVisible="False"/>
+                        </StackPanel>
+                    </Grid>
+                    <CheckBox x:Name="RtOn" Content="Use Road Trip's weapons" Margin="0,8,0,0" Click="RtOn_Click" IsVisible="False"/>
+                    <TextBlock x:Name="RtNote" Margin="0,8,0,0" TextWrapping="Wrap" IsVisible="{Binding #RtNote.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                    <TextBlock Classes="sub" Margin="0,10,0,0" Text="Race with the weapons of ModNation Racers: Road Trip (PS Vita): Nature, Fire, Ice and Mines, and trade a weapon for boost. You need your own copy of the game, already decrypted: pick the folder with wad_game_all.hdr and wad_game_all.dat. Then choose Road Trip under Weapons in the race setup. Online, everyone in the room needs it. The game's own files are never replaced, and nothing of your Road Trip files is sent anywhere."/>
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="INSTALL FOLDER" Classes="h2"/>
             <StackPanel Orientation="Horizontal">
                 <TextBox x:Name="Folder" Width="420" TextChanged="Folder_TextChanged"/>
