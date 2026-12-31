@@ -4102,6 +4102,8 @@ static int lua_run_chunk(ctx_t *c, uint32_t L, uint32_t src, uint32_t len, uint3
 /* Road Trip's weapons (rtmode.h): the race setup's row, and what the room's settings and the server say */
 static void rt_row(ctx_t *c, uint32_t screen); static void rt_row_poll(uint32_t screen);
 static volatile int rt_armed, rt_online_armed, rt_room, rt_server;   /* rt_server: 1 it knows such rooms, -1 it doesn't, 0 not known */
+static volatile unsigned rw_pads[4];   /* each player's second button word and, in bits 16 and 17, the left stick to a side (rtweap.h) */
+static void rw_pad_seen(uint32_t port, uint32_t d) { unsigned x = ld_u16(d + 4 + 6 * 2); rw_pads[port] = ld_u16(d + 4 + 3 * 2) | (x < 0x40 ? 1u << 16 : x > 0xC0 ? 2u << 16 : 0); }
 static int rt_files(void) { const char *e = getenv("MNR_RT_ITEMS"); return e && *e; }   /* this player has Road Trip's files */
 /* ------------------------------------------------------------------ A fourth speed class */
 /* The single-player race setup's Speed row (value screen+388, 0 Fast .. 2 Fastest, labels 0x13801E4) gets a fourth choice.
@@ -6717,7 +6719,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
         int xi = xinput_port(port, &xp);
         input_state_t js; int jy = input_read((int)port, &js);
         if (pad_fake(port)) pad_script(port, &s1, &s2);
-        if (xi || jy || pad_fake(port)) pad_write(d, s1, s2, xi ? &xp : NULL, jy ? &js : NULL);
+        if (xi || jy || pad_fake(port)) { pad_write(d, s1, s2, xi ? &xp : NULL, jy ? &js : NULL); if (port < 4) rw_pad_seen(port, d); }
         RET(0); return;
     }
     if (port != 0) { RET(0); return; }
@@ -6791,7 +6793,7 @@ static void pad_get_data(ctx_t *c) {   /* (port, CellPadData {s32 len; u16 butto
     }
     input_state_t js; int jy = input_read(0, &js);   /* wheels, pedals, other controllers (MNR_INPUT_CONFIG) */
     pad_write(d, d1, d2, xi ? &xp : NULL, jy ? &js : NULL);
-    pad1_digital = ld_u16(d + 4 + 2 * 2);
+    pad1_digital = ld_u16(d + 4 + 2 * 2); rw_pad_seen(0, d);
     RET(0);
 }
 /* CellPadData for one pad: buttons already pressed (keyboard, scripts), an XInput controller and a wheel, if any. */
@@ -8715,6 +8717,7 @@ static int lay_count;
 #include "replay.h"
 #include "speedo.h"
 #include "rtmode.h"
+#include "rtweap.h"
 /* The main thread works on the next frame while the render thread still draws the last one. Before the game unloads a mesh it
  * waits for the render thread (0x7CCE9C), but not where it throws away parts of karts and characters: when a new look is put
  * on (0x5D3C90, 0x5CBFA4, 0x5CD140, 0x458168; the player's own character on the way back from Track Studio) and in 0x4546F8,

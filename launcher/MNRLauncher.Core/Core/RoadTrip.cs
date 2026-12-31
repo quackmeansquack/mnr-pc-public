@@ -9,7 +9,7 @@ namespace MNRLauncher.Core;
 /// <summary>The weapons of ModNation Racers: Road Trip (PS Vita), from the player's own, already decrypted game files.
 ///
 /// <see cref="Add"/> reads the game's archive (wad_game_all.hdr and .dat), never changes it, and writes what the race mode needs
-/// into a folder of its own (<see cref="Folder"/>): the weapons' numbers as text (the game reads them with rtmode.h), and copies
+/// into a folder of its own (<see cref="Folder"/>): the weapons' numbers as text (the game reads them with rtmode.h and rtweap.h), and copies
 /// of the PS3 game's effect, picture and model files with Road Trip's added at their end. The PS3 game's files stay as they are.
 /// Nothing of it goes into a release, a bug report or a mod.
 ///
@@ -18,7 +18,7 @@ namespace MNRLauncher.Core;
 public static partial class RoadTrip
 {
     /// <summary>Goes up when what is written changes: files made by an older launcher have to be added again.</summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     public static string Folder => Path.Combine(Paths.Root, "roadtrip");
     static string VersionFile => Path.Combine(Folder, "version.txt");
@@ -42,7 +42,7 @@ public static partial class RoadTrip
     {
         var header = Find(path) ?? throw new InvalidDataException("There is no Road Trip game here. Pick the folder with its decrypted files: it has wad_game_all.hdr and wad_game_all.dat in it.");
         using var wad = new Wad(header);
-        foreach (var f in (string[])["/source/lua/itemparameters.lbin", "/source/lua/itemsetup.lbin", "/global/effects.bin", "/global-kart/models.bin"])
+        foreach (var f in (string[])["/source/lua/itemparameters.lbin", "/source/lua/itemsetup.lbin", "/source/lua/karttuning.lbin", "/global/effects.bin", "/global-kart/models.bin"])
             if (!wad.Has(f)) throw new InvalidDataException($"This Road Trip game has no {f[1..]}, so its weapons can't be read.");
         var temp = Folder + ".new"; if (Directory.Exists(temp)) Directory.Delete(temp, true);
         try
@@ -182,43 +182,60 @@ public static partial class RoadTrip
     }
 
     /// <summary>One of Road Trip's weapons: the PS3 weapon whose code flies it, the effects it carries, leaves where it hits
-    /// and puts on a kart it hits, what it does to that kart (the nearest of the PS3's), and its model.</summary>
-    sealed record Weapon(string Name, string Base, string Fly, string Hit, string Kart, string Stun, string Model = "");
+    /// and puts on a kart it hits, what it does to that kart (the nearest of the PS3's), and its model. Own: rtweap.h moves it and
+    /// makes its effects, the PS3 weapon only lends its parts.</summary>
+    sealed record Weapon(string Name, string Base, string Fly, string Hit, string Kart, string Stun, string Model = "", bool Own = false);
     static readonly Weapon[] All =
     [
         new("NatureSeedPod", "Straight_MkII", "Dirt_Weapon_Effect", "Dirt_Hit_Effect", "Dirt_Hit_Effect", "NOTRACTIONSLIDE"),
         new("NatureBeeSwarm", "Seekr", "Dustdevil_Spout2_Effect", "Dustdevil_Hit_Effect", "Dustdevil_Attack_Effect", "STUNNEDSLIDE"),
-        new("NatureBoulderLauncher", "Straight_MkII", "", "Boulder_Hit_Effect", "Boulder_Stars_Effect", "CRUSHED", "WP_Boulder"),
+        new("NatureBoulderLauncher", "Straight_MkII", "", "", "", "CRUSHED", "", true),
         new("Fireball", "Straight_MkII", "Fireball_Large_Effect", "Fireball_Explosion0_Effect", "Fireball_KartFire_Effect", "ONFIRE"),
         new("Fireballs", "Straight_MkII", "Fireball_Small_Effect", "Fireball_Explosion0_Effect", "Fireball_KartFire_Effect", "ONFIRE"),
-        new("FirePhoenix", "Seekr", "Phoenix_Fire_Effect", "Phoenix_Hit_Effect", "Fireball_KartFire_Effect", "ONFIRE", "Phoenix01"),
-        new("IceBolt", "Straight_MkII", "Icebolt_Beam_Effect", "Boulder_Expire_Effect", "Boulder_Stars_Effect", "NOTRACTIONSLIDE"),
-        new("IceVortex", "SonicCannon", "Vortex_Rolling_Effect", "Vortex_WallImpact_Effect", "Vortex_Hit_Effect", "SONIC_LEVEL2", "Vortex6"),
-        new("IceSnowball", "SonicCannon", "Snowball_RollingSnow_Effect", "Snowball_Expire_Effect", "Snowball_Hit_Effect", "KNOCKEDINAIR", "Snowball"),
+        new("FirePhoenix", "Straight_MkII", "", "", "", "ONFIRE", "Phoenix01", true),
+        new("IceBolt", "Straight_MkII", "", "", "", "NOTRACTIONSLIDE", "", true),
+        new("IceVortex", "Straight_MkII", "", "", "", "SONIC_LEVEL2", "Vortex6", true),
+        new("IceSnowball", "Straight_MkII", "", "", "", "KNOCKEDINAIR", "Snowball", true),
         new("Mine1", "GunSecondary", "MineLevelOneRing_Effect", "Mine1_Explosion_Effect", "Fireball_KartFire_Effect", "EXPLOSION", "SecondaryMissile"),
         new("Mine2", "GunSecondary", "Mine2_Gas_Effect", "MineTwo_Explosion_Effect", "MineTwo_Attack_Effect", "STALLED", "SecondaryMissile"),
         new("Mine3", "GunSecondary", "MineLevelThreeRing_Effect", "MineThree_Explosion_Effect", "MineThree_Explosion_Effect", "GUN_LEVEL2", "SecondaryMissile"),
+        // what two of them leave or throw: in no class
+        new("NatureBoulder", "Straight_MkII", "", "", "", "CRUSHED", "WP_Boulder", true),
+        new("ToxicTrap", "FuelTrap", "", "ToxicTrap_Attack_Effect", "", "GUN_LEVEL2"),
+        // "Rt_X": a weapon both games have, as Road Trip has it. It takes the PS3's place in a race with these weapons only
+        new("Rt_Straight_MkII", "Straight_MkII", "", "", "", ""),
+        new("Rt_Seekr", "Seekr", "", "", "", ""),
+        new("Rt_HydraBase", "HydraBase", "", "", "", ""),
+        new("Rt_HydraDrone", "HydraDrone", "", "", "", ""),
+        new("Rt_SonicQuake", "Straight_MkII", "", "", "", "SONIC_LEVEL3", "", true),
     ];
+    /// <summary>The kinds of hit in Road Trip's table, from its tenth on: seed pod, bees, boulder, fireball, the phoenix's fire, ice bolt,
+    /// its puddle, vortex, snowball, and the three mines. After those the 16 both games have, in the PS3's order.</summary>
+    static readonly int[] Hits = [.. Enumerable.Range(10, 12), .. Enumerable.Range(2, 8), .. Enumerable.Range(22, 8)];
+    /// <summary>What Road Trip calls it.</summary>
+    static string Theirs(string name) => name.StartsWith("Rt_", StringComparison.Ordinal) ? name[3..] : name;
     static readonly string[] Classes = ["Nature", "Fire", "Ice", "Mine"], OldClasses = ["Gun", "Bolt", "Sonic", "SuperCrg"];
 
     /// <summary>The weapons as the text rtmode.h gives the game's Lua.</summary>
     static string Weapons(Wad wad)
     {
         var v = new Table(); RunScript(wad.Read("/source/lua/itemparameters.lbin"), v); RunScript(wad.Read("/source/lua/itemsetup.lbin"), v);
-        var items = v.T("OurItems");
+        var items = v.T("OurItems"); var numbers = Numbers(wad, v, items);
         foreach (var w in All)
         {
-            var t = items.T(w.Name);
+            if (w.Stun == "") continue;   // (as it is)
+            var t = items.T(Theirs(w.Name));
             foreach (var (k, x) in ((string, string)[])[("EffectName", w.Fly), ("TrailEffectName", ""), ("PlayerEffectName", w.Hit), ("AIEffectName", w.Hit), ("PlayerHitEffectName", w.Kart), ("AIHitEffectName", w.Kart),
                 ("PlayerProjectedEffectName", ""), ("AIProjectedEffectName", ""), ("StunType", "eSTUNSTATE_" + w.Stun), ("renderModelName", w.Model)]) t[k] = x;
+            if (w.Own) { var zero = new Table(); foreach (var k in (string[])["x", "y", "z"]) zero[k] = 0.0; var start = new Table(); start["Offset"] = zero; v.T(Theirs(w.Name))["iAct_Launch"] = start; }
         }
         foreach (var k in Classes) for (int i = 1; i <= 3; i++) items.T(v.T("ItemTable").T(k).S(i))["HUDTag"] = k + i;   // its picture
-        // shots, seconds between them (0: all at once, -1: one at each press), degrees between them
+        items.T("SonicQuake")["HUDTag"] = "Sonic3";
+        // shots of one press, seconds between them (the settings count in frames of 1/30 s; 0: all at once), degrees between them
         string Shots(string n)
         {
             var o = items.T(n); double count = o["AmmoCount"] is double c ? c : 1;
-            if (v.T(n)["IThinkNatureBoulderLauncherParams"] is Table b) return $"{Js(b.N("AmmoCount"))},{Js(b.N("LaunchDelay"))},6";
-            return count < 2 ? "1,0,0" : o["AmmoType"] as string == "Continuous" ? $"{Js(count)},-1,0" : $"{Js(count)},0,{Js(o["AmmoAngleOfSeparation"] is double a ? a : 0)}";
+            return count < 2 ? "1,0,0" : o["AmmoType"] as string == "Continuous" ? $"{Js(count)},{Js(Math.Round((o["AmmoRepeatFireDelay"] is double f ? f : 1) / 30, 4))},0" : $"{Js(count)},0,{Js(o["AmmoAngleOfSeparation"] is double a ? a : 0)}";
         }
         // how often each comes, by place: Road Trip's eight places over the PS3's twelve
         string Often(string k)
@@ -227,10 +244,11 @@ public static partial class RoadTrip
             return string.Join(",", Enumerable.Range(0, 12).Select(i => { double t = i * 7 / 11.0; int a = (int)t, b = Math.Min(7, a + 1); return Js(double.Parse((f.N(a + 1) * (1 - (t - a)) + f.N(b + 1) * (t - a)).ToString("F2", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture)); }));
         }
         var s = new StringBuilder("local RT = {\n");
-        foreach (var w in All) { s.Append(w.Name).Append("={base=\"").Append(w.Base).Append("\",x=\"").Append(Shots(w.Name)).Append("\",p="); Text(s, v.T(w.Name), 0); s.Append(",s="); Text(s, items.T(w.Name), 0); s.Append("},\n"); }
+        foreach (var w in All) { s.Append(w.Name).Append("={base=\"").Append(w.Base).Append("\",x=\"").Append(w.Stun == "" ? "1,0,0" : Shots(Theirs(w.Name))).Append("\",p="); Text(s, v.T(Theirs(w.Name)), 0); s.Append(",s="); Text(s, items.T(Theirs(w.Name)), 0); s.Append("},\n"); }
         s.Append("}\nlocal freq = {").AppendJoin(",", OldClasses.Concat(Classes).Select(k => $"{k}={{{Often(k)}}}")).Append("}\n");
         s.Append("local items = {").AppendJoin(",", Classes.Select(k => k + "={" + string.Join(",", Enumerable.Range(1, 3).Select(i => "\"" + v.T("ItemTable").T(k).S(i) + "\"")) + ",\"GunSecondary\"}")).Append("}\n");
         s.Append("local names, order = {}, {").AppendJoin(",", Classes.Select(k => "\"" + k + "\"")).Append("}\n");
+        s.Append(numbers);
         return s.Append("""
             local function over(a, b) for k, v in pairs(b) do if type(v) == "table" and type(a[k]) == "table" then over(a[k], v) else a[k] = v end end return a end
             local s1, s2, sb
@@ -239,14 +257,35 @@ public static partial class RoadTrip
             function RT_lists()
               local often = {} for _, k in ipairs(PodList) do often[#often + 1] = table.concat(freq[k], ' ') end
               for _, k in ipairs(order) do iPodFrequencies[k] = freq[k] end
-              for n, r in pairs(RT) do OurItems[n] = r.made end
+              for n, r in pairs(RT) do if string.sub(n, 1, 3) ~= "Rt_" then OurItems[n] = r.made end end
               for _, k in ipairs(order) do ItemTable[k] = items[k] PodList[#PodList + 1] = k for i = 1, 3 do ItemList[#ItemList + 1] = items[k][i] end end
+              ItemList[#ItemList + 1] = "NatureBoulder" ItemList[#ItemList + 1] = "ToxicTrap"
               return table.concat(often, ' ')
             end
             for n, r in pairs(RT) do names[#names + 1] = n .. "=" .. r.base .. "," .. r.x .. ";" end
             return table.concat(names)
 
             """.Replace("\r\n", "\n")).ToString();
+    }
+
+    /// <summary>What rtweap.h reads: a comment in the Lua text, with lines "Weapon.Setting=value" and "Hit3.Setting=value".</summary>
+    static string Numbers(Wad wad, Table v, Table items)
+    {
+        var s = new StringBuilder("--[[RTW\n");
+        void Line(string k, object? x)
+        {
+            if (x is Table t) { foreach (var n in t.Order) if (n.Length == 1) Line(k + "." + n, t.Named[n]); }
+            else if (x is double or bool || x is string q && !q.Contains("]]")) { s.Append(k).Append('='); Text(s, x is bool b ? b ? 1.0 : 0.0 : x, 0); s.Append('\n'); }
+        }
+        foreach (var n in All.Where(w => w.Stun != "").Select(w => Theirs(w.Name)).Append("FirePhoenixFireball"))
+        {
+            var t = v.T(n);   // its own settings, how it moves, then what all weapons have; the first of a name counts
+            foreach (var part in t.Order.Where(k => k.StartsWith("IThink", StringComparison.Ordinal)).Append("IMoverMissileParams")) if (t[part] is Table p) foreach (var k in p.Order) if (k is not ("TweakInfo" or "DebugDraw")) Line(n + "." + k, p.Named[k]);
+            var o = items.T(n); foreach (var k in o.Order) Line(n + "." + k, o.Named[k]);
+        }
+        var g = new Table(); RunScript(wad.Read("/source/lua/karttuning.lbin"), g); var hits = g.T("StunStateParams");
+        foreach (var k in hits.Order) if (hits.Named[k] is Table t) for (int h = 0; h < Hits.Length; h++) if (t[Hits[h]] is double d) Line($"Hit{h}.{k}", d);
+        return s.Append("]]\n").ToString();
     }
 
     /// <summary>A value as Lua text. Names the PS3's code reads under another name get that one; effects that Road Trip names but doesn't have are left empty.</summary>
@@ -307,7 +346,7 @@ public static partial class RoadTrip
     /// records; Road Trip's have the other byte order, and a few settings mean something else (each noted where it is changed).</summary>
     sealed partial class Converter(Wad wad, string folder, List<string> problems)
     {
-        const uint Effect = 0x12289adb, Particles = 0xd05b6976, Screen = 0x43d5301f, Picture = 0xcdbfa090, Model = 0x6df963b3, Buffer = 0x7a971479, Material = 0xf5f8516f;
+        const uint Effect = 0x12289adb, Particles = 0xd05b6976, Screen = 0x43d5301f, Decal = 0xdcaec503, Picture = 0xcdbfa090, Model = 0x6df963b3, Buffer = 0x7a971479, Material = 0xf5f8516f;
         const uint Glow = 0x69dae2d1, Smoke = 0xa3833fde;   // kinds of picture (word 84)
         const float MostGlow = 30;   // glowing puffs a second: Road Trip's up to 2000 add up to a white screen here
 
@@ -323,7 +362,7 @@ public static partial class RoadTrip
         {
             var used = Effects(lua);
             Pictures("FX/FX_TEXTUREPACK", (r, _) => used.Contains(r.Id)); Pictures("GLOBAL-KART/FE/RACE/TEXTUREPACK", (_, n) => n.StartsWith("POWERUP_", StringComparison.OrdinalIgnoreCase));
-            var tex = Models(); Pictures("GLOBAL-KART/TEXTUREPACK", (r, _) => tex.Contains(r.Id));
+            var tex = Models(); Pictures("GLOBAL-KART/TEXTUREPACK", (r, _) => tex.Contains(r.Id) || used.Contains(r.Id));   // (a flame and a dust ring of the effects are there)
         }
 
         /// <summary>Adds the effects the weapons name, with their parts. Returns the numbers in them (among them the pictures').</summary>
@@ -368,11 +407,18 @@ public static partial class RoadTrip
             // a particle's shader the PS3 doesn't have: the one the PS3 uses where Road Trip has that one, in the effects of both games
             var shaders = a.Where(r => r.Type == Particles).Select(r => Be(r.D, 84)).ToHashSet(); var mineShader = new Dictionary<uint, uint>(); foreach (var r in a) if (r.Type == Particles) mineShader[r.Id] = Be(r.D, 84);
             var instead = b.Where(r => r.Type == Particles && mineShader.ContainsKey(r.Id) && !shaders.Contains(Le(r.D, 84))).GroupBy(r => Le(r.D, 84)).ToDictionary(g => g.Key, g => g.GroupBy(r => mineShader[r.Id]).MaxBy(x => x.Count())!.Key);
-            var kinds = new Dictionary<uint, uint>(); foreach (var r in Records(wad.Read("/fx/fx_texturepack.perm.bin"), true)) if (r.Type == Picture) kinds[r.Id] = Le(r.D, 84);
+            var kinds = new Dictionary<uint, uint>(); foreach (var f in (string[])["/global-kart/texturepack.perm.bin", "/fx/fx_texturepack.perm.bin"]) foreach (var r in Records(wad.Read(f), true)) if (r.Type == Picture) kinds[r.Id] = Le(r.D, 84);
+            var paints = a.Where(r => r.Type == Decal).Select(r => Be(r.D, 192)).ToHashSet(); var paint = a.Where(r => r.Type == Decal).SelectMany(r => Enumerable.Range(28, 6).Select(i => Be(r.D, 4 * i))).ToHashSet();
             byte[] Finish(Rec r)
             {
                 var d = Swap(r);
                 if (r.Type == Screen && !looks.Contains(Be(d, 64))) { Be(d, 64, 0x744ed972); Be(d, 68, 0); }
+                if (r.Type == Decal)
+                {
+                    // a shader no decal of the PS3 has ends the game when it is drawn: the PS3's for wet patches, it reads the same settings
+                    if (!paints.Contains(Be(d, 192))) Be(d, 192, 0x241e0504);
+                    for (int o = 112; o < 136; o += 4) if (!kinds.ContainsKey(Be(d, o)) && !paint.Contains(Be(d, o))) Be(d, o, 0xbae5c714);   // a picture neither has: none
+                }
                 if (r.Type != Particles) return d;
                 if (!shaders.Contains(Be(d, 84))) { if (instead.TryGetValue(Be(d, 84), out var s)) Be(d, 84, s); else problems.Add($"{r.Name}: shader {Be(d, 84):x}"); }
                 kinds.TryGetValue(Be(d, 68), out var kind);

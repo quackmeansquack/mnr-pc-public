@@ -245,6 +245,18 @@ b64e28 prehook_height_field pre
 4a3194 native_rt_class_text native
 25b6f4 prehook_rt_hud_name pre
 1db47c prehook_rt_hud_picture pre
+# ... what the PS3's weapons can't do (rtweap.h): a straight missile's start, flight, end and events; the mover; a hit from a
+# blast, its start, each frame of it, and what it does to the controls
+6277b8 gate_rw_launch gate
+627ae4 gate_rw_update gate
+627c70 prehook_rw_gone pre
+627ca0 gate_rw_event gate
+61c810 gate_rw_mover gate
+621210 gate_rw_puddle gate
+6173e0 native_rw_blast native
+5dac80 native_rw_hit native
+5dd770 native_rw_hit_frame native
+80a7d0 native_rw_controls native
 
 # The end of a qTask (0x7C698C): the game marked the task as finished, woke whoever waited for it, and only then read the
 # list of the tasks that wait for it, and each link after it had started the task before. The memory could be used again by
