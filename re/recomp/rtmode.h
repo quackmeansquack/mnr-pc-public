@@ -173,6 +173,14 @@ void native_rt_ai_use(ctx_t *restrict c) { rt_ai++; f_002c0f30_orig(c); rt_ai--;
 /* 0x2C0E20, before (class, ...): how keen it is on that class */
 void prehook_rt_ai_class(ctx_t *c) { if (rt_n) for (int i = 0; i < 4; i++) if (rt_classes[i].id == ARG32(0)) { c->r[3] = rt_classes[i].as_id; return; } }
 
+/* 0x5A2530 (held, the kart's state), every frame: the number of the class held, 1 to 4 by its name, 0 for one it doesn't know.
+ * With a 0 the fire control (0x5A04D4) takes neither button: no shot and no cash-in, for players and computer drivers */
+void f_005a2530_orig(ctx_t *restrict c);
+void native_rt_class_number(ctx_t *restrict c) {
+    uint32_t h = ARG32(0), s = ARG32(1); f_005a2530_orig(c);
+    if (!rt_active || !h || !s || ld_u32(s + 708)) return;
+    for (int i = 0; i < 4; i++) if (rt_classes[i].id && rt_classes[i].id == ld_u32(h + 148)) { st_u32(s + 708, strcmp(rt_classes[i].as, "Sonic") ? 1 : 3); return; }
+}
 static void rt_series(ctx_t *c, uint32_t h, float dt);
 /* MNR_RT_TRY=<seconds> (tests): every kart gets the new weapons one after the other and fires each at once, that often; every
  * fourth is cashed in instead. MNR_RT_TRY_ONLY=<name>,...: only those, never cashed in. 0x5A45C8, before (held): every frame */
@@ -182,6 +190,15 @@ void prehook_rt_held_frame(ctx_t *c) {
     static unsigned tick; if (tick++ % 32 == 0) { int w = rt_want(c); if (w != rt_active) { rt_lists_set(w); printf("[roadtrip] this race has %s weapons\n", w ? "Road Trip's" : "the game's own"); } }
     if (!rt_active) return;
     rt_series(c, ARG32(0), (float)c->f[1].d);
+    {   /* what the karts pick up */
+        static struct { uint32_t held, cls, level; } had[16]; static int hads, said; uint32_t h = ARG32(0), cls = ld_u32(h + 148), lv = ld_u32(h + 140); int w = 0;
+        while (w < hads && had[w].held != h) w++;
+        if (w == hads && hads < 16) had[hads++].held = h;
+        if (w < 16 && (had[w].cls != cls || had[w].level != lv)) {
+            had[w].cls = cls; had[w].level = lv; const char *n = "one of the game's own"; for (int i = 0; i < 4; i++) if (rt_classes[i].id == cls) n = rt_classes[i].name;
+            if (lv && said++ < 80) printf("[roadtrip] kart %d has %s %u\n", w, n, lv);
+        }
+    }
     static float every = -1; static const char *only;
     if (every < 0) { const char *e = getenv("MNR_RT_TRY"); every = e ? (float)atof(e) : 0; only = getenv("MNR_RT_TRY_ONLY"); }
     if (every <= 0 || !rt_n) return;

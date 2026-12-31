@@ -238,6 +238,7 @@ b64e28 prehook_height_field pre
 2c0f30 native_rt_ai_use native
 2c0e20 prehook_rt_ai_class pre
 5a4c3c native_rt_held_weapon native
+5a2530 native_rt_class_number native
 5a2718 native_rt_fire native
 5a45c8 prehook_rt_held_frame pre
 49e3b8 prehook_rt_item_start pre
