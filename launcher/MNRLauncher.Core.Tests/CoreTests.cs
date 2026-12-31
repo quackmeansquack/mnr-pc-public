@@ -1611,6 +1611,14 @@ sealed class CoreTests(string tmp)
         var mod = new Mod { Folder = Path.Combine(Paths.ModsDir, "Other") }; Directory.CreateDirectory(mod.Folder); Eq(GameRunner.Environment(s, [mod])["MNR_MODS"], RoadTrip.Folder + ";" + mod.Folder, "road trip: before the mods");
         RoadTrip.Remove(); env = GameRunner.Environment(s, []); Check(!env.ContainsKey("MNR_RT_ITEMS") && !env.ContainsKey("MNR_MODS"), "road trip: nothing once removed");
         Check(!RoadTrip.Ready && !RoadTrip.Outdated, "road trip: removed");
+        // its tracks and landmarks: the numbers are the game's own (THEMEDEFS.XML, the locks of its DLC tracks)
+        Check(RoadTrip.IsTrack(0x200) && RoadTrip.IsTrack(0x21D) && !RoadTrip.IsTrack(0x1FF) && !RoadTrip.IsTrack(0x21E), "road trip: which tracks"); Eq(RoadTrip.TrackName(0x207), "Tour2Race3", "road trip: a track's name");
+        Eq(string.Join(",", RoadTrip.Locks(0x201).Select(x => x.ToString("x8"))), "e56bc03d,a471b8a6", "road trip: a track's locks"); Eq(RoadTrip.Locks(0x205).Length, 0, "road trip: a track without DLC"); Eq(RoadTrip.Locks(288).Length, 0, "road trip: not one of its tracks");
+        for (uint id = RoadTrip.FirstTrack; id <= RoadTrip.LastTrack; id++) Check(RoadTrip.Locks(id).Distinct().Count() == RoadTrip.Locks(id).Length, "road trip: locks of " + id);
+        var meta = new byte[0xC6]; new byte[] { 0xBF, 0xDB, 0x1A, 0xCD }.CopyTo(meta, 0); meta[0x9B] = 0xB8 - 0x98; "Name"u8.CopyTo(meta.AsSpan(0xB8)); var locked = CreationDownload.WithLocks(meta, RoadTrip.Locks(0x201));
+        Eq(locked.Length, 0xC8 + 8, "road trip: the locks are added"); Eq(Convert.ToHexString(locked.AsSpan(0x90 + locked[0x93], 8)), "E56BC03DA471B8A6", "road trip: where the metadata says"); Eq(locked[7], (byte)(locked.Length - 16), "road trip: its size"); Eq(CreationDownload.TextInCmd(locked, 0), "Name", "road trip: its texts stay");
+        Eq(System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(locked.AsSpan(0x58)), CreationDownload.CmdCheck(locked), "road trip: its check"); Check(ReferenceEquals(CreationDownload.WithLocks(meta, []), meta), "road trip: no locks, no change");
+        Check(RoadTrip.WorldFile("WORLD/TRACKSTUDIO/GLOBAL/CHUNKS.BIN") == null, "road trip: no landmarks without files");
     }
 
     // ------------------------------------------------------------------------------------------------------------ VitaImport

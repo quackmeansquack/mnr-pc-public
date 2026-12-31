@@ -6863,7 +6863,7 @@ static void composites_reset_once(void) {
     FILE *m = fopen(mark, "w"); if (m) { fputs("paint jobs composed with the 2026-11-01 shader fix\n", m); fclose(m); }
     printf("[composites] %d cached paint jobs cleared (composed again with the shader fix)\n", n);
 }
-typedef struct { FILE *f; fs_dir_t *dir; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; int patch; } fsh_t;
+typedef struct { FILE *f; fs_dir_t *dir, *added; plat_dirent_t ent; char path[PLAT_PATH_MAX];  int movie; int patch; } fsh_t;
 
 /* Texture patches: our own art in place of one texture of a game texture pack, as the pack is read (nothing on disk
  * changes). A patch applies only if the pack's record for that texture is the one we know (name, size, format, data
@@ -7201,6 +7201,7 @@ static void cell_fs_close(ctx_t *c) {
     if (h->f) fclose(h->f);
     if (h->movie) PLAT_ATOMIC_DEC(&fs_movies_open);
     if (h->dir) fs_dir_close(h->dir);
+    if (h->added) fs_dir_close(h->added);
     plat_rwlock_lock(&fs_lock); fs_handles[ARG32(0)] = NULL; plat_rwlock_unlock(&fs_lock);
     free(h);
     RET(0);
@@ -7240,6 +7241,21 @@ static void cell_fs_fstat(ctx_t *c) {
     fs_fill_stat(ARG32(1), &a);
     RET(0);
 }
+/* The game finds its own tracks by listing Data/ROM/Track, and a mod's files are only looked up by name. Road Trip's
+ * tracks (ids 200-21D, converted by the launcher from the player's files) are new files, so that one listing goes on
+ * with them after the game's own. */
+static int fs_added_track(const char *n) {
+    return strlen(n) > 9 && !plat_strnicmp(n, "000002", 6) && n[8] == '_' && isxdigit((unsigned char)n[6]) && isxdigit((unsigned char)n[7]) && strtoul(n, NULL, 16) <= 0x21D;
+}
+static fs_dir_t *fs_added_tracks(const char *g) {
+    size_t n = strlen(g); while (n && (g[n - 1] == '/' || g[n - 1] == '\\')) n--;
+    if (n < 9 || n > 900 || plat_strnicmp(g + n - 5, "track", 5) || plat_strnicmp(g + n - 9, "rom", 3)) return NULL;
+    char one[1024], hp[PLAT_PATH_MAX]; snprintf(one, sizeof one, "%.*s/00000200_TOUR1RACE1.TRK", (int)n, g);
+    if (!fs_mod_path(one, hp, sizeof hp)) return NULL;
+    char *s = fs_last_sep(hp); if (!s) return NULL;
+    *s = 0; printf("[mods] tracks of %s are listed with the game's\n", hp);
+    return fs_dir_open(hp, NULL);
+}
 static void cell_fs_opendir(ctx_t *c) {   /* (path, *fd) */
     const char *g = (const char *)gp(ARG32(0));
     char hp[PLAT_PATH_MAX];
@@ -7249,8 +7265,9 @@ static void cell_fs_opendir(ctx_t *c) {   /* (path, *fd) */
     if (fs_log) printf("[fs] opendir %s -> %s\n", g, h->dir ? "ok" : "ENOENT");
     if (!h->dir) { free(h); RET(CELL_FS_ENOENT); return; }
     snprintf(h->path, sizeof h->path, "%s", hp);
+    h->added = fs_added_tracks(g);
     int fd = fs_alloc(h);
-    if (fd < 0) { fs_dir_close(h->dir); free(h); RET(CELL_FS_EMFILE); return; }
+    if (fd < 0) { fs_dir_close(h->dir); if (h->added) fs_dir_close(h->added); free(h); RET(CELL_FS_EMFILE); return; }
     st_u32(ARG32(1), (uint32_t)fd);
     RET(0);
 }
@@ -7258,6 +7275,7 @@ static void cell_fs_readdir(ctx_t *c) {   /* (fd, CellFsDirent *, u64 *nread) */
     fsh_t *h = fs_get(ARG32(0));
     if (!h || !h->dir) { RET(CELL_FS_EBADF); return; }
     int have = fs_dir_next(h->dir, &h->ent);   /* the first call returns the first entry (".") */
+    while (!have && h->added && fs_dir_next(h->added, &h->ent)) have = !h->ent.is_dir && fs_added_track(h->ent.name);
     if (!have) { if (ARG32(2)) st_u64(ARG32(2), 0); RET(0); return; }
     uint32_t d = ARG32(1);
     size_t n = strlen(h->ent.name);

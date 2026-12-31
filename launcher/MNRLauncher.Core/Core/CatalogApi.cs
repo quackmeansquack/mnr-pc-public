@@ -34,6 +34,7 @@ public class CatalogApi
         [JsonPropertyName("downloads")] public int Downloads { get; set; }
         [JsonPropertyName("created")] public DateTime Created { get; set; }
         [JsonPropertyName("requires_dlc")] public bool RequiresDlc { get; set; }
+        [JsonPropertyName("needs_road_trip")] public bool NeedsRoadTrip { get; set; }
     }
     sealed class Page
     {
@@ -50,7 +51,7 @@ public class CatalogApi
     {
         Id = r.Id, Name = r.Name, Description = r.Description, Type = r.Type, Creator = r.Creator,
         CreatedAt = r.Created.ToString("yyyy-MM-dd"), Downloads = new Counts { AllTime = r.Downloads },
-        Tags = r.RequiresDlc ? "uses DLC parts" : null,
+        Tags = r.NeedsRoadTrip ? r.RequiresDlc ? "needs Road Trip, uses DLC parts" : "needs Road Trip" : r.RequiresDlc ? "uses DLC parts" : null,
     };
 
     /// <summary>Whether the server has a catalogue at all (other servers: stock PLGarage and the like).</summary>

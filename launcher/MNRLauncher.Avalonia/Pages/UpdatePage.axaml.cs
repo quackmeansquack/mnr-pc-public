@@ -247,11 +247,11 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
     void ShowRoadTrip()
     {
         bool ready = RoadTrip.Ready, old = RoadTrip.Outdated;
-        RtState.Text = ready ? "Your Road Trip weapons are here." : old ? "This launcher needs your Road Trip files again." : "No Road Trip files added.";
+        RtState.Text = ready ? "Your Road Trip files are here." : old ? "This launcher needs your Road Trip files again." : "No Road Trip files added.";
         RtRemove.IsVisible = ready || old;
     }
 
-    /// <summary>Converts the weapons of the player's own Road Trip game (RoadTrip.cs). The race setup's Weapons row turns them on.</summary>
+    /// <summary>Converts the tracks, landmarks and weapons of the player's own Road Trip game (RoadTrip.cs).</summary>
     async void RtAdd_Click(object? sender, RoutedEventArgs e)
     {
         if (GameRunner.IsRunning) { RtNote.Text = "Close the game first."; return; }
@@ -260,7 +260,7 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
         try
         {
             var problems = await Task.Run(() => RoadTrip.Add(folder));
-            RtNote.Text = problems.Count == 0 ? "Added. Choose Road Trip under Weapons in the race setup." : "Added, but some of it couldn't be converted:\n" + string.Join("\n", problems.Take(8));
+            RtNote.Text = problems.Count == 0 ? "Added. Restart the game if it is running. The tracks are at the end of the game's own list, the weapons are under Weapons in the race setup." : "Added, but some of it couldn't be converted:\n" + string.Join("\n", problems.Take(8));
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { RtNote.Text = "Nothing was added. " + ex.Message; }
         finally { RtAdd.IsEnabled = RtRemove.IsEnabled = true; ShowRoadTrip(); }

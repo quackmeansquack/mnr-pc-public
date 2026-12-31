@@ -39,7 +39,7 @@ export class Game {
     const bad = /Developer|Hidden|LimitProps|_Old$|_NIS$/, seen = new Set();
     this.props = []; for (const s of ['Prop', 'WorldChunk']) for (const p of of(s)) {
       const c = p.a.Category || 'TECategory_GroupProps', d = cat.get(c); if (bad.test(c) || /^NIS_|^Parts_Pitrow/i.test(p.name) || p.a.Developer || p.a.DeveloperTag || d?.a.Developer || p.a.Hidden || seen.has(p.name)) continue; seen.add(p.name);
-      const k = { part: p, id: s === 'Prop' ? hashU(p.name + '_CHUNK') : hashU(p.name), name: this.label(p), theme: Math.floor(p.a.Theme ?? 0), cat: c, catName: this.text(c) || pretty(c.replace('TECategory_', '').replace('DLCProps', 'Props')), kind: d?.a.DefType || 'Scene', group: s === 'WorldChunk' };
+      const k = { part: p, id: s === 'Prop' ? hashU(p.name + '_CHUNK') : hashU(p.name), name: this.label(p), theme: Math.floor(p.a.Theme ?? 0), cat: c, catName: /^Explorer_/.test(p.name) ? 'Road Trip landmarks' : this.text(c) || pretty(c.replace('TECategory_', '').replace('DLCProps', 'Props')), kind: d?.a.DefType || 'Scene', group: s === 'WorldChunk' };
       k.pack = this.packOf(k.theme); if (!k.pack) continue; k.look = this.packName(k.theme); k.pieces = k.group ? groupPieces(p, this.byName) : [{ name: p.name, model: p.a.Model, pin: p.a.Brush, pad: p.a.BrushHeightScale }]; if (!k.pieces.length || !k.pieces[0].model) continue;
       k.behaviour = this.behaviours.get((p.a.Model || p.name).toLowerCase()) || this.behaviours.get(p.name.toLowerCase()); k.settings = this.settings(k.behaviour); this.props.push(k);
     }

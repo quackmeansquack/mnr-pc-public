@@ -55,7 +55,7 @@
                         </StackPanel>
                     </Grid>
                     <TextBlock x:Name="RtNote" Margin="0,8,0,0" TextWrapping="Wrap" IsVisible="{Binding #RtNote.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
-                    <TextBlock Classes="sub" Margin="0,10,0,0" Text="Race with the weapons of ModNation Racers: Road Trip (PS Vita): Nature, Fire, Ice and Mines, and trade a weapon for boost. You need your own copy of the game, already decrypted: pick the folder with wad_game_all.hdr and wad_game_all.dat. Then choose Road Trip under Weapons in the race setup. Online, everyone in the room needs it. The game's own files are never replaced, and nothing of your Road Trip files is sent anywhere."/>
+                    <TextBlock Classes="sub" Margin="0,10,0,0" Text="Adds ModNation Racers: Road Trip (PS Vita) to the game: its 30 race tracks (at the end of the game's own track list), its 15 landmarks for the track studio and the track editor, and its weapons (Weapons in the race setup). You need your own copy of the game, already decrypted: pick the folder with wad_game_all.hdr and wad_game_all.dat. Most of the tracks use the PS3 game's DLC packs and stay locked without them. Online, everyone in the room needs Road Trip's files. The game's own files are never replaced, and nothing of your Road Trip files is sent anywhere."/>
                 </StackPanel>
             </Border>
 

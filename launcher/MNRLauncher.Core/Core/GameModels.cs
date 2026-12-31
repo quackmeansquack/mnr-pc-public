@@ -35,7 +35,7 @@ public static class GameModels
 
     static IEnumerable<string> Packs()
     {
-        foreach (var root in new[] { Path.Combine(Paths.InstalledUsrdir, "DATA"), Path.Combine(Paths.GameData, "USRDIR", "DATA") })
+        foreach (var root in new[] { RoadTrip.Ready ? RoadTrip.DataDir : "", Path.Combine(Paths.InstalledUsrdir, "DATA"), Path.Combine(Paths.GameData, "USRDIR", "DATA") }.Where(r => r.Length > 0))
         {
             foreach (var f in Folders)
             {

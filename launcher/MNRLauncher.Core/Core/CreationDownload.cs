@@ -124,6 +124,15 @@ public static class CreationDownload
     /// <summary>One of the .CMD's strings: 0 name, 1 description, 2 creator.</summary>
     public static string TextInCmd(byte[] cmd, int which) => cmd.Length >= 0xB8 ? Encoding.Latin1.GetString(CString(cmd, Rel(cmd, 0x98 + 4 * which))) : "";
     /// <summary>A copy of the .CMD with another creation id, signed again.</summary>
+    /// <summary>The metadata with a list of DLC locks (the numbers of the packs the creation needs), as the game writes one.</summary>
+    public static byte[] WithLocks(byte[] cmd, uint[] locks)
+    {
+        if (locks.Length == 0) return cmd;
+        if (cmd.Length < 0xB8 || U32(cmd, 0) != 0xBFDB1ACDu || U32(cmd, 0x7C) != 0) throw new InvalidDataException("not the metadata of a track without DLC");
+        int at = cmd.Length + 3 & ~3; var c = new byte[at + 4 * locks.Length]; cmd.CopyTo(c, 0);
+        for (int i = 0; i < locks.Length; i++) Put32(c, at + 4 * i, locks[i]);
+        Put32(c, 4, (uint)c.Length - 16); Put32(c, 8, (uint)c.Length - 16); Put32(c, 0x7C, (uint)locks.Length); Put32(c, 0x90, (uint)(at - 0x90)); Put64(c, 0x58, CmdCheck(c)); return c;
+    }
     public static byte[] WithId(byte[] cmd, uint id) { var c = (byte[])cmd.Clone(); Put32(c, 0x60, id); if (c.Length >= 0xB8) Put64(c, 0x58, CmdCheck(c)); return c; }
 
     /// <summary>Finds a downloaded creation's files (any name) by id in Data\Download. Returns the stem (path without extension)

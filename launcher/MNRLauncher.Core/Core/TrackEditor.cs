@@ -163,6 +163,7 @@ public sealed class TrackEditor : IDisposable
     static string? GameFile(string rel)
     {
         if (!GameFiles.IsMatch(rel) || rel.Contains('\\') || rel.Contains(':') || rel.Split('/').Any(p => p is "" or "." or "..")) return null;
+        if (RoadTrip.WorldFile(rel) is { } added) return added;   // (the game's own, with Road Trip's landmarks added)
         foreach (var root in new[] { UpdateData, DiscData })
         {
             var f = PathCase.Resolve(Path.Combine(root, rel.Replace('/', Path.DirectorySeparatorChar)));
@@ -183,7 +184,7 @@ public sealed class TrackEditor : IDisposable
 
     static string? FindTrack(string from, uint id)
     {
-        var dir = PathCase.Resolve(TracksOf(from));
+        var dir = PathCase.Resolve(from == "game" && RoadTrip.IsTrack(id) && RoadTrip.Ready ? RoadTrip.TracksDir : TracksOf(from));
         return Directory.Exists(dir) ? PathCase.Files(dir, $"{id:X8}_*.TRK").FirstOrDefault() : null;
     }
 
@@ -199,9 +200,9 @@ public sealed class TrackEditor : IDisposable
     static List<object> Tracks()
     {
         var list = new List<object>();
-        foreach (var from in new[] { "mine", "downloaded", "game" })
+        foreach (var (from, at) in new[] { "mine", "downloaded", "game" }.Select(k => (k, TracksOf(k))).Concat(RoadTrip.Ready ? [("game", RoadTrip.TracksDir)] : []))
         {
-            var dir = PathCase.Resolve(TracksOf(from));
+            var dir = PathCase.Resolve(at);
             if (!Directory.Exists(dir)) continue;
             foreach (var f in PathCase.Files(dir, "*.TRK"))
             {
@@ -245,6 +246,7 @@ public sealed class TrackEditor : IDisposable
         if (!CreationDownload.Valid(cmd, trk)) throw new InvalidDataException("The track's checksums don't match, so the game would not load it.");
         var (id, _) = CreationInstaller.ParseCmd(cmd);
         if (id is < FirstOwn or > LastOwn) throw new InvalidDataException("The track has an id the game doesn't use for your own tracks.");
+        if (BinaryPrimitives.ReadUInt32BigEndian(cmd.AsSpan(0x68)) is var parent && RoadTrip.IsTrack(parent)) throw new InvalidDataException("Copies of Road Trip's own tracks can't be saved.");
         var old = FindTrack("mine", id);
         if (old != null && replaces != id) throw new IOException("Another track took that id in the meantime. Save again.");
         var dir = PathCase.CreateDir(TracksOf("mine"));

@@ -15,10 +15,10 @@ namespace MNRLauncher.Core;
 ///
 /// Which copy it is doesn't matter (no title id is asked for): the archive must have the files read here. They come from
 /// outside, so every offset and size is checked before it is used, and a file that doesn't fit ends the import.</summary>
-public static class RoadTrip
+public static partial class RoadTrip
 {
     /// <summary>Goes up when what is written changes: files made by an older launcher have to be added again.</summary>
-    public const int Version = 1;
+    public const int Version = 2;
 
     public static string Folder => Path.Combine(Paths.Root, "roadtrip");
     static string VersionFile => Path.Combine(Folder, "version.txt");
@@ -34,7 +34,7 @@ public static class RoadTrip
     public static bool Outdated => !Ready && File.Exists(WeaponsFile);
 
     /// <summary>Takes the converted files out again. The player's own Road Trip files are somewhere else and stay.</summary>
-    public static void Remove() { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+    public static void Remove() { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); GameModels.Forget(); }
 
     /// <summary>Converts the weapons of the Road Trip game in a folder (or beside a file of it). Returns what couldn't be
     /// converted (nothing, for the game as it was sold).</summary>
@@ -50,9 +50,9 @@ public static class RoadTrip
             var problems = new List<string>();
             var lua = Weapons(wad); Directory.CreateDirectory(temp);
             File.WriteAllText(Path.Combine(temp, "weapons.lua"), lua, Encoding.Latin1);
-            new Converter(wad, temp, problems).Run(lua);
+            var c = new Converter(wad, temp, problems); c.Run(lua); c.RunWorld();
             File.WriteAllText(Path.Combine(temp, "version.txt"), Version.ToString());
-            Remove(); Directory.Move(temp, Folder);
+            Remove(); Directory.Move(temp, Folder); GameModels.Forget();
             return problems;
         }
         catch (Exception ex) when (ex is ArgumentException or IndexOutOfRangeException or KeyNotFoundException or InvalidCastException or OverflowException or NullReferenceException or InvalidOperationException)
@@ -305,7 +305,7 @@ public static class RoadTrip
 
     /// <summary>Adds Road Trip's effects, pictures and models to copies of the PS3 game's files. The two games keep them in the same
     /// records; Road Trip's have the other byte order, and a few settings mean something else (each noted where it is changed).</summary>
-    sealed class Converter(Wad wad, string folder, List<string> problems)
+    sealed partial class Converter(Wad wad, string folder, List<string> problems)
     {
         const uint Effect = 0x12289adb, Particles = 0xd05b6976, Screen = 0x43d5301f, Picture = 0xcdbfa090, Model = 0x6df963b3, Buffer = 0x7a971479, Material = 0xf5f8516f;
         const uint Glow = 0x69dae2d1, Smoke = 0xa3833fde;   // kinds of picture (word 84)
