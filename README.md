@@ -213,8 +213,8 @@ the game: Updates page, Add my Road Trip files, then pick the folder with `wad_g
 It is optional. Nothing of Road Trip comes with the launcher, nothing of your files is sent anywhere, the PS3 game's
 own files are never replaced, and Remove takes everything out again.
 
-- **Tracks:** Road Trip's 30 race tracks, after the game's own. Most of them use parts of the PS3 game's DLC packs and
-  stay locked without those packs. They open in the track editor to look at, but copies of them can't be saved or shared.
+- **Tracks:** Road Trip's 30 race tracks, after the game's own. Most of them use parts of the PS3 game's DLC packs, and
+  the game doesn't list a track without its packs. They open in the track editor to look at, but copies of them can't be saved or shared.
 - **Landmarks:** 15 props (Big Ben, the Taj Mahal, the Colosseum and others) for your own tracks. Only players who added
   their Road Trip files can race a track with them.
 - **Weapons:** the Weapons row in race setup switches between PS3 and Road Trip. Road Trip has Nature, Fire, Ice and

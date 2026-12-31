@@ -245,3 +245,35 @@ b64e28 prehook_height_field pre
 4a3194 native_rt_class_text native
 25b6f4 prehook_rt_hud_name pre
 1db47c prehook_rt_hud_picture pre
+
+# The end of a qTask (0x7C698C): the game marked the task as finished, woke whoever waited for it, and only then read the
+# list of the tasks that wait for it, and each link after it had started the task before. The memory could be used again by
+# then (a crash in a worker, lr 7c6ac4, on Road Trip's Tour3Race1). Now the list is taken in the same step as the mark,
+# each link is read before its task starts, and the task's group is told last.
+7c6a64 309a0100:78bc0020 word
+7c6a68 38a00000:309a0100 word
+7c6a6c 7c642828:38a00000 word
+7c6a70 7c65212d:7c642828 word
+7c6a74 7cb80026:7c65212d word
+7c6a78 54a51ffe:7cb80026 word
+7c6a7c 2c050000:54a51ffe word
+7c6a80 4182ffe8:2c050000 word
+7c6a84 7c03c800:4182ffe8 word
+7c6a88 418201c8:7c03c800 word
+7c6a8c 2c1e0000:418201c4 word
+7c6a90 41820014:2c1c0000 word
+7c6a94 309f0080:41820018 word
+7c6a98 63430000:809c0004 word
+7c6a9c 78840020:839c0000 word
+7c6aa0 4bfffdc9:63430000 word
+7c6aa4 3079003c:4bfffdc5 word
+7c6aa8 78630020:4bffffe8 word
+7c6aac 83e30000:2c1e0000 word
+7c6ab0 2c1f0000:4182001c word
+7c6ab4 41820018:309f0080 word
+7c6ab8 809f0004:63430000 word
+7c6abc 63430000:78840020 word
+7c6ac4 83ff0000:60000000 word
+7c6ac8 4bffffe8:60000000 word
+7c6ca4 4bfffde8:4bfffdec word
+7c6cc0 4bfffdcc:4bfffdd0 word

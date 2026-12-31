@@ -25,7 +25,7 @@ TEXT_LO, TEXT_HI = 0x10200, 0xD30A28
 
 class Image:
     def __init__(self, path):
-        d = self.d = open(path, 'rb').read()
+        d = self.d = bytearray(open(path, 'rb').read())
         phoff, = struct.unpack('>Q', d[0x20:0x28])
         phnum, = struct.unpack('>H', d[0x38:0x3a])
         self.segs = []
@@ -39,6 +39,12 @@ class Image:
             if sva <= va < sva + fsz - 3:
                 return struct.unpack_from('>I', self.d, off + va - sva)[0]
         return None
+
+    def put(self, va, old, new):
+        """Another instruction in the place of one (hooks: word)."""
+        if self.u32(va) != old: sys.exit(f'hooks: {va:x} holds {self.u32(va) or 0:08x}, not {old:08x}')
+        for sva, off, fsz, _ in self.segs:
+            if sva <= va < sva + fsz - 3: struct.pack_into('>I', self.d, off + va - sva, new); return
 
 
 def load_functions(path):
@@ -802,7 +808,7 @@ def main():
 
     tr = Translator(img, funcs, stub_names)
     hooks_path = os.environ.get('MNR_HOOKS') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'hooks.txt')   # per build: hooks_v100.txt / hooks_v111.txt
-    if os.path.exists(hooks_path):   # lines: <hex address> <host function> [pre|gate|native] [# comment]; or <hex address> <old>:<new>[:<variable>] imm
+    if os.path.exists(hooks_path):   # lines: <hex address> <host function> [pre|gate|native] [# comment]; or <hex address> <old>:<new>[:<variable>] imm; or <hex address> <old>:<new> word
         for line in open(hooks_path):
             parts = line.split('#', 1)[0].split()
             if len(parts) >= 3 and parts[2] == 'pre':
@@ -811,6 +817,8 @@ def main():
                 tr.gate_hooks[int(parts[0], 16)] = parts[1]
             elif len(parts) >= 3 and parts[2] == 'imm':   # <instruction> <constant>:<new constant> imm; with :<variable>, a uint32_t of the host's in its place
                 tr.imm_patches[int(parts[0], 16)] = tuple(int(v, 0) & 0xFFFF if v[0].isdigit() else v for v in parts[1].split(':'))
+            elif len(parts) >= 3 and parts[2] == 'word':   # <address> <instruction>:<the one to use instead> word
+                img.put(int(parts[0], 16), *(int(v, 16) for v in parts[1].split(':')))
             elif len(parts) >= 3 and parts[2] == 'native':
                 tr.native_hooks[int(parts[0], 16)] = parts[1]
             elif len(parts) >= 2:
