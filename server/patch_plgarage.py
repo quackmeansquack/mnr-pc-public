@@ -8,6 +8,7 @@ The PLGarage source folder defaults to ~/srv/PLGarage.
 
 Stock PLGarage (github.com/jackcaver/PLGarage) gets new files only; nothing of its own is changed:
   GameServer/Controllers/MnrPc/MnrPcController.cs   (plgarage/MnrPcController.cs here) see README.md
+  GameServer/Controllers/MnrPc/MnrPcRoadTrip.cs     (plgarage/MnrPcRoadTrip.cs here) what needs a player's own Road Trip files
   GameServer/GameResources/mnrpc.tags.xml           the game's creation keyword tags (DATA/CREATIONKEYWORDTAGS.XML)
   GameServer/GameResources/mnrpc.profanity.xml      the game's chat filter (DATA/PROFANITYFILTER.XML)
 The two XML files come from your own game copy: this repository holds no game files.
@@ -33,6 +34,13 @@ And one so that signing in doesn't fail with a server error:
   GameServer/Implementation/Common/Session.cs
       a new player's id is above every id in use (stock PLGarage counts the players, so after one was deleted the next
       new player got an id that was taken, and couldn't sign in), and a missing or damaged ticket is refused
+And three for ModNation Racers: Road Trip's thirty race tracks and its landmarks (players add them from their own copy):
+  GameServer/Utils/UserGeneratedContentUtils.cs
+      the thirty tracks count as official tracks, so races on them get a leaderboard
+  GameServer/Implementation/Player_Creation/PlayerCreations.cs
+      copies of them are refused, and an uploaded track is looked at for the landmarks
+  GameServer/Implementation/Common/ContentUpdates.cs
+      tracks that need Road Trip are left out of the Top Tracks
 """
 import os
 import sys
@@ -197,6 +205,37 @@ def login(game):
           '                    UserId = Math.Max(database.Users.Count(match => match.Username != "ufg") + 11, (database.Users.Max(match => (int?)match.UserId) ?? 0) + 1),'])])
 
 
+def road_trip(game):
+    """Road Trip's tracks and landmarks (see the top)."""
+    common = os.path.join(game, 'Implementation')
+    change(os.path.join(common, 'Common', 'ContentUpdates.cs'), 'MnrPcRoadTrip', "Road Trip's tracks", [
+        (['                .Where(match => match.Type == PlayerCreationType.TRACK && match.IsMNR && match.Platform == Platform.PS3)', '                .Take(5)'],
+         ['                .Where(match => match.Type == PlayerCreationType.TRACK && match.IsMNR && match.Platform == Platform.PS3)', '                .Take(40)',
+          '                .ToList().Where(match => !GameServer.Controllers.MnrPc.MnrPcRoadTrip.Needs(match.PlayerCreationId)).Take(5)   // MNR PC'])])
+    looked = '            if (session.IsMNR && Creation.%s == PlayerCreationType.TRACK) MnrPcRoadTrip.Uploaded(%s.OpenReadStream());   // MNR PC'
+    saved = '                storage.SavePlayerCreation(Creation.PlayerCreationId, PlayerCreation.data.OpenReadStream());'
+    create = ['        public static string CreatePlayerCreation(Database database, IUGCStorage storage, SessionData session, PlayerCreation Creation)', '        {',
+              '            var user = session.User;']
+    change(os.path.join(common, 'Player_Creation', 'PlayerCreations.cs'), 'MnrPcRoadTrip', "Road Trip's tracks", [
+        (['using GameServer.Models;'], ['using GameServer.Controllers.MnrPc;', 'using GameServer.Models;']),
+        ([saved], [saved, looked % ('Type', 'Creation.PlayerCreationId, PlayerCreation.data')]),
+        (create + ['            '],
+         create + ['', "            // MNR PC: Road Trip's own tracks, and copies of them, are not shared",
+          '            if (session.IsMNR && Creation.player_creation_type == PlayerCreationType.TRACK && MnrPcRoadTrip.IsTrack(Creation.parent_creation_id))',
+          '                return new Response<EmptyResponse> { status = new ResponseStatus { id = -130, message = "The player doesn\'t exist" }, '
+          'response = new EmptyResponse { } }.Serialize();', '']),
+        (['                storage.SavePlayerCreation(id, data, preview);'],
+         ['                storage.SavePlayerCreation(id, data, preview);', looked % ('player_creation_type', 'id, Creation.data')])])
+    levels = '        private static readonly Dictionary<int, StoryLevelData> StoryLevels = new()'
+    change(os.path.join(game, 'Utils', 'UserGeneratedContentUtils.cs'), 'static UserGeneratedContentUtils()', "Road Trip's tracks", [
+        ([levels],
+         ["        // MNR PC: Road Trip's thirty race tracks, for players who added their own Road Trip files: races there count like on the game's own tracks "
+          "(the list has nine of them as the PS Vita's, and three of their numbers as LittleBigPlanet Karting levels)",
+          '        static UserGeneratedContentUtils()', '        {', '            for (int id = 0x200; id <= 0x21D; id++)',
+          '                StoryLevels[id] = new StoryLevelData { Name = $"Tour{(id - 0x200) / 5 + 1}Race{(id - 0x200) % 5 + 1}", RaceType = RaceType.RACE, '
+          'ScoreboardMode = 1, Platform = Platform.PS3, IsMNR = true };', '        }', levels])])
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -208,6 +247,7 @@ def main():
     if not os.path.isfile(os.path.join(game, 'GameServer.csproj')):
         sys.exit(f'{src} is not a PLGarage source folder (no GameServer/GameServer.csproj)')
     put(os.path.join(HERE, 'plgarage', 'MnrPcController.cs'), os.path.join(game, 'Controllers', 'MnrPc', 'MnrPcController.cs'))
+    put(os.path.join(HERE, 'plgarage', 'MnrPcRoadTrip.cs'), os.path.join(game, 'Controllers', 'MnrPc', 'MnrPcRoadTrip.cs'))
     put(find(data, 'CREATIONKEYWORDTAGS.XML'), os.path.join(game, 'GameResources', 'mnrpc.tags.xml'))
     put(find(data, 'PROFANITYFILTER.XML'), os.path.join(game, 'GameResources', 'mnrpc.profanity.xml'))
     ghost_optional(game)
@@ -216,6 +256,7 @@ def main():
     hotlap_ghosts(game)
     extreme_board(game)
     login(game)
+    road_trip(game)
     print('Done. Now rebuild PLGarage (see README.md, step 5).')
 
 

@@ -298,7 +298,7 @@ namespace GameServer.Controllers.MnrPc
             var official = ok.Where(c => c.Type == PlayerCreationType.STORY && c.AutoReset).Select(c => c.PlayerCreationId).ToList();
             var archive = ok.Where(c => c.Type == PlayerCreationType.TRACK && top.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId).ToList();
             var community = ok.Where(c => c.Type == PlayerCreationType.TRACK && !archived.Contains(c.PlayerCreationId)).Select(c => c.PlayerCreationId)
-                .Where(i => !FromVita(storage, i)).ToList();   // (tracks from the PS Vita are never a Hot Lap)
+                .Where(i => !FromVita(storage, i) && !MnrPcRoadTrip.Needs(i)).ToList();   // (tracks from the PS Vita are never a Hot Lap, and a booth's track is for everyone)
 
             if (newDay)
             {   // the Hot Lap booth: an official track
@@ -598,7 +598,7 @@ namespace GameServer.Controllers.MnrPc
                 default: return new List<int>();
             }
             if (uid == 0 && pool == PoolHeartedCreators) return new List<int>();
-            return tracks.Select(c => c.PlayerCreationId).ToList();
+            return tracks.Select(c => c.PlayerCreationId).ToList().Where(i => !MnrPcRoadTrip.Needs(i)).ToList();   // (a shuffle deals to everyone in the room)
         }
 
         public static List<(int Id, string Name)> Next(Database db, string user, int pool, int track, int count, bool noDlc = false, int list = 0)
@@ -638,7 +638,7 @@ namespace GameServer.Controllers.MnrPc
         /// <summary>What this server adds to stock PLGarage (the launcher reads it).</summary>
         [HttpGet]
         [Route("mnrpc/caps")]
-        public IActionResult Caps() => Content("mnrpc catalog 1 extreme 1 roadtrip 1", "text/plain");
+        public IActionResult Caps() => Content("mnrpc catalog 1 extreme 1 roadtrip 2", "text/plain");
 
         static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> Known = new(StringComparer.OrdinalIgnoreCase);
 
@@ -662,6 +662,11 @@ namespace GameServer.Controllers.MnrPc
         [Route("mnrpc/can")]
         public IActionResult Can(string user, string what) =>
             !FromHere(HttpContext) ? NotFound() : Content(Known.TryGetValue(what + " " + user, out var until) && until > DateTime.UtcNow ? "1" : "0", "text/plain");
+
+        /// <summary>For Bombd: does this track need the players' own Road Trip files? GET /mnrpc/needs?track=&lt;id&gt; ("1" or "0", on the server itself only).</summary>
+        [HttpGet]
+        [Route("mnrpc/needs")]
+        public IActionResult Needs(int track) => !FromHere(HttpContext) ? NotFound() : Content(MnrPcRoadTrip.Needs(track) ? "1" : "0", "text/plain");
 
         static bool FromHere(HttpContext ctx) => IPAddress.IsLoopback(ctx.Connection.RemoteIpAddress ?? IPAddress.None);
 
@@ -711,7 +716,7 @@ namespace GameServer.Controllers.MnrPc
             {
                 id = c.PlayerCreationId, name = c.Name, description = c.Description, type = c.Type.ToString(), creator = c.Author.Username,
                 downloads = c.Downloads.Count, created = c.CreatedAt, has_preview = c.HasPreview, requires_dlc = c.RequiresDLC,
-            }).ToList();
+            }).ToList().Select(c => new { c.id, c.name, c.description, c.type, c.creator, c.downloads, c.created, c.has_preview, c.requires_dlc, needs_road_trip = MnrPcRoadTrip.Needs(c.id) });
             return Json(new { total, page, per_page, creations = rows });
         }
 

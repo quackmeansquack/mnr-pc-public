@@ -1,0 +1,54 @@
+--- a/Bombd/Core/WebApiManager.cs
++++ b/Bombd/Core/WebApiManager.cs
+@@ -141,6 +141,21 @@
+         return true;
+     }
+ 
++    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, (bool Needs, DateTime Until)> TrackNeeds = new();
++
++    /// <summary>MNR PC: whether a track needs the players' own Road Trip files: one of Road Trip's thirty, or a shared one with its
++    /// landmarks (PLGarage looks when it is uploaded).</summary>
++    public static bool NeedsRoadTrip(int track)
++    {
++        if (track is >= 0x200 and <= 0x21D) return true;
++        if (track < 10000) return false;
++        if (TrackNeeds.TryGetValue(track, out var known) && known.Until > DateTime.UtcNow) return known.Needs;
++        bool needs = MakeRequest($"{BombdConfig.Instance.ApiURL}/mnrpc/needs?track={track}") == "1";
++        if (TrackNeeds.Count > 5000) TrackNeeds.Clear();
++        TrackNeeds[track] = (needs, DateTime.UtcNow.AddMinutes(5));
++        return needs;
++    }
++
+     /// <summary>MNR PC: whether this player's game knows the fourth speed class. Each PC game says so at the ModSpot
+     /// ({ApiURL}/mnrpc/hello); a yes is kept for ten minutes, a no is asked again.</summary>
+     public static bool PlaysExtreme(string user)
+--- a/Bombd/Core/SimServer.cs
++++ b/Bombd/Core/SimServer.cs
+@@ -66,8 +66,8 @@
+     private string _shuffleUser = string.Empty;
+     /// <summary>MNR PC: the room races in the fourth speed class.</summary>
+     public bool IsExtreme => _raceSettings?.Value.Extreme ?? false;
+-    /// <summary>MNR PC: the room races with Road Trip's weapons.</summary>
+-    public bool IsRoadTrip => _raceSettings?.Value.RoadTrip ?? false;
++    /// <summary>MNR PC: the room races with Road Trip's weapons, or on a track that needs Road Trip's files.</summary>
++    public bool IsRoadTrip => Platform == Platform.ModNation && _raceSettings?.Value is { } s && (s.RoadTrip || WebApiManager.NeedsRoadTrip(s.CreationId));
+     
+     public SimServer(ServerType type, GameRoom room, int owner, bool isRanked, bool isSeries)
+     {
+@@ -1414,6 +1414,16 @@
+                     Logger.LogInfo<SimServer>($"{player.Username}'s room can't have Road Trip's weapons: the game's own instead");
+                     settings.RoadTrip = false;
+                 }
++                // and a track that needs Road Trip's files likewise: the room keeps its last track, or races on Mod Circuit
++                if (Platform == Platform.ModNation && WebApiManager.NeedsRoadTrip(settings.CreationId) && !_players.All(p => WebApiManager.PlaysRoadTrip(p.Username)))
++                {
++                    var last = _raceSettings?.Value;
++                    bool keep = last != null && !WebApiManager.NeedsRoadTrip(last.CreationId);
++                    Logger.LogInfo<SimServer>($"{player.Username}'s room can't race on track {settings.CreationId}: not everyone has Road Trip's files");
++                    settings.CreationId = keep ? last!.CreationId : 288;
++                    settings.TrackName = keep ? last!.TrackName : "T1_ModCircuit";
++                    settings.TranslatedTrackName = keep ? last!.TranslatedTrackName : string.Empty;
++                }
+                 
+                 // Can't limit to less people than we actually have
+                 if (settings.MaxHumans < _players.Count)
