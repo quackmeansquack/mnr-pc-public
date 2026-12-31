@@ -718,3 +718,39 @@ static void rw_frame(ctx_t *c, uint32_t held, float dt) {   /* from every kart, 
 static uint32_t rw_pad_state(uint32_t kart) {   /* the buttons its player holds: 0x10 to 0x80 the four with signs; bits 16 and 17 the stick to a side */
     uint32_t i = ld_u32(kart + 0x54); return i < 4 ? rw_pads[i] : 0;
 }
+
+/* Road Trip's camera behind the snowball: further back and higher (its cameras' "Context_Snowball"; the PS3's list of situations ends one
+ * before it). A camera (0x2F3B28, each frame) picks one of 23 situations and copies that one's 222 numbers (+0x9DC, 4440 bytes a
+ * situation: five times 888); [0xF028DC] names one to take instead, 23 none. The snowball borrows the missile's, 11, and gives it back.
+ * As in Road Trip it comes after a fall, the look back and the start, and before everything else. */
+static const float rt_cam_snow[222] = {
+    0, 6, 2, 2, 0, .1f, 10, 0, 0, 1, 5, .6f, 0, 0, 5, 6, 0, 0, .1f, 0, 0, 3, 0, 1, 5, 3, 0, 1, 35, 4, .5f, 2, 1, 2, .8f, 2, -6, 0, 5, 30, .8f, .19f,
+    0, 0, 1, 35, 7, 3, 0, 1, 5, 10, .05f, 10, .2f, 8, .5f, -.65f, 0, 35, 95, 105, 10, 30, 0, 0, .5f, 1, 10, 30, 0, 0, 10, 5, 10, .5f, 20, 5, 100, 8,
+    .05f, 0, -11, 0, 5, 10, 6, 1, .8f, 30, 2, .08f, -1, 0, .2f, 3, 0, 1, 35, 5, 15, 0, .7f, 5, 15, 0, .7f, .4f, 10, 30, 90, 90, 2, 1, .8f, .5f, 1, -7,
+    0, 5, 10, -11, 0, 3.5f, 30, 20, 6, 5, 10, 0, .5f, 2, 1, .7f, 1, 2, 1, 100, .3f, .3f, 0, 1, .9f, 0, -8, 0, 6, 30, 1, 0, 1, 0, 10, 5, 1, .2f, 5, 10,
+    0, .5f, .1f, .8f, 0, 0, 0, 0, 1, 35, 20, 2, 50, .4f, .9f, .9f, .9f, .3f, 0, .3f, 0, 0, 1, 5, 0, .8f, .6f, 6, .1f, .5f, .19f, 0, 0, .08f, 0, .7f,
+    .7f, 0, 1, 1, -11, 0, 5, 10, 15, 6, 0, .1f, 1, 15, -5, 0, 5, 10, 1, .4f, 5, 0, 15, .5f, -11, 0, 3.5f, 30 };
+static struct { uint32_t cam; float was[222 * 5]; } rt_cams[4];
+enum { RT_CAM_NOW = 0x00F028DC, RT_CAM_NONE = 23, RT_CAM_LENT = 11, RT_CAM_AT = 0x9DC + RT_CAM_LENT * 4440 };
+static int rt_cam_wants(uint32_t cam) {
+    if (!rt_active || !rw_ready || ld_u32(cam + 0x30) == 3 || ld_u8(cam + 0x9BD) || ld_u8(cam + 0x9BE) || ld_u8(cam + 0x9BF)) return 0;
+    uint32_t on = ld_u32(cam + 0x9AC), k = on ? rw_comp(ld_u32(on + 0x40), 0x014F3D58u) : 0;
+    if (k < 0x10000 || ld_u8(k + 0x341) || ld_u8(k + 0x34A) || ld_u8(k + 0x3E0)) return 0;   /* falls, looks back, starts */
+    for (int i = 0; i < RW_ITEMS; i++) if (rw_items[i].think && rw_items[i].kind == RWK_SNOWBALL && !rw_items[i].over && ld_u32(rw_items[i].item + 0x214) == ld_u32(k + 0xD8)) return 1;
+    return 0;
+}
+/* 0x2F3B28, before (camera) */
+void prehook_rt_camera(ctx_t *c) {
+    uint32_t cam = ARG32(0), now = ld_u32(RT_CAM_NOW); int i = 0, want = cam && (now == RT_CAM_NONE || now == RT_CAM_LENT) && rt_cam_wants(cam);
+    while (i < 4 && rt_cams[i].cam != cam) i++;
+    if (want && i == 4) {
+        for (i = 0; i < 4 && rt_cams[i].cam; i++) { }
+        if (i < 4) {
+            rt_cams[i].cam = cam; rw_get(cam + RT_CAM_AT, rt_cams[i].was, 222 * 5);
+            for (int s = 0; s < 5; s++) { uint32_t to = cam + RT_CAM_AT + (uint32_t)s * 888; rw_put(to, rt_cam_snow, 222); for (uint32_t o = 232; o < 248; o += 4) st_u32(to + o, ld_u32(cam + 0x9DC + (uint32_t)s * 888 + o)); }   /* the width of view is the one of driving, with the player's setting */
+            static int said; if (said++ < 20) printf("[roadtrip] camera: behind the snowball\n");
+        } else want = 0;
+    } else if (!want && i < 4) { rw_put(cam + RT_CAM_AT, rt_cams[i].was, 222 * 5); rt_cams[i].cam = 0; static int said; if (said++ < 20) printf("[roadtrip] camera: as before\n"); }
+    if (want) st_u32(RT_CAM_NOW, RT_CAM_LENT); else if (now == RT_CAM_LENT) st_u32(RT_CAM_NOW, RT_CAM_NONE);
+}
+static void rt_cam_over(void) { memset(rt_cams, 0, sizeof rt_cams); if (ld_u32(RT_CAM_NOW) == RT_CAM_LENT) st_u32(RT_CAM_NOW, RT_CAM_NONE); }   /* the race is taken down, and its cameras with it */

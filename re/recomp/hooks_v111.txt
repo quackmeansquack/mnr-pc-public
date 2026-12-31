@@ -240,6 +240,10 @@ b64e28 prehook_height_field pre
 5a4c3c native_rt_held_weapon native
 5a2530 native_rt_class_number native
 5a2718 native_rt_fire native
+5a4e74 gate_rt_used gate
+365980 prehook_rt_race_over pre
+2f3b28 prehook_rt_camera pre
+67441c gate_rt_stat_add gate
 5a45c8 prehook_rt_held_frame pre
 49e3b8 prehook_rt_item_start pre
 4a3194 native_rt_class_text native

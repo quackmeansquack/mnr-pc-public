@@ -4846,7 +4846,7 @@ static void pcst_log(ctx_t *c, const char *f) {
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
                  || !strncmp(s, "EnterShopCentral", 16)) {
-            rp_leave(); game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; sc_armed = 0; sc_online_armed = 0; sc_room_set(0);
+            rp_leave(); game_online = 0; shuffle_armed = 0; shuffle_off_armed = 0; sc_armed = 0; sc_online_armed = 0; rt_armed = 0; rt_online_armed = 0; sc_room_set(0);
             if (!strncmp(s, "EnterKartPark", 13)) plat_thread_create(NULL, sc_hello, NULL, 1 << 20, 0);
         }
     } else if (!strncmp(f, "[NetGameSessionManager] BindRaceToAllPlayers", 44)) game_online = 1;

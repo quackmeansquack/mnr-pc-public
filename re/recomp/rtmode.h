@@ -150,11 +150,11 @@ static int rt_want(ctx_t *c) {
 /* ---- in the race
  * What a kart holds (0x5A1C60 makes it): +64 its object, +140 level (0 none, 1 to 3), +148 the class's name id, +192 the fire
  * control (+84 state, +96 what to fire: 1 the weapon, 2 the secondary). 0x5A4C3C (held, 1 or 2) names the weapon, 0x5A2718
- * fires it, 0x5A4BE4 empties it. */
+ * fires it, 0x5A4BE4 empties it. 0x5A2718 leaves it in the slot: 0x5A45C8, its only caller, takes it out afterwards (0x5A4E74). */
 typedef struct { const char *name, *as; const char *shown[3]; uint32_t id, as_id, as_text; } rt_class_t;
-static rt_class_t rt_classes[4] = {
-    { "Nature", "Gun", { "Seed Pod", "Bee Swarm", "Boulders" }, 0, 0, 0 }, { "Fire", "Gun", { "Fireball", "Fireballs", "Phoenix" }, 0, 0, 0 },
-    { "Ice", "Sonic", { "Ice Bolt", "Ice Vortex", "Snowball" }, 0, 0, 0 }, { "Mine", "Gun", { "Mine", "Gas Mine", "Toxic Mines" }, 0, 0, 0 } };
+static rt_class_t rt_classes[4] = {   /* (the names players see: Road Trip's WEAPON_..._LVL texts) */
+    { "Nature", "Gun", { "Pebble Blaster", "Dust Devils", "Rockslide" }, 0, 0, 0 }, { "Fire", "Gun", { "Flaming Fury", "Triple Fury", "Phoenix" }, 0, 0, 0 },
+    { "Ice", "Sonic", { "Freeze Spray", "Ice Vortex", "Snow Boulder" }, 0, 0, 0 }, { "Mine", "Gun", { "Plutonium Mine", "Toxic Cloud", "Toxic Cesspool" }, 0, 0, 0 } };
 static float rt_cash[3] = { .1f, .25f, .5f };   /* what a weapon is worth: a part of the whole boost meter, by level */
 static struct { uint32_t held, cls, level; float t; } rt_had[16]; static int rt_hads;   /* what each kart holds, and since when */
 static void rt_burst(ctx_t *c, uint32_t h, float dt);
@@ -193,9 +193,26 @@ void native_rt_class_number(ctx_t *restrict c) {
  * fourth is cashed in instead. MNR_RT_TRY_ONLY=<name>,...: only those, never cashed in. 0x5A45C8, before (held): every frame */
 static const char *const rt_try_names[24] = { "NatureSeedPod", "NatureBeeSwarm", "NatureBoulderLauncher", "Fireball", "Fireballs", "FirePhoenix", "IceBolt", "IceVortex", "IceSnowball", "Mine1", "Mine2", "Mine3",
     "Straight_MkII", "Seekr", "HydraBase", "BoltSeek", "BoltChain", "BoltStorm", "SonicBomb", "SonicCannon", "SonicQuake", "SuperCrg_lv1", "SuperCrg_lv2", "TetheredPortal" };
+/* 0x67441C, gate (the player's statistics, number, amount): it doesn't look whether there is such a number (+8: how many). Each
+ * weapon used is counted by its class, and Road Trip's have no place there: their shots went into what lies behind the list, the
+ * first statue of the ModSpot, whose kind picks the script that makes it. MNR_RT_STATS=1 (tests): what is counted, and that statue */
+static int rt_stats_said(void) { static int v = -1; if (v < 0) { const char *e = getenv("MNR_RT_STATS"); v = e && atoi(e); } return v; }
+int gate_rt_stat_add(ctx_t *c) {
+    uint32_t s = ARG32(0), n = ARG32(1); if (!s) return 0;
+    int none = n >= ld_u32(s + 8); static int said;
+    if (none ? said++ < 8 : rt_stats_said() && rt_active) printf("[roadtrip] statistic %u of %u%s, from %08x\n", n, ld_u32(s + 8), none ? ": there is none" : "", (uint32_t)c->lr);
+    if (none && rt_stats_said() < 2) c->r[3] = 0;
+    return none && rt_stats_said() < 2;   /* (2: count it all the same, as before) */
+}
+static void rt_statue_look(void) {
+    static uint32_t was; uint32_t m = ld_u32(0x0137F3E0u), s = m ? ld_u32(m + 0x10) : 0, v = s ? ld_u32(s + 0x28) : 0;
+    if (v != was) { printf("[roadtrip] the first statue's kind: %u -> %u\n", was, v); was = v; }
+}
+static unsigned rt_tick;   /* now and then: which weapons does this race have */
 void prehook_rt_held_frame(ctx_t *c) {
     if (!rt_n) return;
-    static unsigned tick; if (tick++ % 32 == 0) { int w = rt_want(c); if (w != rt_active) { rw_clear(c); memset(rt_ammo, 0, sizeof rt_ammo); rt_hads = 0; rt_lists_set(w); printf("[roadtrip] this race has %s weapons\n", w ? "Road Trip's" : "the game's own"); } }
+    if (rt_tick++ % 32 == 0) { int w = rt_want(c); if (w != rt_active) { rw_clear(c); memset(rt_ammo, 0, sizeof rt_ammo); rt_hads = 0; rt_lists_set(w); printf("[roadtrip] this race has %s weapons\n", w ? "Road Trip's" : "the game's own"); } }
+    if (rt_stats_said()) rt_statue_look();
     if (!rt_active) return;
     rw_frame(c, ARG32(0), (float)c->f[1].d); rt_burst(c, ARG32(0), (float)c->f[1].d);
     {   /* what the karts pick up */
@@ -205,7 +222,7 @@ void prehook_rt_held_frame(ctx_t *c) {
         if (w < 16) rt_had[w].t += (float)c->f[1].d;
         if (w < 16 && (rt_had[w].cls != cls || rt_had[w].level != lv)) {
             rt_had[w].cls = cls; rt_had[w].level = lv; rt_had[w].t = 0; const char *n = "one of the game's own"; for (int i = 0; i < 4; i++) if (rt_classes[i].id == cls) n = rt_classes[i].name;
-            if (lv && said++ < 80) printf("[roadtrip] kart %d has %s %u\n", w, n, lv);
+            if ((lv || rt_stats_said()) && said++ < (rt_stats_said() ? 600 : 80)) printf("[roadtrip] kart %d has %s %u\n", w, n, lv);
         }
     }
     static float every = -1; static const char *only;
@@ -216,6 +233,8 @@ void prehook_rt_held_frame(ctx_t *c) {
     if (w == whos) { if (whos == 16) return; who[w].held = h; who[w].t = -12 - .37f * w; who[w].k = w * 5; whos++; }
     who[w].t += (float)c->f[1].d; if (who[w].t < every) return;
     uint32_t fc = ld_u32(h + 192); if (!fc) return;
+    static int give = -1; if (give < 0) { const char *e = getenv("MNR_RT_GIVE"); give = e && atoi(e); }   /* (hand out only, to who has nothing: they fire themselves) */
+    if (give && ld_u32(h + 140)) return;
     who[w].t = 0; int k = who[w].k++ % 12, cash = !(only && *only) && who[w].k % 4 == 0;
     if (only && *only) {   /* the next one of the list */
         int n = 1, at; for (const char *q = only; *q; q++) n += *q == ',';
@@ -224,10 +243,11 @@ void prehook_rt_held_frame(ctx_t *c) {
     }
     ctx_t sv = *c; c->r[1] = (sv.r[1] - 512) & ~(uint64_t)15;
     static const char *const both[4] = { "Gun", "Bolt", "Sonic", "SuperCrg" }; const char *cn = k < 12 ? rt_classes[k / 3].name : both[k / 3 - 4]; uint32_t ci = k < 12 ? rt_classes[k / 3].id : rt_id(c, cn);
-    st_u32(h + 148, ci); st_u32(h + 140, (uint32_t)(k % 3 + 1)); uint32_t was = ld_u32(fc + 96); st_u32(fc + 96, cash ? 2 : 1);
+    st_u32(h + 148, ci); st_u32(h + 140, (uint32_t)(k % 3 + 1)); if (give) { *c = sv; return; }
+    uint32_t was = ld_u32(fc + 96); st_u32(fc + 96, cash ? 2 : 1);
     static int said; if (said++ < 60) printf("[roadtrip] try: kart %d %s %s %d\n", w, cash ? "cashes in" : "fires", cn, k % 3 + 1);
     for (int i = 0; i < rt_hads; i++) if (rt_had[i].held == h) { rt_had[i].cls = ci; rt_had[i].level = (uint32_t)(k % 3 + 1); rt_had[i].t = 1; }
-    c->r[3] = h; call_guest(c, 0x005A2718u); st_u32(fc + 96, was); *c = sv;
+    c->r[3] = h; call_guest(c, 0x005A2718u); c->r[3] = h; call_guest(c, 0x005A4E74u); st_u32(fc + 96, was); *c = sv;
 }
 void f_005a4c3c_orig(ctx_t *restrict c);
 void native_rt_held_weapon(ctx_t *restrict c) {
@@ -235,7 +255,19 @@ void native_rt_held_weapon(ctx_t *restrict c) {
     if (!rt_active || (uint32_t)c->r[3] + 1 < 2) return;
     if (rt_ai) { uint32_t id = (uint32_t)c->r[3]; ctx_t sv = *c; id = rt_seen_as(c, id); *c = sv; c->r[3] = id; }
 }
-/* 0x5A2718 (held): fires. The secondary's button turns the weapon into boost instead; and some of Road Trip's have more than one shot */
+static void rt_cam_over(void);
+/* 0x365980 (world, ...), before: a race or the ModSpot is taken down ("*** Exit Race"; +0x281: there is one). Effects, shots and hits
+ * still under way end here, with the karts they hang on; the first kart of what comes next asks again which weapons it has */
+void prehook_rt_race_over(ctx_t *c) {
+    uint32_t w = ARG32(0); if (!rt_n || !rt_active || !w || !ld_u8(w + 0x281)) return;
+    ctx_t sv = *c; c->r[1] = (sv.r[1] - 512) & ~(uint64_t)15; rw_clear(c); *c = sv;
+    memset(rt_ammo, 0, sizeof rt_ammo); rt_hads = 0; rt_tick = 0;
+    rt_cam_over();
+}
+static __thread uint32_t rt_unused;   /* nothing was fired: 0x5A45C8 must leave what this one holds alone */
+static void rt_keep_it(uint32_t h, uint32_t fc) { rt_unused = h; st_u32(fc + 84, 0); st_u32(fc + 100, 0); }   /* the button counts from the start again, as after a shot */
+/* 0x5A4E74, gate (held): the weapon has been used */
+int gate_rt_used(ctx_t *c) { uint32_t h = ARG32(0), keep = rt_unused; rt_unused = 0; return rt_active && h && keep == h; }
 static __thread float rt_turn;   /* radians to the left of where the kart points: the weapon being made goes that way */
 static int rt_ammo_of(uint32_t h) {
     int a = 0; while (a < 16 && rt_ammo[a].held && rt_ammo[a].held != h) a++;
@@ -253,13 +285,15 @@ void prehook_rt_item_start(ctx_t *c) {
     static int said; if (said++ < 3) printf("[roadtrip] matrix %.2f %.2f %.2f | %.2f %.2f %.2f | %.2f %.2f %.2f\n", ld_f32(m), ld_f32(m + 4), ld_f32(m + 8), ld_f32(m + 16), ld_f32(m + 20), ld_f32(m + 24), ld_f32(m + 32), ld_f32(m + 36), ld_f32(m + 40));
     c->r[5] = own;
 }
+/* 0x5A2718 (held): fires. The secondary's button turns the weapon into boost instead; and some of Road Trip's have more than one shot */
 void f_005a2718_orig(ctx_t *restrict c);
 void native_rt_fire(ctx_t *restrict c) {
     uint32_t h = ARG32(0), fc = h ? ld_u32(h + 192) : 0, level = h ? ld_u32(h + 140) : 0, cls = h ? ld_u32(h + 148) : 0;
+    rt_unused = 0;
     if (!rt_active || !fc || !level) { f_005a2718_orig(c); return; }
-    for (int i = 0; i < 16; i++) if (rt_ammo[i].held == h && rt_ammo[i].left > 0) return;   /* it is firing: no second time, and no boost for what is left */
+    for (int i = 0; i < 16; i++) if (rt_ammo[i].held == h && rt_ammo[i].left > 0) { rt_keep_it(h, fc); return; }   /* the last one is still firing: this one, picked up since, waits */
     if (ld_u32(fc + 96) == 2) {
-        for (int i = 0; i < rt_hads; i++) if (rt_had[i].held == h && rt_had[i].t <= .6f) return;   /* not at once */
+        for (int i = 0; i < rt_hads; i++) if (rt_had[i].held == h && rt_had[i].t <= .6f) { rt_keep_it(h, fc); return; }   /* not at once */
         uint32_t obj = ld_u32(h + 64), id = ld_u32(0x14F3E90u), b = id ? rp_comp_id(obj, id) : 0; float was = 0, now = 0;
         if (b) { float all = ld_f32(b + 424); was = ld_f32(b + 432); now = was + rt_cash[level > 3 ? 2 : level - 1] * all; if (now > all) now = all; if (now > was) st_f32(b + 432, now); }
         static int said; if (said++ < 40) printf("[roadtrip] cashed in level %u: boost %.2f -> %.2f\n", level, was, now);
@@ -276,18 +310,18 @@ void native_rt_fire(ctx_t *restrict c) {
     }
     if (t->gap == 0) return;
     rt_ammo[a].id = id; rt_ammo[a].cls = cls; rt_ammo[a].level = level; rt_ammo[a].left = n - 1; rt_ammo[a].n = n; rt_ammo[a].wait = t->gap;
-    st_u32(h + 140, level); st_u32(h + 148, cls);   /* shown until the last one is out */
 }
-/* the rest of a burst: one press fires all shots of a weapon like that, one after the other. Not while the kart is hit */
+/* the rest of a burst: one press fires all shots of a weapon like that, one after the other. Not while the kart is hit. The slot is
+ * empty by then, or has something new: it gets the burst's weapon for the shot only */
 static void rt_burst(ctx_t *c, uint32_t h, float dt) {
     int a = 0; while (a < 16 && rt_ammo[a].held != h) { if (!rt_ammo[a].held) return; a++; }
     if (a == 16 || rt_ammo[a].left < 1) return;
     uint32_t kart = rp_comp_id(ld_u32(h + 64), ld_u32(0x14F3D58u)), fc = ld_u32(h + 192); const rt_item_t *t = rt_item_of(rt_ammo[a].id);
     if (!t || !fc) { rt_ammo[a].left = 0; return; }
     if (kart && ld_u32(kart + 0x2F4) || (rt_ammo[a].wait -= dt) > 0) return;
-    ctx_t sv = *c; c->r[1] = (sv.r[1] - 512) & ~(uint64_t)15; uint32_t what = ld_u32(fc + 96);
+    ctx_t sv = *c; c->r[1] = (sv.r[1] - 512) & ~(uint64_t)15; uint32_t what = ld_u32(fc + 96), level = ld_u32(h + 140), cls = ld_u32(h + 148);
     st_u32(h + 140, rt_ammo[a].level); st_u32(h + 148, rt_ammo[a].cls); st_u32(fc + 96, 1); c->r[3] = h; f_005a2718_orig(c);
-    rt_ammo[a].wait += t->gap; st_u32(fc + 96, what); *c = sv; if (--rt_ammo[a].left > 0) { st_u32(h + 140, rt_ammo[a].level); st_u32(h + 148, rt_ammo[a].cls); }
+    rt_ammo[a].wait += t->gap; st_u32(fc + 96, what); *c = sv; rt_ammo[a].left--; st_u32(h + 140, level); st_u32(h + 148, cls);
     static int said; if (said++ < 40) printf("[roadtrip] %s: shot %d of %d\n", t->name, rt_ammo[a].n - rt_ammo[a].left, rt_ammo[a].n);
 }
 /* The race screen's weapon (0x783BF0): its name (0x25B6F4, texts, name id, the text to replace) and picture (0x1DB47C, printf into a text) */
