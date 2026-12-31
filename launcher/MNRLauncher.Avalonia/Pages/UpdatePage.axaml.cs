@@ -248,10 +248,10 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
     {
         bool ready = RoadTrip.Ready, old = RoadTrip.Outdated;
         RtState.Text = ready ? "Your Road Trip weapons are here." : old ? "This launcher needs your Road Trip files again." : "No Road Trip files added.";
-        RtRemove.IsVisible = ready || old; RtOn.IsVisible = ready; RtOn.IsChecked = MainWindow.Settings.RoadTrip;
+        RtRemove.IsVisible = ready || old;
     }
 
-    /// <summary>Converts the weapons of the player's own Road Trip game (RoadTrip.cs) and turns them on.</summary>
+    /// <summary>Converts the weapons of the player's own Road Trip game (RoadTrip.cs). The race setup's Weapons row turns them on.</summary>
     async void RtAdd_Click(object? sender, RoutedEventArgs e)
     {
         if (GameRunner.IsRunning) { RtNote.Text = "Close the game first."; return; }
@@ -260,24 +260,17 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
         try
         {
             var problems = await Task.Run(() => RoadTrip.Add(folder));
-            MainWindow.Settings.RoadTrip = true; MainWindow.Settings.Save();
             RtNote.Text = problems.Count == 0 ? "Added. Choose Road Trip under Weapons in the race setup." : "Added, but some of it couldn't be converted:\n" + string.Join("\n", problems.Take(8));
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or UnauthorizedAccessException) { RtNote.Text = "Nothing was added. " + ex.Message; }
         finally { RtAdd.IsEnabled = RtRemove.IsEnabled = true; ShowRoadTrip(); }
     }
 
-    void RtOn_Click(object? sender, RoutedEventArgs e)
-    {
-        MainWindow.Settings.RoadTrip = RtOn.IsChecked == true; MainWindow.Settings.Save();
-        RtNote.Text = GameRunner.IsRunning ? "From the next start of the game." : "";
-    }
-
     /// <summary>Takes out what was converted; the player's own Road Trip files stay where they are.</summary>
     void RtRemove_Click(object? sender, RoutedEventArgs e)
     {
         if (GameRunner.IsRunning) { RtNote.Text = "Close the game first."; return; }
-        try { RoadTrip.Remove(); MainWindow.Settings.RoadTrip = false; MainWindow.Settings.Save(); RtNote.Text = "Removed. Your own Road Trip files weren't touched."; }
+        try { RoadTrip.Remove(); RtNote.Text = "Removed. Your own Road Trip files weren't touched."; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { RtNote.Text = ex.Message; }
         ShowRoadTrip();
     }

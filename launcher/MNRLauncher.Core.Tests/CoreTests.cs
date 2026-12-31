@@ -1605,12 +1605,12 @@ sealed class CoreTests(string tmp)
         Check(!Directory.Exists(RoadTrip.Folder) && !Directory.Exists(RoadTrip.Folder + ".new"), "road trip: nothing left behind by a failed import");
 
         // what the game gets
-        var s = new Settings { ServerAddress = "", RoadTrip = true }; Check(!GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: on without files is off");
-        Write(RoadTrip.WeaponsFile); Check(RoadTrip.Outdated && !RoadTrip.On(s), "road trip: an older launcher's files"); Write(Path.Combine(RoadTrip.Folder, "version.txt"), RoadTrip.Version.ToString()); Check(RoadTrip.Ready, "road trip: ready");
+        var s = new Settings { ServerAddress = "" }; Check(!GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: nothing without files");
+        Write(RoadTrip.WeaponsFile); Check(RoadTrip.Outdated && !GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: an older launcher's files"); Write(Path.Combine(RoadTrip.Folder, "version.txt"), RoadTrip.Version.ToString()); Check(RoadTrip.Ready, "road trip: ready");
         var env = GameRunner.Environment(s, []); Eq((env["MNR_RT_ITEMS"], env["MNR_MODS"]), (RoadTrip.WeaponsFile, RoadTrip.Folder), "road trip: the game's settings");
         var mod = new Mod { Folder = Path.Combine(Paths.ModsDir, "Other") }; Directory.CreateDirectory(mod.Folder); Eq(GameRunner.Environment(s, [mod])["MNR_MODS"], RoadTrip.Folder + ";" + mod.Folder, "road trip: before the mods");
-        s.RoadTrip = false; env = GameRunner.Environment(s, []); Check(!env.ContainsKey("MNR_RT_ITEMS") && !env.ContainsKey("MNR_MODS"), "road trip: off");
-        Check(!new Settings().RoadTrip, "road trip: off to begin with"); RoadTrip.Remove(); Check(!RoadTrip.Ready && !RoadTrip.Outdated, "road trip: removed");
+        RoadTrip.Remove(); env = GameRunner.Environment(s, []); Check(!env.ContainsKey("MNR_RT_ITEMS") && !env.ContainsKey("MNR_MODS"), "road trip: nothing once removed");
+        Check(!RoadTrip.Ready && !RoadTrip.Outdated, "road trip: removed");
     }
 
     // ------------------------------------------------------------------------------------------------------------ VitaImport

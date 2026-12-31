@@ -94,9 +94,6 @@ public class Settings
     /// <summary>Vibration strength in percent, 0-200 (MNR_RUMBLE_GAIN).</summary>
     public int RumbleStrength { get; set; } = 100;
 
-    /// <summary>The game gets the weapons of the player's own Road Trip files (RoadTrip.cs), for races that choose them.</summary>
-    public bool RoadTrip { get; set; }
-
     /// <summary>The Play page's battery / power-saving note was dismissed: it doesn't come back.</summary>
     public bool PowerNoteDismissed { get; set; }
 

@@ -165,7 +165,7 @@ public static class GameRunner
         else if (s.RumbleStrength != 100) env["MNR_RUMBLE_GAIN"] = Math.Clamp(s.RumbleStrength, 0, 200).ToString();
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
         var (mods, patches) = ModManager.Environment(ModManager.ForPlay(s, enabledMods));   // (online: none that change gameplay)
-        if (RoadTrip.On(s))   // first in the list: its files belong together, so a mod with some of the same gives way
+        if (RoadTrip.Ready)   // first in the list: its files belong together, so a mod with some of the same gives way
         {
             env["MNR_RT_ITEMS"] = RoadTrip.WeaponsFile;   // (rtmode.h)
             mods = mods.Length > 0 ? RoadTrip.Folder + ";" + mods : RoadTrip.Folder;

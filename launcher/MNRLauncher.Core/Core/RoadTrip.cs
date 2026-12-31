@@ -33,9 +33,6 @@ public static class RoadTrip
     /// <summary>Whether an earlier launcher's are here: they have to be added again.</summary>
     public static bool Outdated => !Ready && File.Exists(WeaponsFile);
 
-    /// <summary>Whether the game gets them.</summary>
-    public static bool On(Settings s) => s.RoadTrip && Ready;
-
     /// <summary>Takes the converted files out again. The player's own Road Trip files are somewhere else and stay.</summary>
     public static void Remove() { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
 
