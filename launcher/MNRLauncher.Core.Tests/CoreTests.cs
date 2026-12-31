@@ -1606,7 +1606,7 @@ sealed class CoreTests(string tmp)
 
         // what the game gets
         var s = new Settings { ServerAddress = "" }; Check(!GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: nothing without files");
-        Write(RoadTrip.WeaponsFile); Check(RoadTrip.Outdated && !GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: an older launcher's files"); Write(Path.Combine(RoadTrip.Folder, "version.txt"), RoadTrip.Version.ToString()); Check(RoadTrip.Ready, "road trip: ready");
+        Write(RoadTrip.WeaponsFile); Check(RoadTrip.Outdated && !GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: an older launcher's files"); Write(Path.Combine(RoadTrip.Folder, "version.txt"), (RoadTrip.Version - 1).ToString()); Check(RoadTrip.Outdated && !GameRunner.Environment(s, []).ContainsKey("MNR_RT_ITEMS"), "road trip: files of the version before"); Write(Path.Combine(RoadTrip.Folder, "version.txt"), RoadTrip.Version.ToString()); Check(RoadTrip.Ready, "road trip: ready");
         var env = GameRunner.Environment(s, []); Eq((env["MNR_RT_ITEMS"], env["MNR_MODS"]), (RoadTrip.WeaponsFile, RoadTrip.Folder), "road trip: the game's settings");
         var mod = new Mod { Folder = Path.Combine(Paths.ModsDir, "Other") }; Directory.CreateDirectory(mod.Folder); Eq(GameRunner.Environment(s, [mod])["MNR_MODS"], RoadTrip.Folder + ";" + mod.Folder, "road trip: before the mods");
         RoadTrip.Remove(); env = GameRunner.Environment(s, []); Check(!env.ContainsKey("MNR_RT_ITEMS") && !env.ContainsKey("MNR_MODS"), "road trip: nothing once removed");

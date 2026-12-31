@@ -642,8 +642,9 @@ namespace GameServer.Controllers.MnrPc
 
         static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> Known = new(StringComparer.OrdinalIgnoreCase);
 
-        /// <summary>A PC game at the ModSpot says what it knows: GET /mnrpc/hello?user=&lt;name&gt;&amp;can=extreme,roadtrip (online
-        /// rooms in the fourth speed class; rooms with Road Trip's weapons, for players who have added their Road Trip files). Bombd asks for it (mnrpc/can) before it lets a player into such a room. Kept for a day, in memory.</summary>
+        /// <summary>A PC game at the ModSpot says what it knows: GET /mnrpc/hello?user=&lt;name&gt;&amp;can=extreme,roadtrip,roadtrip2 (online
+        /// rooms in the fourth speed class; rooms with Road Trip's weapons, for players who have added their Road Trip files). Bombd asks for it (mnrpc/can) before it lets a player into such a room. Kept for a day, in memory.
+        /// roadtrip counts together with roadtrip2 only: older games fly those weapons differently, the two would not see the same race.</summary>
         [HttpGet]
         [Route("mnrpc/hello")]
         public IActionResult Hello(string user, string can)
@@ -651,11 +652,11 @@ namespace GameServer.Controllers.MnrPc
             if (string.IsNullOrEmpty(user) || user.Length > 32) return BadRequest("no user");
             var now = DateTime.UtcNow;
             if (Known.Count > 5000) foreach (var old in Known.Where(k => k.Value < now)) Known.TryRemove(old.Key, out _);
-            var says = (can ?? "").Split(',');
+            var says = (can ?? "").Split(','); bool outdated = says.Contains("roadtrip") && !says.Contains("roadtrip2"); if (outdated) says = says.Where(w => w != "roadtrip").ToArray();
             foreach (var what in new[] { "extreme", "roadtrip" })
                 if (!says.Contains(what)) Known.TryRemove(what + " " + user, out _);
                 else if (Known.Count <= 20000) Known[what + " " + user] = now.AddDays(1);
-            return Content("extreme-rooms 1 roadtrip-rooms 1", "text/plain");
+            return Content("extreme-rooms 1 roadtrip-rooms " + (outdated ? "0" : "1"), "text/plain");
         }
 
         [HttpGet]

@@ -4163,7 +4163,7 @@ static int so_server(char *buf, size_t n); static void np_user_url(char *out, si
 static int sc_hello(void *arg) {   /* tells the server what this game knows; its answer says what the server does */
     (void)arg;
     char srv[64], user[200], path[300], s[160] = ""; np_user_url(user, sizeof user);
-    snprintf(path, sizeof path, "/mnrpc/hello?user=%s&can=extreme%s", user, rt_files() ? ",roadtrip" : "");
+    snprintf(path, sizeof path, "/mnrpc/hello?user=%s&can=extreme%s", user, rt_files() ? ",roadtrip,roadtrip2" : "");   /* 2: the weapons fly as in Road Trip; games before that would see them elsewhere */
     uint8_t *b = NULL; int n = *user && so_server(srv, sizeof srv) ? net_http_get(srv, path, &b) : -1;
     if (n > 0) { size_t k = (size_t)n < sizeof s - 1 ? (size_t)n : sizeof s - 1; memcpy(s, b, k); s[k] = 0; }
     free(b);

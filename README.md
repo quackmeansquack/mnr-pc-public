@@ -219,8 +219,8 @@ own files are never replaced, and Remove takes everything out again.
   their Road Trip files can race a track with them.
 - **Weapons:** the Weapons row in race setup switches between PS3 and Road Trip. Road Trip has Nature, Fire, Ice and
   Mines, and trades a weapon for boost (10, 25 or 50 % for level 1, 2 or 3) where the PS3 game has its second way to fire.
-  The PS3 game has no code for some of these weapons, so they use the nearest thing it has, and they don't all fly as on the Vita.
-- **Online**, everyone in the room needs Road Trip's files for its weapons, tracks and landmarks.
+  They fly, hit and last as in Road Trip. Sounds and the drivers' reactions are still the PS3 game's, and some warnings are missing.
+- **Online**, everyone in the room needs Road Trip's files for its weapons, tracks and landmarks, and an up to date launcher.
 
 Tracks you made yourself on the Vita can be added too, without the rest: My creations, from the decrypted save.
 They are not used for Hot Laps.

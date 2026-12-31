@@ -65,8 +65,8 @@ the extra race types the PC version offers:
   (`mnrpc.hotlap.json` beside the app). Online Hot Lap times on other tracks are moved to that track's Time Trial
   board, so the daily board only shows today's track; their ghost moves with them (from the `ONLINE_HOT_SEAT_RACE`
   ghost folder to `ONLINE_TIME_TRIAL_RACE`, where the game downloads Time Trial ghosts).
-- **What a player's game knows** (`GET /mnrpc/hello?user=<name>&can=extreme,roadtrip`): the PC version says at the ModSpot that
-  it can race in Extreme rooms and in rooms with Road Trip's weapons; kept for a day, in memory. `mnrpc/can` answers Bombd, from the server itself only.
+- **What a player's game knows** (`GET /mnrpc/hello?user=<name>&can=extreme,roadtrip,roadtrip2`): the PC version says at the ModSpot that
+  it can race in Extreme rooms and in rooms with Road Trip's weapons; kept for a day, in memory. Games that say `roadtrip` without `roadtrip2` are older and get no Road Trip rooms: their weapons fly differently. `mnrpc/can` answers Bombd, from the server itself only.
 - **What needs Road Trip** (`MnrPcRoadTrip.cs`): Road Trip's thirty tracks and shared tracks with its landmarks. `GET /mnrpc/needs?track=<id>` answers
   Bombd, from the server itself only; the catalogue marks them (`needs_road_trip`), and Track Shuffle, the Hot Lap and the booth leave them out.
 - **A creation catalogue** for the launcher's Creations > Browse page: `GET /mnrpc/catalog` (search by name,
