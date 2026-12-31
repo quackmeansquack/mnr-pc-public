@@ -106,7 +106,7 @@ static void rw_line_at(float d, float *m) {   /* the line's matrix there */
 
 /* ---- effects: at a fixed place, on a kart, or on one of the weapons below; they can turn, and end by themselves */
 #define RW_FX 160
-typedef struct { uint32_t node, handle, kart, owner; float m[16], spin, angle, left, wait; uint32_t id; int on, fixed; } rw_fx_t;
+typedef struct { uint32_t node, handle, kart, owner; float m[16], spin, angle, left, wait, after; uint32_t id; int on, fixed; } rw_fx_t;
 static rw_fx_t rw_fx[RW_FX];
 static void rw_fx_place(ctx_t *c, rw_fx_t *x) {
     static uint32_t gm; if (!gm) gm = gmalloc(80) + 15 & ~15u;
@@ -138,7 +138,8 @@ static void rw_effect_size(ctx_t *c, uint32_t id, const float *place, const floa
     rw_look(m, f, up, place); for (int i = 0; i < 12; i++) m[i] *= size; rw_effect(c, id, m, 0, 0, 0, life, 0);
 }
 static void rw_effect_at(ctx_t *c, uint32_t id, const float *place, const float *normal, float life) { rw_effect_size(c, id, place, normal, life, 1); }
-static void rw_fx_end(ctx_t *c, uint32_t owner) { if (owner) for (int i = 0; i < RW_FX; i++) if (rw_fx[i].on && rw_fx[i].owner == owner) rw_fx_stop(c, &rw_fx[i]); }
+static void rw_fx_end(ctx_t *c, uint32_t owner) { if (owner) for (int i = 0; i < RW_FX; i++) if (rw_fx[i].on && rw_fx[i].owner == owner) {
+    if (rw_fx[i].after > 0 && rw_fx[i].kart) { rw_fx[i].left = rw_fx[i].after; rw_fx[i].after = 0; rw_fx[i].owner = 0; } else rw_fx_stop(c, &rw_fx[i]); } }   /* after: goes on that long */
 static void rw_fx_tick(ctx_t *c, float dt) {
     for (int i = 0; i < RW_FX; i++) {
         rw_fx_t *x = &rw_fx[i]; if (!x->on) continue;
@@ -155,9 +156,10 @@ static struct {
     struct { float bounces, fuse, own, gravity, radius, restitution, friction, spin, trigger, stars, sway_time, sway; uint32_t hit, crumble, bounce, rolling, star; } bo;
     struct { float flight, dist, tolerance, linger, own, trigger; uint32_t hit, moving, still, star; } fb;
     struct { float speed, ramp, low, high, rise, max, fall, delay, each, before, count, group_r, group_n, above, small, scale_time, off[10][2], group[12][2], tilt_up, tilt, tilt_f, tilt_a; uint32_t self, target, die; } ph;
-    struct { float radius, time, crater, crater_time, ball, kart, stars, size, crater_size; uint32_t trail, target, cloud, hit, fire, decal, chassis; } pf;
+    struct { float radius, time, crater, crater_time, ball, kart, stars, size, crater_size; uint32_t trail, target, cloud, hit, fire, decal; } pf;
+    uint32_t burn[2][2], mine2[3]; float mine2_spin[3];   /* a kart on fire: by a fireball, by the phoenix; the player's, the others' */
     struct { float offset[3], speed[3], puddle_time, puddle, gravity, low_g, high_g, bounce, restitution, low, ray, radius, kart; uint32_t beam, patch, engine, tire, blocked; } bolt;
-    struct { float fuse, radius, spin_base, spin_bias, trigger, up, spin[3], stars; uint32_t base[3], end, wall, kart; } vo;
+    struct { float fuse, radius, spin_base, spin_bias, trigger, up, spin[3], stars; uint32_t base[3], end, wall, kart, hit[2]; } vo;
     struct { float fuse, radius, cancel, cancel_after, bias, sink, trigger, up; uint32_t end, rolling, star, snow; } sn;
     struct { float ahead_min, ahead_max, found, height, off[5], apart, inner, outer, time, each; uint32_t fly, pulse; } qu;
     uint32_t seed[3];
@@ -196,7 +198,8 @@ static void rw_read(ctx_t *c, char *text) {   /* from rtmode.h, when the weapons
 #undef L
 #define L "Fireball."
     N(fb.flight, L "FlightTimeMin", 2); N(fb.dist, L "LingerSplineDist", 6); N(fb.tolerance, L "FlightTimeTolerance", 2); N(fb.linger, L "LingerTime", 3); N(fb.own, L "InvincibleTime", .8f); N(fb.trigger, L "TriggerRadius", 1.25f);
-    E(fb.hit, L "ExplosionEffect"); E(fb.moving, L "SmokeMoving"); E(fb.still, L "SmokeStationary");
+    E(fb.hit, L "ExplosionEffect"); E(fb.moving, L "SmokeMoving"); E(fb.still, L "SmokeStationary"); E(burn[0][0], L "ChassisEffectPlayer"); E(burn[0][1], L "ChassisEffectAI");
+    for (int i = 0; i < 3; i++) { snprintf(k, sizeof k, "Mine2.HitEffectName%d", i + 1); rw.mine2[i] = rw_name(c, k); snprintf(k, sizeof k, "Mine2.HitFXSpinRate%d", i + 1); rw.mine2_spin[i] = rw_num(k, 0); }
 #undef L
 #define L "FirePhoenix."
     N(ph.speed, L "Speed", 300); N(ph.ramp, L "SpeedRampTime", 1.5f); N(ph.low, L "InitialHeight", 1); N(ph.high, L "MaxHeight", 12.5f); N(ph.rise, L "HeightRampTime", .75f); N(ph.max, L "MaxDist", 1200); N(ph.fall, L "FireballTimeToTarget", .625f);
@@ -208,7 +211,7 @@ static void rw_read(ctx_t *c, char *text) {   /* from rtmode.h, when the weapons
 #undef L
 #define L "FirePhoenixFireball."
     N(pf.radius, L "ExplosionRadius", 1.75f); N(pf.time, L "ExplosionDuration", 2); N(pf.crater, L "CraterRadius", 1.75f); N(pf.crater_time, L "CraterDuration", 2); N(pf.ball, L "FireballRadius", 1.75f); N(pf.kart, L "KartRadius", .6625f); N(pf.stars, L "StarsFXRotationSpeed", -2); N(pf.size, L "ExplosionEffectScale", .075f); N(pf.crater_size, L "CraterEffectScale", 1.75f);
-    E(pf.trail, L "TrailEffect"); E(pf.target, L "TargetEffect"); E(pf.cloud, L "CloudEffect"); E(pf.hit, L "ExplosionEffect"); E(pf.fire, L "CraterFireEffect"); E(pf.decal, L "CraterDecalEffect"); E(pf.chassis, L "ChassisEffectAI");
+    E(pf.trail, L "TrailEffect"); E(pf.target, L "TargetEffect"); E(pf.cloud, L "CloudEffect"); E(pf.hit, L "ExplosionEffect"); E(pf.fire, L "CraterFireEffect"); E(pf.decal, L "CraterDecalEffect"); E(burn[1][0], L "ChassisEffectPlayer"); E(burn[1][1], L "ChassisEffectAI");
 #undef L
 #define L "IceBolt."
     for (int j = 0; j < 3; j++) { snprintf(k, sizeof k, L "SprayOffset.%c", "xyz"[j]); rw.bolt.offset[j] = rw_num(k, 0); snprintf(k, sizeof k, L "SpraySpeed.%c", "xyz"[j]); rw.bolt.speed[j] = rw_num(k, 0); }
@@ -219,7 +222,7 @@ static void rw_read(ctx_t *c, char *text) {   /* from rtmode.h, when the weapons
 #define L "IceVortex."
     N(vo.fuse, L "FuseTime", 10); N(vo.radius, L "Radius", .9f); N(vo.spin_base, L "RotationSpeedBase", .1f); N(vo.spin_bias, L "RotationSpeedBias", .4f); N(vo.trigger, L "TriggerRadius", 4); N(vo.up, L "SpeedUp", 30); N(vo.stars, L "StarsFXRotationSpeed", -2);
     for (int i = 0; i < 3; i++) { snprintf(k, sizeof k, L "BaseEffect%d", i + 1); rw.vo.base[i] = rw_name(c, k); snprintf(k, sizeof k, L "BaseEffect%dSpinRate", i + 1); rw.vo.spin[i] = rw_num(k, 0); }
-    E(vo.end, L "CrumbleEffect"); E(vo.wall, L "WallImpactEffect"); E(vo.kart, L "AttachedHitEffectName");
+    E(vo.end, L "CrumbleEffect"); E(vo.wall, L "WallImpactEffect"); E(vo.kart, L "AttachedHitEffectName"); E(vo.hit[0], L "PlayerHitEffectName"); E(vo.hit[1], L "AIHitEffectName");
 #undef L
 #define L "IceSnowball."
     N(sn.fuse, L "FuseTime", 10); N(sn.radius, L "Radius", 1.7f); N(sn.cancel, L "CancelSpeed", 5); N(sn.cancel_after, L "SpeedCrumbleTimeMin", 2); N(sn.bias, L "RotationSpeedBias", .8f); N(sn.sink, L "SinkInPercent", 5); N(sn.trigger, L "TriggerRadius", 4); N(sn.up, L "SpeedUp", 45);
@@ -257,14 +260,15 @@ static void rw_push(ctx_t *c, uint32_t comp, const float *v, int turn) {
     rw_put(g, v, 3); rw_call(c, turn ? 0x005BBC14u : 0x005BB4F8u, m - 4, g, 0, 0, 0, 0);
 }
 static void rw_hit_effects(ctx_t *c, int hit, uint32_t kart, int count) {
-    uint32_t own = kart ^ 0x80000000u; rw_fx_end(c, own); float up[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1 };
+    uint32_t own = kart ^ 0x80000000u; int other = ld_u32(kart + 0x50) != 1; rw_fx_end(c, own); float up[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1 };
     switch (hit) {
     case RW_SEEDPOD: rw_effect(c, rw.seed[count > 3 ? 2 : count - 1], NULL, kart, own, 0, 0, 0); break;
     case RW_BOULDER: rw_effect(c, rw.bo.star, up, kart, own, rw.bo.stars, 0, 0); break;
-    case RW_PHOENIXFB: rw_effect(c, rw.pf.chassis, NULL, kart, own, 0, 0, 0); break;
+    case RW_FIREBALL: case RW_PHOENIXFB: { int i = rw_effect(c, rw.burn[hit == RW_PHOENIXFB][other], NULL, kart, own, 0, 0, 0); if (i >= 0) rw_fx[i].after = .3f; break; }
+    case RW_MINE2: if (rw_next == RW_MINE2) for (int i = 0; i < 3; i++) rw_effect(c, rw.mine2[i], NULL, kart, own, rw.mine2_spin[i], 0, 0); break;   /* (not the puddle) */
     case RW_ICE1: case RW_ICE1P: rw_effect(c, rw.bolt.engine, NULL, kart, own, 0, 0, 0); rw_effect(c, rw.bolt.tire, NULL, kart, own, 0, 0, 0); break;
-    case RW_ICE2: rw_effect(c, rw.vo.kart, NULL, kart, own, rw.vo.stars, 0, 0); break;
-    case RW_ICE3: rw_effect(c, rw.sn.star, up, kart, own, 0, 0, 0); rw_effect(c, rw.sn.snow, NULL, kart, own, 0, 0, 0); break;
+    case RW_ICE2: rw_effect(c, rw.vo.hit[other], up, kart, own, rw.vo.stars, 0, 0); rw_effect(c, rw.vo.kart, NULL, kart, own, 0, 0, 0); break;
+    case RW_ICE3: if (!other) rw_effect(c, rw.sn.star, up, kart, own, 0, 0, 0); rw_effect(c, rw.sn.snow, NULL, kart, own, 0, 0, 0); break;
     }
 }
 /* 0x5DAC80 (hit component, state, attacker, pods lost or -1, force): a kart is hit */
