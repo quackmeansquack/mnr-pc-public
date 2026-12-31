@@ -206,6 +206,25 @@ Players who join an online room with one of these modes need this version. These
 in the original game, so expect rough edges (split screen is untested so far). To get the game's own race setup back
 (Pure and Action only), add `MNR_EXTRA_MODES=0` under Settings > Advanced > Extra environment switches.
 
+## Road Trip (experimental)
+
+If you have your own copy of ModNation Racers: Road Trip (PS Vita), already decrypted, the launcher can add parts of it to
+the game: Updates page, Add my Road Trip files, then pick the folder with `wad_game_all.hdr` and `wad_game_all.dat`.
+It is optional. Nothing of Road Trip comes with the launcher, nothing of your files is sent anywhere, the PS3 game's
+own files are never replaced, and Remove takes everything out again.
+
+- **Tracks:** Road Trip's 30 race tracks, after the game's own. Most of them use parts of the PS3 game's DLC packs and
+  stay locked without those packs. They open in the track editor to look at, but copies of them can't be saved or shared.
+- **Landmarks:** 15 props (Big Ben, the Taj Mahal, the Colosseum and others) for your own tracks. Only players who added
+  their Road Trip files can race a track with them.
+- **Weapons:** the Weapons row in race setup switches between PS3 and Road Trip. Road Trip has Nature, Fire, Ice and
+  Mines, and trades a weapon for boost (10, 25 or 50 % for level 1, 2 or 3) where the PS3 game has its second way to fire.
+  The PS3 game has no code for some of these weapons, so they use the nearest thing it has, and they don't all fly as on the Vita.
+- **Online**, everyone in the room needs Road Trip's files for its weapons, tracks and landmarks.
+
+Tracks you made yourself on the Vita can be added too, without the rest: My creations, from the decrypted save.
+They are not used for Hot Laps.
+
 ## Track Shuffle
 
 Track Shuffle races random community tracks from a pool you choose, one after another. Each track is downloaded for
