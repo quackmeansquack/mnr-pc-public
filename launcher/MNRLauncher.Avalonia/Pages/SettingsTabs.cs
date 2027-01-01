@@ -125,6 +125,8 @@ public class GameSettings : SettingsSection
              Toggle(S.UseController, v => S.UseController = v));
         Card("Unlock all career tracks", "Any track an online room picks will load; a save keeps them unlocked once it saves.",
              Toggle(S.UnlockAllTracks, v => S.UnlockAllTracks = v));
+        Card("New ModSpot", "An island with roads and a kart park behind the ModSpot's bridge, built by Drew. It is made from your own game files the first time you play. Off: the ModSpot as on the console while you play offline. Online everyone is in the new one.",
+             Toggle(S.NewModSpot, v => S.NewModSpot = v));
         Card("Allow remixing downloaded creations", "Open them in the studios and publish them to the server, for online races.",
              Toggle(S.AllowRemix, v => S.AllowRemix = v));
         // host.c game_language_id: the PS3 system language the game follows; only languages the installed disc has

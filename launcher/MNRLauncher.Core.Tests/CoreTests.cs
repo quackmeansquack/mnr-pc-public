@@ -85,6 +85,7 @@ sealed class CoreTests(string tmp)
             CreationLibraryTests(); DlcListTests(); Reset();
             VitaImportTests(); Reset();
             RoadTripTests(); Reset();
+            HubTests(); Reset();
             ModTests(); Reset();
             CreationSyncTests(); Reset();
             BugReportTests(); Reset();
@@ -1577,6 +1578,27 @@ sealed class CoreTests(string tmp)
     }
 
     // ------------------------------------------------------------------------------------------------------------ RoadTrip
+    /// <summary>The new ModSpot. Making it needs the game's own files: with MNR_TEST_USRDIR (the 1.11 update's USRDIR) it is made
+    /// and checked, without it only what happens when the files aren't there or are others.</summary>
+    void HubTests()
+    {
+        var s = new Settings { ServerAddress = "" }; Check(s.NewModSpot, "hub: on by default");
+        var why = ModSpotHub.Ensure(); Check(why != null && why.Contains("isn't in the game's 1.11 update"), "hub: no game files: " + why); Check(!ModSpotHub.Ready && !Directory.Exists(ModSpotHub.Folder) && !Directory.Exists(ModSpotHub.Folder + ".new"), "hub: nothing left behind");
+        Check(!GameRunner.Environment(s, []).ContainsKey("MNR_MODS"), "hub: the game isn't told about one that isn't there");
+        var usr = Paths.InstalledUsrdir; Write(Path.Combine(usr, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), "another"); Check(ModSpotHub.Ensure()?.Contains("isn't the 1.11 update's own") == true, "hub: another file");
+        if (Environment.GetEnvironmentVariable("MNR_TEST_USRDIR") is not { Length: > 0 } game) return;
+        foreach (var t in new[] { "THEME99", "THEME01", "THEME07" }) foreach (var f in Directory.GetFiles(Path.Combine(game, "DATA", "WORLD", "TRACKSTUDIO", t))) File.Copy(f, Mk(usr, "DATA", "WORLD", "TRACKSTUDIO", t, Path.GetFileName(f)));
+        File.Copy(Path.Combine(game, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), Path.Combine(usr, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), true);
+        var clock = System.Diagnostics.Stopwatch.StartNew(); Eq(ModSpotHub.Ensure(), null, "hub: made"); Console.WriteLine($"hub made in {clock.ElapsedMilliseconds} ms"); Check(ModSpotHub.Ready && !Directory.Exists(ModSpotHub.Folder + ".new"), "hub: ready");
+        Eq(GameRunner.Environment(s, [])["MNR_MODS"], ModSpotHub.Folder, "hub: the game gets it");
+        var looks = new Mod { Folder = Path.Combine(Paths.ModsDir, "Looks") }; Write(Path.Combine(looks.FilesDir, "DATA", "X.BIN")); Eq(GameRunner.Environment(s, [looks])["MNR_MODS"], ModSpotHub.Folder + ";" + looks.Folder, "hub: with the player's mods");
+        var same = new Mod { Folder = Path.Combine(Paths.ModsDir, "Same") }; Write(Path.Combine(same.FilesDir, "DATA", "WORLD", "TRACKSTUDIO", "THEME99", "CHUNKS.BIN")); Eq(GameRunner.Environment(new Settings { ServerAddress = "", OnlineEnabled = false }, [same])["MNR_MODS"], same.Folder, "hub: offline a mod with the same files wins"); Eq(GameRunner.Environment(new Settings { ServerAddress = "", OnlineEnabled = true }, [same])["MNR_MODS"].Split(';')[0], ModSpotHub.Folder, "hub: online the new one wins");
+        Check(!GameRunner.Environment(new Settings { ServerAddress = "", OnlineEnabled = false, NewModSpot = false }, []).ContainsKey("MNR_MODS"), "hub: switched off"); Eq(GameRunner.Environment(new Settings { ServerAddress = "", OnlineEnabled = true, NewModSpot = false }, [])["MNR_MODS"], ModSpotHub.Folder, "hub: switched off, but online");
+        File.Delete(Path.Combine(ModSpotHub.Folder, "files", "DATA", "WORLD", "TRACKSTUDIO", "THEME99", "CHUNKS.BIN")); Check(!ModSpotHub.Ready, "hub: a file gone"); Eq(ModSpotHub.Ensure(), null, "hub: made again"); Check(ModSpotHub.Ready, "hub: ready again");
+        if (Environment.GetEnvironmentVariable("MNR_TEST_HUB_COPY") is { Length: > 0 } to) foreach (var f in ModSpotHub.Files) File.Copy(Path.Combine([ModSpotHub.Folder, "files", .. f.Split('/')]), Mk([to, .. f.Split('/')]), true);
+        ModSpotHub.Remove(); Check(!ModSpotHub.Ready, "hub: removed");
+    }
+
     void RoadTripTests()
     {
         var dir = Path.Combine(Paths.Root, "vita game"); string hdr = Path.Combine(dir, "data", "wad_game_all.hdr"), dat = Path.ChangeExtension(hdr, ".dat");

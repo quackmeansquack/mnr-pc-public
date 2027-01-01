@@ -40,6 +40,9 @@ public class Settings
     /// <summary>Unlock every career track. Used for online races where tracks must be unlocked.</summary>
     public bool UnlockAllTracks { get; set; }
 
+    /// <summary>The new ModSpot with the island behind the bridge (ModSpotHub.cs); off: the game's own while Play online is off. Online it is always the new one.</summary>
+    public bool NewModSpot { get; set; } = true;
+
     /// <summary>Open any downloaded creation in the studios regardless of creator restrictions.</summary>
     public bool AllowRemix { get; set; } = true;
 

@@ -17,6 +17,8 @@ namespace MNRLauncher.Core;
 public static class GameRunner
 {
     public static Process? Running { get; private set; }
+    /// <summary>Why the game started with its old ModSpot though the new one is switched on, or null.</summary>
+    public static string? HubProblem { get; private set; }
     public static bool IsRunning => Running is { HasExited: false };
     /// <summary>The track the editor's Test Drive wants to drive (its creation id); the game reads and removes it.</summary>
     public static string TestDriveFile => Path.Combine(Paths.LauncherData, "testdrive.txt");
@@ -164,12 +166,13 @@ public static class GameRunner
         if (!s.Rumble) env["MNR_RUMBLE"] = "0";   // the game's controller vibration (host.c pad_set_act_direct)
         else if (s.RumbleStrength != 100) env["MNR_RUMBLE_GAIN"] = Math.Clamp(s.RumbleStrength, 0, 200).ToString();
         if (ControlMap.Saved) env["MNR_INPUT_CONFIG"] = ControlMap.File;   // keyboard layout, wheels, pedals, ...
-        var (mods, patches) = ModManager.Environment(ModManager.ForPlay(s, enabledMods));   // (online: none that change gameplay)
+        var play = ModManager.ForPlay(s, enabledMods); var (mods, patches) = ModManager.Environment(play);   // (online: none that change gameplay)
         if (RoadTrip.Ready)   // first in the list: its files belong together, so a mod with some of the same gives way
         {
             env["MNR_RT_ITEMS"] = RoadTrip.WeaponsFile;   // (rtmode.h)
             mods = mods.Length > 0 ? RoadTrip.Folder + ";" + mods : RoadTrip.Folder;
         }
+        mods = ModSpotHub.AddTo(mods, s, play);
         if (mods.Length > 0) env["MNR_MODS"] = mods;
         if (s.UnlockAllTracks) env["MNR_UNLOCK_TRACKS"] = "1";   // the game marks every career track unlocked (host.c)
         if (s.AllowRemix) env["MNR_ALLOW_REMIX"] = "1";   // the studios open anyone's creations (native.c)
@@ -245,6 +248,7 @@ public static class GameRunner
         psi.ArgumentList.Add(Paths.Eboot);
         psi.ArgumentList.Add("--boot");
         try { File.Delete(GameStatus.File); } catch (Exception) { }   // the last session's status
+        HubProblem = ModSpotHub.Wanted(s) ? ModSpotHub.Ensure() : null;   // (a second or two, once)
         foreach (var kv in Environment(s, enabledMods)) psi.Environment[kv.Key] = kv.Value;
         if (!toFile)
         {   // the log window is showing: the game also copies its output to MNR/logs/last_run.txt

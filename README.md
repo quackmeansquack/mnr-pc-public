@@ -206,6 +206,13 @@ Players who join an online room with one of these modes need this version. These
 in the original game, so expect rough edges (split screen is untested so far). To get the game's own race setup back
 (Pure and Action only), add `MNR_EXTRA_MODES=0` under Settings > Advanced > Extra environment switches.
 
+## The new ModSpot
+
+Behind the ModSpot's bridge there is now an island with roads, grass, ramps and a kart park, built by Drew. The computer's
+karts drive there too. The launcher makes it from your own game files the first time you press Play, in about a second; the game's
+files stay as they are. With Play online on, everyone is in the new ModSpot. Offline you can go back to the ModSpot as on the
+console: Settings, Game, New ModSpot. A mod that replaces the ModSpot's files also brings its own, offline only.
+
 ## Road Trip (experimental)
 
 If you have your own copy of ModNation Racers: Road Trip (PS Vita), already decrypted, the launcher can add parts of it to
@@ -275,7 +282,7 @@ Bombd for matchmaking and races) run by the project's maintainer for players of 
   in with the same name gets their account), plus everything players share in the game from now on. The launcher's
   Creations page browses it by name, creator, type and pack; the [website](https://mnr.quackcraft.net) does too, and
   its downloads install with Creations > Install from file.
-- **Status:** it runs on a home connection, so it can be down now and then. The website shows whether it's up, and
+- **Status:** it runs on a rented server and can be down now and then. The website shows whether it's up, and
   outages and maintenance are posted in #server-status on the [Discord](https://discord.gg/CkDggKNHsM).
 
 To run your own server, see [`server/README.md`](server/README.md): the setup, the small add-on it uses (the
@@ -303,7 +310,7 @@ mods: [MODDING.md](MODDING.md).
 ## Credits
 
 The Linux port (platform layer, Vulkan renderer, SDL3 front end and the Avalonia launcher) is by
-[PlayingKarrde](https://github.com/PlayingKarrde). The server's creation archive is the community's: creations collected
+[PlayingKarrde](https://github.com/PlayingKarrde). The new ModSpot was built by Drew. The server's creation archive is the community's: creations collected
 and shared in packs, each credited to its creator. The Linux build kit uses [Zig](https://ziglang.org),
 SDL3, shaderc and the Vulkan loader (licences in the kit). The launcher's icons are Microsoft's Fluent System Icons (MIT
 licence, see `launcher/MNRLauncher.Avalonia/THIRD_PARTY_NOTICES.txt`).

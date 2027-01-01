@@ -23,6 +23,7 @@ firmware/
 logs/
 /replays/
 /roadtrip/
+/modspot/
 mods/
 *.iso
 *.pkg

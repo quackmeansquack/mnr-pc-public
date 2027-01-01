@@ -35,6 +35,7 @@
   <ItemGroup>
     <EditorFile Include="..\editor\**\*" />
     <EmbeddedResource Include="@(EditorFile)" LogicalName="editor/$([System.String]::Copy('%(RecursiveDir)').Replace('\','/'))%(Filename)%(Extension)" />
+    <EmbeddedResource Include="..\hub\modspot.hub" LogicalName="hub/modspot.hub" />   <!-- how the new ModSpot is made from the player's files (Core/ModSpotHub.cs) -->
     <EmbeddedResource Include="..\MNRLauncher.Avalonia\Assets\Fonts\*.ttf" LogicalName="editor/fonts/%(Filename)%(Extension)" />
   </ItemGroup>
 

@@ -197,7 +197,13 @@ public partial class PlayPage : UserControl, IRefresh
         if (conflicts.Count > 0 && !await Dialogs.Confirm($"{conflicts.Count} file(s) are replaced by more than one mod; the first in load order wins:\n\n" +
                 string.Join("\n", conflicts.Take(8)) + (conflicts.Count > 8 ? "\n..." : "") + "\n\nPlay anyway?", "Mod conflicts", DialogIcon.Warning)) return;
         HookEarlyExit();
-        try { s.Save(); GameRunner.Start(s, mods); UpdateRunning(); }
+        string? hub = null;
+        if (ModSpotHub.Wanted(s) && !ModSpotHub.Ready)
+        {   // once: the new ModSpot is made from the player's own game files
+            PlayButton.IsEnabled = false; Status.Text = "Making the new ModSpot from your game files…";
+            try { hub = await Task.Run(ModSpotHub.Ensure); } finally { PlayButton.IsEnabled = true; Status.Text = ""; }
+        }
+        try { s.Save(); GameRunner.Start(s, mods); UpdateRunning(); if (hub != null) Status.Text = "The ModSpot is the console's own this time: " + hub; }
         catch (Exception ex) { await Dialogs.Message(ex.Message, "Couldn't start the game", DialogIcon.Error); }
     }
 
