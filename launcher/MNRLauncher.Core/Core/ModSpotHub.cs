@@ -62,25 +62,48 @@ public static class ModSpotHub
         return folders.Length > 0 ? Folder + ";" + folders : Folder;
     }
 
-    static void Make()
+    const int MostRecipe = 128 << 20, MostFile = 128 << 20;
+    /// <summary>A recipe as it is kept: what js/hub/recipe.js makes, packed.</summary>
+    internal static byte[] Pack(byte[] recipe)
     {
-        var p = Packed(); if (!p.AsSpan(0, 8).SequenceEqual("MNRHUB1\n"u8)) throw new InvalidDataException("The new ModSpot's recipe is damaged.");
-        byte[] r; using (var z = new BrotliStream(new MemoryStream(p, 8, p.Length - 8), CompressionMode.Decompress)) { var m = new MemoryStream(); z.CopyTo(m); r = m.ToArray(); }
+        var m = new MemoryStream(); m.Write("MNRHUB1\n"u8);
+        using (var z = new BrotliStream(m, new BrotliCompressionOptions { Quality = 9 }, true)) z.Write(recipe);
+        return m.ToArray();
+    }
+    /// <summary>Makes the files of a recipe in memory only: throws when it doesn't work with the game files of this PC.</summary>
+    internal static void Try(byte[] packed) { int n = 0; foreach (var _ in Made(packed)) n++; if (n != Files.Length) throw new InvalidDataException("The ModSpot's recipe is not complete."); }
+
+    /// <summary>The files a recipe makes, one after the other, each checked. Whoever wrote the recipe, it can make nothing but the ModSpot's own files (<see cref="Files"/>), each once.</summary>
+    static IEnumerable<(string File, byte[] Data)> Made(byte[] p)
+    {
+        if (!p.AsSpan(0, 8).SequenceEqual("MNRHUB1\n"u8)) throw new InvalidDataException("The new ModSpot's recipe is damaged.");
+        byte[] r; using (var z = new BrotliStream(new MemoryStream(p, 8, p.Length - 8), CompressionMode.Decompress))
+        {
+            var m = new MemoryStream(); var b = new byte[1 << 16]; for (int k; (k = z.Read(b)) > 0;) { m.Write(b, 0, k); if (m.Length > MostRecipe) throw new InvalidDataException("The ModSpot's recipe is too large."); }
+            r = m.ToArray();
+        }
         int hn = BitConverter.ToInt32(r, 0), o = 4 + hn; var head = JsonSerializer.Deserialize<Header>(r.AsSpan(4, hn), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+        if (head.Files.Length != head.Files.Select(f => f.File).Distinct().Count() || head.Files.Any(f => !Files.Contains("DATA/" + f.File) || f.Size is < 0 or > MostFile || f.Code < 0)) throw new InvalidDataException("The ModSpot's recipe is damaged.");
         var src = head.Sources.Select(s =>
         {
+            if (!System.Text.RegularExpressions.Regex.IsMatch(s.File, @"^(WORLD/TRACKSTUDIO/THEME\d\d/[A-Z0-9.]+|ROM/TRACK/0000014A_T99_MODSPOT\.TRK)\z")) throw new InvalidDataException("The ModSpot's recipe is damaged.");
             var f = PathCase.Resolve(Path.Combine([Paths.InstalledUsrdir, "DATA", .. s.File.Split('/')])); if (!File.Exists(f)) throw new InvalidDataException($"{s.File} isn't in the game's 1.11 update.");
             var b = new FileInfo(f).Length == s.Size ? File.ReadAllBytes(f) : []; if (Sha(b) != s.Sha256) throw new InvalidDataException($"{s.File} isn't the 1.11 update's own.");
             return b;
         }).ToArray();
+        foreach (var f in head.Files)
+        {
+            var b = Build(r.AsSpan(o, f.Code), src, checked((int)f.Size)); o += f.Code; if (Sha(b) != f.Sha256) throw new InvalidDataException($"{f.File} didn't come out right.");
+            yield return (f.File, b);
+        }
+    }
+
+    static void Make()
+    {
         var temp = Folder + ".new"; if (Directory.Exists(temp)) Directory.Delete(temp, true);
         try
         {
-            foreach (var f in head.Files)
-            {
-                var b = Build(r.AsSpan(o, f.Code), src, checked((int)f.Size)); o += f.Code; if (Sha(b) != f.Sha256) throw new InvalidDataException($"{f.File} didn't come out right.");
-                var to = Path.Combine([temp, "files", "DATA", .. f.File.Split('/')]); Directory.CreateDirectory(Path.GetDirectoryName(to)!); File.WriteAllBytes(to, b);
-            }
+            foreach (var (file, b) in Made(Packed())) { var to = Path.Combine([temp, "files", "DATA", .. file.Split('/')]); Directory.CreateDirectory(Path.GetDirectoryName(to)!); File.WriteAllBytes(to, b); }
             File.WriteAllText(Path.Combine(temp, "version.txt"), Id);
             if (Directory.Exists(Folder)) Directory.Delete(Folder, true);
             Directory.Move(temp, Folder);

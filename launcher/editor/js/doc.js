@@ -155,7 +155,7 @@ const gateAt = r => { const c = r.lanes[0][0], t = r.tangents[0][0]; return [c[0
 function takeGate(D) { D.repair = !D.props.some(p => p.type === K.GATE.id); const i = D.props.findIndex(p => p.uid === K.GATE.uid), p = D.props[i], a = D.pts[0]; if (p && a && hypot(p.x - a.x, p.y - a.h, p.z - a.z) < 1.5) { D.props.splice(i, 1); D.gate = { ...p, index: i, at: gateAt(D.t.road) }; } }
 /** Brings the gate to the start of the road, or makes one. Returns it, or null while the loop is open. */
 export function placeGate(D, g) {
-  if (!D.closed || D.pts.length < 3 || !g.lanes) return null; if (!D.gate && D.props.some(p => p.type === K.GATE.id)) return null;
+  if (D.noGate || !D.closed || D.pts.length < 3 || !g.lanes) return null; if (!D.gate && D.props.some(p => p.type === K.GATE.id)) return null;
   const at = gateAt(g); if (!D.gate) D.gate = { ...makeProp(D, K.GATE, {}), index: 0 }; const G = D.gate;
   if (!(G.at && G.at.every((v, i) => abs(v - at[i]) < 1e-3))) { [G.x, G.y, G.z, G.rot] = at; G.tx = G.tz = 0; } G.at = at; return G;
 }
@@ -266,7 +266,8 @@ function resample(r, step, closed) {
 }
 
 // ---- props ----
-export function makeProp(D, def, o) { const id = K.ids(D.t), r = K.makeProp(def, () => { let u; do u = id(); while (D.props.some(p => p.uid === u)); return u; }); return { r, uid: r.uid, type: r.type, x: 0, y: 0, z: 0, rot: 0, tx: 0, tz: 0, s: 1, flags: r.flags, snap: r.snap, values: r.values, links: r.links, owner: r.owner, on: 'ground', ...o }; }
+/** def.like: a prop that is copied instead, for those the list of parts doesn't have. */
+export function makeProp(D, def, o) { if (def.like) return { ...copyProp(D, def.like), base: undefined, x: 0, y: 0, z: 0, rot: 0, tx: 0, tz: 0, s: 1, links: [], on: 'ground', ...o }; const id = K.ids(D.t), r = K.makeProp(def, () => { let u; do u = id(); while (D.props.some(p => p.uid === u)); return u; }); return { r, uid: r.uid, type: r.type, x: 0, y: 0, z: 0, rot: 0, tx: 0, tz: 0, s: 1, flags: r.flags, snap: r.snap, values: r.values, links: r.links, owner: r.owner, on: 'ground', ...o }; }
 export function copyProp(D, p) { const r = K.copyProp(p.r, K.ids(D.t)); return { ...p, r, uid: r.uid, values: { ...p.values }, owner: r.owner, links: p.links.map(l => ({ ...l, to: l.to === p.owner ? r.owner : l.to })) }; }
 export const newStroke = (D, brush, o) => ({ changed: true, ...K.strokeName(K.ids(D.t)), brush, pos: [0, 0, 0], size: 1, turn: 0, tilt: [0, 0], mode: 0, power: 0, dabs: [], ...o });
 

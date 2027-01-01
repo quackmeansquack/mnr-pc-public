@@ -66,7 +66,8 @@ public sealed class TrackEditor : IDisposable
     /// <summary>The address for the launcher's own window.</summary>
     /// <param name="track">"mine-5001" or "downloaded-10000005": the track to open; null for the start screen.</param>
     /// <param name="resume">Go on with what was open when the page was last unloaded (<see cref="Leave"/>).</param>
-    public string InsideUrl(string? track, bool resume) => Url + "&app=1" + (track != null ? "&open=" + track : resume ? "&resume=1" : "");
+    /// <param name="hub">The ModSpot editor: the same page with other tools.</param>
+    public string InsideUrl(string? track, bool resume, bool hub = false) => Url + "&app=1" + (hub ? "&hub=1" : "") + (track != null ? "&open=" + track : resume ? "&resume=1" : "");
     /// <summary>A track was opened or closed on the page (not on the UI thread).</summary>
     public event Action<bool>? Editing;
     /// <summary>What came of leaving the page. Stay: the player had changes that aren't saved, was asked, and stays. Resume: there is a track to go on with the next time.</summary>
@@ -112,7 +113,7 @@ public sealed class TrackEditor : IDisposable
         _ => Path.Combine(UpdateData, "ROM", "TRACK"),
     };
     /// <summary>What the page may read of the game: the building parts, their models, pictures and movements, how its racers move and look and when, the shaders with their settings, the paint of its own racers, the texts and the game's tracks.</summary>
-    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|ANIMATION/KART\.BIN$|GLOBAL/ACT/(ROBOTOY|ROBOTOYLITE|CHASSIS|CHASSISLITE)\.ACT$|GLOBAL/ACT/(KARTBLEND\.BTR|CHASSISWEIGHTSETS\.XML|ROBOTOY\.AUD)$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/(STATEBLOCKS|EFFECTS)\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$)", RegexOptions.IgnoreCase);
+    static readonly Regex GameFiles = new(@"^(WORLD/TRACKSTUDIO/|ANIMATION/KARTWORLD/[A-Z0-9_]+\.HKX$|ANIMATION/KART\.BIN$|GLOBAL/ACT/(ROBOTOY|ROBOTOYLITE|CHASSIS|CHASSISLITE)\.ACT$|GLOBAL/ACT/(KARTBLEND\.BTR|CHASSISWEIGHTSETS\.XML|ROBOTOY\.AUD)$|GLOBAL-KART/PARTS\.BIN$|GLOBAL-KART/TEXTUREPACK\.(PERM|TEMP)\.BIN$|GLOBAL-KART/FE/TRACKSTUDIO/|GLOBAL/(STATEBLOCKS|EFFECTS)\.BIN$|SHADERS/[A-Z0-9_]+\.(TEMPLATE|CGV|CGF)$|COMPOSITES/ROM/COMPRESSED/[0-9A-F]{16}_(FINAL|BASE)_[DNS]_[15]\.BIN$|LOCALIZATION/ENGLISH\.XML$|ROM/TRACK/0000014A_T99_MODSPOT\.TRK$)", RegexOptions.IgnoreCase);
 
     static Dictionary<string, byte[]>? grounds;
     /// <summary>The grounds of the two themes that came with the update: their colour (TERRAINDIFFUSE_n), and what lights them and the edges of their roads
@@ -236,6 +237,7 @@ public sealed class TrackEditor : IDisposable
         throw new IOException("There is no room for another creation. Delete one in the game first.");
     }
 
+    sealed class HubRequest { public string? Id { get; set; } public JsonElement Design { get; set; } public string? Picture { get; set; } public string? Recipe { get; set; } public string[] Pictures { get; set; } = []; }
     sealed class SaveRequest { public uint? Id { get; set; } public string Name { get; set; } = ""; public string Trk { get; set; } = ""; public string Cmd { get; set; } = ""; public string? Png { get; set; } }
 
     /// <summary>Writes a track as Track Studio saves one. The track and its info file must pass the game's own checks (their
@@ -357,7 +359,7 @@ public sealed class TrackEditor : IDisposable
     {
         if (q.Query.GetValueOrDefault("replay") is { Length: > 0 } r) return "replay.html?file=" + Uri.EscapeDataString(r);
         var l = new List<string>();
-        foreach (var k in new[] { "app", "resume" }) if (q.Query.GetValueOrDefault(k) == "1") l.Add(k + "=1");
+        foreach (var k in new[] { "app", "hub", "resume" }) if (q.Query.GetValueOrDefault(k) == "1") l.Add(k + "=1");
         if (Regex.IsMatch(q.Query.GetValueOrDefault("open") ?? "", @"^(mine|downloaded|game)-\d{1,10}$")) l.Add("open=" + q.Query["open"]);
         return l.Count == 0 ? "" : "?" + string.Join('&', l);
     }
@@ -415,6 +417,21 @@ public sealed class TrackEditor : IDisposable
                 await Ok(new { running }); return;
             }
             case ("POST", "/api/export"): await Ok(new { file = Export(JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("id").GetUInt32(), s) }); return;
+            case ("GET", "/api/hubs"): await Ok(ModSpotDesigns.List()); return;
+            case ("POST", "/api/hub/save"):
+            {
+                var r = JsonSerializer.Deserialize<HubRequest>(q.Body, Json) ?? throw new InvalidDataException("Nothing to save.");
+                string id; lock (saving) id = ModSpotDesigns.Save(r.Id, JsonSerializer.SerializeToUtf8Bytes(r.Design), string.IsNullOrEmpty(r.Picture) ? null : Convert.FromBase64String(r.Picture));
+                await Ok(new { id }); return;
+            }
+            case ("POST", "/api/hub/export"):
+            {
+                var r = JsonSerializer.Deserialize<HubRequest>(q.Body, Json) ?? throw new InvalidDataException("Nothing to export.");
+                string file; lock (saving) file = ModSpotDesigns.Export(r.Id ?? "", Convert.FromBase64String(r.Recipe ?? ""), [.. r.Pictures.Select(Convert.FromBase64String)]);
+                await Ok(new { file }); return;
+            }
+            case ("POST", "/api/hub/import"): { string id; lock (saving) id = ModSpotDesigns.Import(q.Body); await Ok(new { id }); return; }
+            case ("POST", "/api/hub/delete"): lock (saving) ModSpotDesigns.Delete(JsonSerializer.Deserialize<HubRequest>(q.Body, Json)?.Id ?? ""); await Ok(new { ok = true }); return;
             case ("GET", "/api/store"):
                 await Ok(!Directory.Exists(StoreDir) ? [] : Directory.GetFiles(StoreDir, "*.json").Select(f => new { key = Path.GetFileNameWithoutExtension(f), changed = Ms(File.GetLastWriteTimeUtc(f)), name = DraftName(f) }).ToArray()); return;
         }
@@ -438,6 +455,10 @@ public sealed class TrackEditor : IDisposable
             {
                 var f = FindTrack(m.Groups[1].Value, id); if (f != null) f = PathCase.Resolve(f[..^3] + m.Groups[3].Value.ToUpperInvariant());
                 if (f != null && File.Exists(f)) { await SendFile(net, q, f); return; }
+            }
+            else if ((m = Regex.Match(p, "^/api/hub/([a-z0-9-]{1,40})/(design|picture)$")).Success)
+            {
+                if (ModSpotDesigns.FileOf(m.Groups[1].Value, m.Groups[2].Value == "design" ? "design.json" : "picture.jpg") is { } f) { await SendFile(net, q, f); return; }
             }
             else if ((m = Regex.Match(p, "^/api/res/(model|picture)/(\\d{1,10})$")).Success && uint.TryParse(m.Groups[2].Value, out var res))
             {   // one model or picture of a kart, a driver or a prop
@@ -512,9 +533,9 @@ public sealed class TrackEditor : IDisposable
     // ---------------------------------------------------------------- without a web view
 
     /// <summary>For systems without a web view: opens the editor in a window of Edge or Chrome without their toolbars, else in the usual browser.</summary>
-    public void OpenInBrowser(string? track = null)
+    public void OpenInBrowser(string? track = null, bool hub = false)
     {
-        var url = Url + (track == null ? "" : "&open=" + track);
+        var url = Url + (hub ? "&hub=1" : "") + (track == null ? "" : "&open=" + track);
         foreach (var (exe, first) in Browsers())
             try
             {

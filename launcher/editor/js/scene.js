@@ -48,13 +48,13 @@ export class Scene {
   // ---- props ----
   props(name, list, y, o = {}) {
     this.spots ||= new Map(); for (const n of this.spots.keys()) if (n.startsWith(name)) this.spots.delete(n); this.limbs ||= new Map(); this.limbs.set(name, []); const by = new Map(); for (const p of list) { const k = p.kind || this.g.kind(p.type); if (k) (by.get(k) || by.set(k, []).get(k)).push(p); } const seen = new Set(), laid = [];
-    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m) return this.gl.put(key, [], null); const a = new Float32Array(12 * l.length); const e = { l, k, a, m, y, q: k.group ? q : null, o: /TriggerVolume/.test(k.part.name) ? { ...o, ghost: true, al: .3, shadow: false, guide: true } : o }; l.forEach((p, j) => this.set(e, p, j)); this.spots.set(key, e); this.gl.put(key, m.meshes, a, e.o); this.limb(name, key, k, q, l, a, m, o, seen); const d = this.g.decal(q.model); if (d) laid.push({ key, d, a, o }); }); // (invisible regions are see-through here)
+    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m || this.zones && name !== 's_' && m.meshes.every(x => x.faint)) return this.gl.put(key, [], null); /* (the ModSpot editor shows where a station reacts only when it is selected) */ const a = new Float32Array(12 * l.length); const e = { l, k, a, m, y, q: k.group ? q : null, o: /TriggerVolume/.test(k.part.name) || this.zones && m.meshes.every(x => x.faint) ? { ...o, ghost: true, al: .3, shadow: false, guide: true } : o }; l.forEach((p, j) => this.set(e, p, j)); this.spots.set(key, e); this.gl.put(key, m.meshes, a, e.o); this.limb(name, key, k, q, l, a, m, o, seen); const d = this.g.decal(q.model); if (d) laid.push({ key, d, a, o }); }); // (invisible regions are see-through here)
     this.move(this.time || 0, name); this.lay(name, laid);
     for (const k of this.gl.sets.keys()) if (k.startsWith(name) && !seen.has(k)) this.gl.put(k, [], null);
   }
   /** Paints what the game paints on road and ground for some props (decals.js). list: { key, d: what, a: where (12 numbers each), o }. */
   lay(name, list) {
-    const was = this.laid.get(name) || new Map(), now = new Map(); this.laid.set(name, now); if (list.length && this.land && !this.under) this.under = [this.road.flatMap(r => r?.find || []), [soil(this.land)]];
+    const was = this.laid.get(name) || new Map(), now = new Map(); this.laid.set(name, now); if (list.length && this.land && !this.under) this.under = [this.road.flatMap(r => r?.find || []), [soil(this.land), ...this.laidOn || []]];
     for (const { key, d, a, o } of list) {
       const id = 'laid_' + key, sign = this.version + '|' + !!o.ghost + '|' + a.join(), old = was.get(id), p = this.paint_(d); if (old?.sign === sign && old.p === p) { now.set(id, old); was.delete(id); old.o = o; this.press(id, old); continue; } if (!p) { now.set(id, { d, a, o, meshes: [] }); continue; }
       const parts = [0, 1].map(() => ({ pos: [], normal: [], uv: [], index: [] })); for (let j = 0; j < a.length; j += 12) { const m = a.subarray(j, j + 12); let hit = false; (this.under || []).forEach((l, i) => l.forEach(f => { hit = cut(d, m, f, parts[i]) || hit; })); if (!hit) hang(d, m, parts[1]); }
@@ -192,7 +192,7 @@ export class Scene {
 /** Shapes that only karts and things bump into. */
 const shell = (name, x) => (/collision/i.test(x.material) || /_CL$/i.test(name)) && x.textures.length < 2;
 const THICK = 1; // (how much of a brush's number grows on 1000 square metres)
-const rgba = t => { if (t.dxt) return unpackDxt(t.data, t.w, t.h, t.dxt); const n = t.w * t.h, d = new Uint8Array(4 * n); for (let i = 0; i < n; i++) { d[4 * i] = t.data[4 * i + 1]; d[4 * i + 1] = t.data[4 * i + 2]; d[4 * i + 2] = t.data[4 * i + 3]; d[4 * i + 3] = t.data[4 * i]; } return d; };
+export const rgba = t => { if (t.dxt) return unpackDxt(t.data, t.w, t.h, t.dxt); const n = t.w * t.h, d = new Uint8Array(4 * n); for (let i = 0; i < n; i++) { d[4 * i] = t.data[4 * i + 1]; d[4 * i + 1] = t.data[4 * i + 2]; d[4 * i + 2] = t.data[4 * i + 3]; d[4 * i + 3] = t.data[4 * i]; } return d; };
 const average = t => { const d = rgba(t), c = [0, 0, 0]; let n = 0; for (let i = 0; i < d.length; i += 16) { for (let k = 0; k < 3; k++) c[k] += (d[i + k] / 255) ** 2; n++; } return c.map(v => v / n); };
 /** Small pictures of props for the library, drawn once with a second, small view. */
 export class Shots {

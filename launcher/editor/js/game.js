@@ -85,7 +85,7 @@ export class Game {
     if (p) { const theme = Math.floor(p.a.Theme ?? 0), pieces = p.a.NumProps ? groupPieces(p, this.byName) : [{ name: p.name, model: p.a.Model, pin: p.a.Brush, pad: p.a.BrushHeightScale }]; if (pieces.length) { k = { part: p, id, name: this.label(p), theme, cat: p.a.Category || '', catName: 'Other', kind: 'Scene', group: !!p.a.NumProps, pack: this.packOf(theme) || 'GLOBAL', look: this.packName(theme), pieces, hidden: true, behaviour: this.behaviours.get((p.a.Model || p.name).toLowerCase()) }; k.settings = this.settings(k.behaviour); } }
     this.kinds.set(id, k); return k;
   }
-  def(k) { return { name: k.part.name, id: k.id, pieces: k.pieces, values: k.settings.map(s => [s.key, s.def]) }; }
+  def(k) { return { like: k.like, name: k.part.name, id: k.id, pieces: this.noPins /* (in the ModSpot no prop shapes the ground) */ ? k.pieces.map(q => ({ ...q, pin: null })) : k.pieces, values: k.settings.map(s => [s.key, s.def]) }; }
 }
 /** Trees and some others keep only a simple block for collisions under their own name, and what you see under a second one. */
 const CLEAR = new Set(['GEN_TRANSPARENT_1_D', 'GEN_TRANSPARENT_RED_D'].map(hashU)), solid = x => x.textures.length > 1 || x.textures.length > 0 && !/collision/i.test(x.material) && !CLEAR.has(x.textures[0].id); // (and jumps, vents and trampolines the place where they catch a kart) (collision shapes have no pictures, or one)

@@ -58,7 +58,7 @@ public interface IUpdatePage { void CheckNow(); }
 public interface IShotPage { Task PrepareForShot(); }
 
 /// <summary>The sidebar entries.</summary>
-public enum NavPage { Play, Creations, Editor, Replays, Mods, Profiles, Settings, Updates, Setup }
+public enum NavPage { Play, Creations, Editor, Hub, Replays, Mods, Profiles, Settings, Updates, Setup }
 
 /// <summary>The launcher's main window: sidebar navigation, shared settings, and the update notice. How pages plug in:
 /// see the comment above.</summary>
@@ -140,14 +140,14 @@ public partial class MainWindow : Window
 #endif
         Closing += async (_, e) =>
         {
-            if (!closeAnyway && !e.IsProgrammatic && e.CloseReason != WindowCloseReason.OSShutdown && MadePage(NavPage.Editor) is EditorPage ed)
+            if (!closeAnyway && !e.IsProgrammatic && e.CloseReason != WindowCloseReason.OSShutdown && (OpenEditor ?? Editors.FirstOrDefault(p => p.InBrowser) ?? Editors.FirstOrDefault()) is { } ed)
             {
                 e.Cancel = true;
                 if (closing) return;
                 closing = true;
                 try
                 {
-                    closeAnyway = (!ed.InBrowser || await Dialogs.Confirm("The track editor is still open in the browser, and it can't save a track once the launcher is closed.\n\nClose the launcher anyway?", "Track editor", DialogIcon.Warning))
+                    closeAnyway = (Editors.FirstOrDefault(p => p.InBrowser) is not { } there || await Dialogs.Confirm($"The {there.Title.ToLowerInvariant().Replace("modspot", "ModSpot")} is still open in the browser, and it can't save anything once the launcher is closed.\n\nClose the launcher anyway?", there.Title, DialogIcon.Warning))
                         && !leavingEditor && await LeaveEditor(ed);
                 }
                 finally { closing = false; }
@@ -178,15 +178,21 @@ public partial class MainWindow : Window
         if (AnyPage(NavPage.Creations) is TabsPage t) { t.Select(0); (t.Current as BrowsePage)?.Find(name); }
     }
 
-    /// <summary>Another page is wanted, or the window is about to close: the track editor asks about changes that aren't saved.
+    /// <summary>The track editor and the ModSpot editor, those of them that were opened.</summary>
+    IEnumerable<EditorPage> Editors => new[] { NavPage.Editor, NavPage.Hub }.Select(MadePage).OfType<EditorPage>();
+    /// <summary>The one of the two that is on the screen, or null.</summary>
+    public EditorPage? OpenEditor => EditorPlace.IsVisible ? EditorPlace.Content as EditorPage : null;
+    RadioButton NavOf(EditorPage ed) => ed.Hub ? NavHub : NavEditor;
+
+    /// <summary>Another page is wanted, or the window is about to close: the editor asks about changes that aren't saved.
     /// False when the player stays.</summary>
     async Task<bool> LeaveEditor(EditorPage ed)
     {
         TrackEditor.Left left;
-        try { left = await ed.Leave(() => { asking = true; Activate(); NavEditor.IsChecked = true; }); } finally { asking = false; }
+        try { left = await ed.Leave(() => { asking = true; Activate(); NavOf(ed).IsChecked = true; }); } finally { asking = false; }
         if (left.Ok) return !left.Stay;
-        NavEditor.IsChecked = true;
-        if (!await Dialogs.Confirm($"The track editor doesn't answer, so changes that aren't saved may be lost.\n{left.Error}\n\nLeave it anyway?", "Track editor", DialogIcon.Warning)) return false;
+        NavOf(ed).IsChecked = true;
+        if (!await Dialogs.Confirm($"The editor doesn't answer, so changes that aren't saved may be lost.\n{left.Error}\n\nLeave it anyway?", ed.Title, DialogIcon.Warning)) return false;
         ed.Unload(); return true;
     }
     bool leavingEditor, asking;
@@ -206,7 +212,7 @@ public partial class MainWindow : Window
     /// <param name="on">null: the other way round.</param>
     public void SetFull(bool? on)
     {
-        var editor = EditorPlace.IsVisible ? EditorPlace.Content as EditorPage : null; var replays = Page.Content as ReplaysPage;
+        var editor = OpenEditor; var replays = Page.Content as ReplaysPage;
         bool to = (on ?? !full) && (editor?.Shown == true || replays?.Shown == true);
         if (to == full) return;
         full = to; Side.IsVisible = !to;
@@ -251,6 +257,12 @@ public partial class MainWindow : Window
         {
             var p = new EditorPage(shot);
             p.Editing += on => SlimSidebar(on && NavEditor.IsChecked == true);
+            return p;
+        },
+        [NavHub] = () =>
+        {
+            var p = new EditorPage(shot, hub: true);
+            p.Editing += on => SlimSidebar(on && NavHub.IsChecked == true);
             return p;
         },
         [NavReplays] = () =>
@@ -306,7 +318,7 @@ public partial class MainWindow : Window
 
     RadioButton Button_(NavPage p) => p switch
     {
-        NavPage.Play => NavPlay, NavPage.Creations => NavCreations, NavPage.Editor => NavEditor, NavPage.Replays => NavReplays, NavPage.Mods => NavMods, NavPage.Profiles => NavProfiles,
+        NavPage.Play => NavPlay, NavPage.Creations => NavCreations, NavPage.Editor => NavEditor, NavPage.Hub => NavHub, NavPage.Replays => NavReplays, NavPage.Mods => NavMods, NavPage.Profiles => NavProfiles,
         NavPage.Settings => NavSettings, NavPage.Updates => NavUpdate, _ => NavSetup,
     };
 
@@ -392,15 +404,15 @@ public partial class MainWindow : Window
     async void Nav_Checked(object? sender, RoutedEventArgs e)
     {
         if (sender is not RadioButton { IsChecked: true } rb) return;
-        if (EditorPlace.IsVisible && EditorPlace.Content is EditorPage open)
+        if (OpenEditor is { } open)
         {   // the track editor goes only once it says so; until then it stays on the screen
-            if (rb == NavEditor) return;
-            if (asking || closing) { Dispatcher.UIThread.Post(() => { if (EditorPlace.IsVisible) NavEditor.IsChecked = true; }); return; }   // (the question on the screen comes first)
+            if (rb == NavOf(open)) return;
+            if (asking || closing) { Dispatcher.UIThread.Post(() => { if (EditorPlace.IsVisible) NavOf(open).IsChecked = true; }); return; }   // (the question on the screen comes first)
             wanted = rb;
             if (leavingEditor) return;
             leavingEditor = true;
             bool go; try { go = await LeaveEditor(open); } finally { leavingEditor = false; }
-            if (!go) { NavEditor.IsChecked = true; return; }
+            if (!go) { NavOf(open).IsChecked = true; return; }
             EditorPlace.IsVisible = false; SlimSidebar(false);
             if (wanted.IsChecked == true) Show(wanted); else wanted.IsChecked = true;
             return;

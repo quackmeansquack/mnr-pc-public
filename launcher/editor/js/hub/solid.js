@@ -15,3 +15,8 @@ export function checkTree(tree, nt) {
   }
   for (const k of found) if (k >= nt) return 'a triangle that is not there'; return found.size === nt ? '' : 'triangles that nothing finds';
 }
+/** A solid in parts of at most 72 triangles (the game refuses larger ones), cut across its longer side. */
+export function chop(r, most = 72) {
+  const n = r.index.length / 3; if (n <= most) return [r]; const mid = i => [0, 1].map(c => (r.pos[3 * r.index[3 * i] + c] + r.pos[3 * r.index[3 * i + 1] + c] + r.pos[3 * r.index[3 * i + 2] + c]) / 3), M = Array.from({ length: n }, (_, i) => mid(i)), w = [0, 1].map(c => Math.max(...M.map(m => m[c])) - Math.min(...M.map(m => m[c]))), c = w[0] > w[1] ? 0 : 1;
+  const order = [...M.keys()].sort((a, b) => M[a][c] - M[b][c]), h = n >> 1; return [order.slice(0, h), order.slice(h)].flatMap(l => { const at = new Map(), pos = [], index = []; for (const t of l) for (let k = 0; k < 3; k++) { const i = r.index[3 * t + k]; if (!at.has(i)) { at.set(i, pos.length / 3); pos.push(r.pos[3 * i], r.pos[3 * i + 1], r.pos[3 * i + 2]); } index.push(at.get(i)); } return chop({ ...r, pos, index }, most); });
+}
