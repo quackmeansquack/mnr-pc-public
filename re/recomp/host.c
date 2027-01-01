@@ -4836,12 +4836,26 @@ static int pcst_on(void) {
 static volatile int game_online;   /* in an online game room or its race (from the game's state changes, status file or not) */
 static void rp_arm(const char *track);   /* replay.h */
 static void rp_leave(void);
+/* The ModSpot's own class. The game gives a kart its class when it is loaded for a race (0x322290, 0x486184) and never again: the
+ * player's kart stays loaded after the race, so it kept the race's class in the ModSpot (Extreme: 45 m/s there instead of 30).
+ * Every other kart there is of the first class, and so is the player's until the first race. */
+static void modspot_speed(ctx_t *c) {
+    uint32_t list = 0x014F3FBCu, guard = 0; ctx_t sv = *c; c->r[1] = (sv.r[1] - 1024) & ~(uint64_t)15;
+    for (uint32_t n = ld_u32(list + 4); n >= 0x10000 && n != list && guard < 64; n = ld_u32(n + 4), guard++) {
+        uint32_t k = n - 0x48, d = ld_u32(k + 340), was = ld_u32(k + 556);
+        if (d < 0x10000 || ld_u32(d + 80) != 1 || was == 1 || was > 20) continue;
+        rs_call(c, 0x005DC4C0u, k, 1);
+        printf("[speed] ModSpot: the player's kart is of the first class again (was %u)\n", was);
+    }
+    *c = sv;
+}
 static void pcst_log(ctx_t *c, const char *f) {
     if (!strncmp(f, "Requested State: %d, EditMode: %d", 33)) { sc_edit_mode = (int32_t)c->r[5]; return; }
     if (f[0] != 'G' && f[0] != 'K' && f[0] != '[') return;
     if (!strncmp(f, "GameState", 9) && (strstr(f, " OnEnter called") || strstr(f, "::OnEnter called"))) {
         const char *s = f + 9; if (*s == '_') s++; if (!strncmp(s, "Kart_", 5)) s += 5;
         if (strstr(s, "TrackEdit")) sc_in_studio = 1; else if (!strncmp(s, "FE", 2) || !strncmp(s, "Enter", 5)) sc_in_studio = 0;
+        if (!strncmp(s, "KartPark OnEnter", 16)) modspot_speed(c);
         if (strstr(s, "OnlineGameRoom") && strncmp(s, "Exit", 4)) game_online = 1;
         else if (!strncmp(s, "FE ", 3) || !strncmp(s, "FE:", 3) || !strncmp(s, "EnterKartPark", 13) || !strncmp(s, "EnterCareerCentral", 18)
                  || !strncmp(s, "EnterSplitScreenSetup", 21) || !strncmp(s, "EnterStudio", 11) || !strncmp(s, "EnterTrackEdit", 14)
