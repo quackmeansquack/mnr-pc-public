@@ -4212,6 +4212,9 @@ static void speed_row_poll(uint32_t screen) {   /* before each update of the rac
     sc_keep = v == 3;
     if (sc_armed != (v == 3)) { sc_armed = v == 3; static int nlog; if (nlog++ < 12) printf("[speed] the fourth speed class is %s\n", sc_armed ? "on" : "off"); }
 }
+void prehook_race_setup_changed(ctx_t *c) {   /* 0x718610 (screen): a row was changed; the game copies the speed (+388) to the race's settings (+124) here, before the next update */
+    speed_row_poll(ARG32(0));
+}
 void prehook_race_settings_copy(ctx_t *c) {   /* 0x481240 (race setup, settings): from Track Studio's Race Settings, on Select */
     if ((uint32_t)c->lr != 0x71A128u || !sc_screen || ARG32(1) != sc_screen + 0x2C) return;   /* (the rows may be gone by now) */
     int on = ld_u32(sc_val) == 3;

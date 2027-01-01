@@ -103,6 +103,8 @@ a59e0c prehook_game_printf pre
 4a84a4 prehook_race_finished pre
 # The race setup screen's update: Time Trial and Hot Lap allow 0 AI (prehook_race_setup_update in host.c)
 718190 prehook_race_setup_update pre
+# ... and what it does when a row was changed: the race takes the speed from the screen here (prehook_race_setup_changed)
+718610 prehook_race_setup_changed pre
 # A fourth speed class: a kart given the fastest theme gets ThemeTwenty, made before it is built (host.c)
 5dc4c0 prehook_kart_theme_set pre
 5dbb30 prehook_kart_theme_load pre
