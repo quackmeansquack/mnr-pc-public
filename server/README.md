@@ -178,6 +178,14 @@ e2-micro. The scripts assume a Linux user `mnr-server` with everything in `/home
   kept. Run `scripts/backup.sh` (as root) for one now.
 - **Updating PLGarage:** `git pull` in `~/srv/PLGarage`, run step 5 again, then `stop.sh` and `start.sh`.
 
+## The current ModSpot
+
+Launchers ask `https://mnr.quackcraft.net/modspot/current.json` before the game starts online and get the ModSpot named there
+if it is newer than theirs. These are two plain files in the website's `www/modspot`; no server code is involved, and without
+them everyone has the ModSpot in their launcher. `scripts/publish_modspot.py` makes them from a ModSpot of the launcher's
+editor and signs them. It runs on the owner's PC: the key stays there and never goes on the server. For a server of your own,
+change the address and the key in `launcher/MNRLauncher.Core/Core/ModSpotServer.cs`.
+
 ## Never share
 
 `~/srv/secrets.env`, `~/srv/site/site.env`, `~/srv/site/admin.json`, `~/srv/plgarage-app/config.json`, `~/srv/bombd-run/bombd.json` and `bombd.pfx` hold your keys

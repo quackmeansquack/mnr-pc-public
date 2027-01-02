@@ -1617,6 +1617,49 @@ sealed class CoreTests(string tmp)
         Eq(ModSpotHub.Ensure(), null, "repair: then the new ModSpot is made"); ModSpotHub.Remove();
     }
 
+    /// <summary>The current ModSpot from the server, from a web server of the test's own (called with the game's files and the launcher's ModSpot in place).</summary>
+    void ServerHubTests()
+    {
+        var (url, key) = (ModSpotServer.Url, ModSpotServer.Key); var dir = Path.Combine(Paths.LauncherData, "modspot-current");
+        using var mine = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256); using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        byte[] first; using (var r = typeof(ModSpotHub).Assembly.GetManifestResourceStream("hub/modspot.hub")!) { first = new byte[r.Length]; r.ReadExactly(first); }
+        byte[] raw; using (var z = new System.IO.Compression.BrotliStream(new MemoryStream(first, 8, first.Length - 8), System.IO.Compression.CompressionMode.Decompress)) { var m = new MemoryStream(); z.CopyTo(m); raw = m.ToArray(); }
+        var second = ModSpotHub.Pack(raw); if (second.SequenceEqual(first)) second = [.. second, 0];   // the same ModSpot in another recipe file: another one to the launcher
+        var port = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0); port.Start(); int at = ((System.Net.IPEndPoint)port.LocalEndpoint).Port; port.Stop();
+        var files = new System.Collections.Concurrent.ConcurrentDictionary<string, byte[]>(); var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var web = new System.Net.HttpListener(); web.Prefixes.Add($"http://127.0.0.1:{at}/"); web.Start();
+        void Serve() => Task.Run(async () => { try { while (true) { var c = await web.GetContextAsync(); var n = c.Request.Url!.AbsolutePath.TrimStart('/'); asked.Enqueue(n); if (files.TryGetValue(n, out var b)) c.Response.OutputStream.Write(b); else c.Response.StatusCode = 404; c.Response.Close(); } } catch (Exception) { } }); Serve();
+        void Put(int number, byte[] recipe, System.Security.Cryptography.ECDsa by, string? file = null, int format = 1, string? after = null, string? sha = null)
+        {
+            file ??= "h" + number + ".hub"; files[file] = recipe;
+            var hub = System.Text.Json.JsonSerializer.Serialize(new { format, number, name = "Hub " + number, author = "Ann", file, size = recipe.Length, sha256 = sha ?? Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(recipe)) });
+            var sig = Convert.ToBase64String(by.SignData(System.Text.Encoding.UTF8.GetBytes(hub), System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence));
+            files["current.json"] = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { hub = after == null ? hub : hub.Replace("Ann", after), sig });
+        }
+        var s = new Settings { OnlineEnabled = true }; string? Get() => ModSpotServer.Update(s).GetAwaiter().GetResult(); int? Known() => ModSpotServer.Known?.Number; string Stamp() => File.ReadAllText(Path.Combine(ModSpotHub.Folder, "version.txt"));
+        try
+        {
+            using (var k = System.Security.Cryptography.ECDsa.Create()) { k.ImportSubjectPublicKeyInfo(Convert.FromBase64String(key), out _); Check(k.KeySize == 256, "server hub: the launcher's key can be read"); }
+            ModSpotServer.Url = $"http://127.0.0.1:{at}/"; ModSpotServer.Key = Convert.ToBase64String(mine.ExportSubjectPublicKeyInfo());
+            Eq(Get(), null, "server hub: none there"); Eq(Known(), null, "server hub: none known"); Check(ModSpotHub.Ensure(s) == null && !ModSpotHub.ToMake(s), "server hub: the launcher's own"); var own = Stamp();
+            Put(1, second, mine); Get(); Eq(Known(), null, "server hub: the launcher's number is no news");
+            foreach (var (what, put) in new (string, Action)[] { ("another's signature", () => Put(5, second, other)), ("changed after signing", () => Put(5, second, mine, after: "Bob")), ("a later format", () => Put(5, second, mine, format: 2)), ("a path for a name", () => Put(5, second, mine, "../h5.hub")), ("nonsense", () => files["current.json"] = [1, 2, 3]), ("too long", () => files["current.json"] = new byte[40000]), ("empty", () => files["current.json"] = "{}"u8.ToArray()) })
+            { put(); Eq(Get(), null, "server hub: says nothing, " + what); Check(Known() == null && !Directory.Exists(dir), "server hub: not taken, " + what); }
+            Put(5, second, mine, sha: new string('0', 64)); Check(Get()?.Contains("from before") == true && Known() == null, "server hub: damaged file"); Put(5, second, mine); files.TryRemove("h5.hub", out _); Check(Get()?.Contains("from before") == true && Known() == null, "server hub: file gone");
+            s.OnlineEnabled = false; asked.Clear(); Put(2, second, mine); Get(); Check(asked.IsEmpty && Known() == null, "server hub: offline asks nobody"); s.OnlineEnabled = true;
+            s.ServerAddress = "my.server"; Get(); Check(asked.IsEmpty && Known() == null, "server hub: another game server"); s.ServerAddress = new Settings().ServerAddress;
+            Eq(Get(), null, "server hub: new one"); Check(Known() == 2 && ModSpotServer.Known!.Name == "Hub 2" && ModSpotServer.Known.Author == "Ann", "server hub: known"); Check(ModSpotHub.ToMake(s), "server hub: to make"); Eq(ModSpotHub.Ensure(s), null, "server hub: made"); Check(!ModSpotHub.ToMake(s) && Stamp() != own, "server hub: in place");
+            Eq(GameRunner.Environment(s, []).GetValueOrDefault("MNR_MODS"), ModSpotHub.Folder, "server hub: the game gets it");
+            asked.Clear(); Get(); Check(asked.SequenceEqual(["current.json"]), "server hub: only asked for once"); web.Stop(); Eq(Get(), null, "server hub: server away"); Check(Known() == 2 && !ModSpotHub.ToMake(s), "server hub: stays");
+            s.OnlineEnabled = false; Check(!ModSpotHub.ToMake(s) && ModSpotHub.Ensure(s) == null, "server hub: offline too"); s.OnlineEnabled = true;
+            s.ServerAddress = "my.server"; Check(ModSpotHub.ToMake(s) && ModSpotHub.Ensure(s) == null && Stamp() == own, "server hub: another game server has the launcher's"); s.ServerAddress = new Settings().ServerAddress; Check(ModSpotHub.Ensure(s) == null && Stamp() != own, "server hub: and back");
+            web.Start(); Serve(); var bad = ModSpotHub.Pack([9, 9, 9, 9, 9, 9]); Put(3, bad, mine); Eq(Get(), null, "server hub: one that can't be made"); Check(ModSpotHub.Ensure(s)?.StartsWith("You have an older ModSpot this time") == true && Stamp() == own, "server hub: the launcher's instead"); Eq(GameRunner.Environment(s, []).GetValueOrDefault("MNR_MODS"), ModSpotHub.Folder, "server hub: the game gets that");
+            Put(4, first, mine); Get(); Check(Known() == 4 && ModSpotHub.Ensure(s) == null && Stamp() == own, "server hub: back to the launcher's by number");
+            File.WriteAllBytes(Path.Combine(dir, "h4.hub"), second); Eq(Known(), null, "server hub: changed on this PC"); Check(ModSpotHub.Ensure(s) == null && Stamp() == own, "server hub: then the launcher's");
+        }
+        finally { (ModSpotServer.Url, ModSpotServer.Key) = (url, key); if (Directory.Exists(dir)) Directory.Delete(dir, true); ModSpotHub.Ensure(); }
+    }
+
     /// <summary>The player's own ModSpot offline (called with the game's files and the current ModSpot in place).</summary>
     void OwnHubTests()
     {
@@ -1656,6 +1699,7 @@ sealed class CoreTests(string tmp)
         File.Delete(Path.Combine(ModSpotHub.Folder, "files", "DATA", "WORLD", "TRACKSTUDIO", "THEME99", "CHUNKS.BIN")); Check(!ModSpotHub.Ready, "hub: a file gone"); Eq(ModSpotHub.Ensure(), null, "hub: made again"); Check(ModSpotHub.Ready, "hub: ready again");
         if (Environment.GetEnvironmentVariable("MNR_TEST_HUB_COPY") is { Length: > 0 } to) foreach (var f in ModSpotHub.Files) File.Copy(Path.Combine([ModSpotHub.Folder, "files", .. f.Split('/')]), Mk([to, .. f.Split('/')]), true);
         OwnHubTests();
+        ServerHubTests();
         ModSpotHub.Remove(); Check(!ModSpotHub.Ready, "hub: removed");
     }
 

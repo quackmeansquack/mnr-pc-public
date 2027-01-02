@@ -28,7 +28,7 @@ public static class ModSpotHub
     record Header(int Version, Part[] Sources, Part[] Files);
 
     static byte[] Packed() { using var s = typeof(ModSpotHub).Assembly.GetManifestResourceStream("hub/modspot.hub") ?? throw new InvalidDataException("This launcher has no new ModSpot in it."); var b = new byte[s.Length]; s.ReadExactly(b); return b; }
-    static string? id; static string Id => id ??= IdOf(Packed()); static string IdOf(byte[] packed) => Convert.ToHexString(SHA256.HashData(packed))[..16];
+    static string? id; static string Id => id ??= IdOf(Packed()); internal static string IdOf(byte[] packed) => Convert.ToHexString(SHA256.HashData(packed))[..16];
 
     /// <summary>The files it replaces, as "DATA/...". They belong together: never some of them with a mod's.</summary>
     public static readonly string[] Files = [.. new[] { "CHUNKS.BIN", "PHYSICS.BIN", "SCENECHUNKS.BIN", "THEME99MODELPACKSTREAMING.BIN", "THEME99MODELPACKSTREAMING.IDX", "THEME99TEXTUREPACK.PERM.BIN", "THEME99TEXTUREPACK.PERM.IDX" }.Select(f => "DATA/WORLD/TRACKSTUDIO/THEME99/" + f), "DATA/ROM/TRACK/0000014A_T99_MODSPOT.TRK"];
@@ -46,9 +46,11 @@ public static class ModSpotHub
         if (s.OnlineEnabled || !s.NewModSpot || s.OwnModSpot.Length == 0) return null;
         try { return ModSpotDesigns.FileOf(s.OwnModSpot, "hub.bin") is { } f ? File.ReadAllBytes(f) : null; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
     }
+    /// <summary>The recipe of the current ModSpot: the server's (ModSpotServer.cs) or the one in the launcher.</summary>
+    static byte[] Current(Settings s) => ModSpotServer.Current(s) ?? Packed();
     static bool OwnReady(Settings s) => Own(s) is { } p && IsReady(OwnFolder, IdOf(p));
 
-    /// <summary>Makes the files unless they are here. Returns why it couldn't (the game then has its old ModSpot), or null.</summary>
+    /// <summary>Makes the files of the launcher's own one unless they are here. Returns why it couldn't (the game then has its old ModSpot), or null.</summary>
     public static string? Ensure()
     {
         lock (gate)
@@ -63,7 +65,7 @@ public static class ModSpotHub
     }
 
     /// <summary>Whether the ModSpot these settings ask for is still to be made.</summary>
-    public static bool ToMake(Settings s) => Wanted(s) && !(Own(s) == null ? Ready : OwnReady(s));
+    public static bool ToMake(Settings s) => Wanted(s) && !(Own(s) == null ? IsReady(Folder, IdOf(Current(s))) : OwnReady(s));
 
     /// <summary>Makes the ModSpot these settings ask for, unless it is here. Returns a sentence for the player when the game gets another one, or null.</summary>
     public static string? Ensure(Settings s)
@@ -75,6 +77,11 @@ public static class ModSpotHub
             string? why; lock (gate) why = Own(s) is not { } p ? "it isn't on this PC any more, or was never made for the game." : IsReady(OwnFolder, IdOf(p)) ? null : Made(OwnFolder, p);
             if (why == null) return null;
             note = "You have the current ModSpot this time, not your own: " + why;
+        }
+        if (ModSpotServer.Current(s) is { } now)
+        {
+            string? why; lock (gate) why = IsReady(Folder, IdOf(now)) ? null : Made(Folder, now);
+            if (why == null) return note; note = "You have an older ModSpot this time: " + why;
         }
         return Ensure() is { } old ? "You have the old ModSpot this time: " + old : note;
     }
@@ -91,7 +98,7 @@ public static class ModSpotHub
     public static string AddTo(string folders, Settings s, IEnumerable<Mod> mods)
     {
         if (OwnReady(s)) return folders.Length > 0 ? OwnFolder + ";" + folders : OwnFolder;
-        if (!Wanted(s) || !Ready || !s.OnlineEnabled && mods.Any(m => Files.Any(f => File.Exists(PathCase.Resolve(Path.Combine([m.FilesDir, .. f.Split('/')])))))) return folders;
+        if (!Wanted(s) || !(Ready || IsReady(Folder, IdOf(Current(s)))) || !s.OnlineEnabled && mods.Any(m => Files.Any(f => File.Exists(PathCase.Resolve(Path.Combine([m.FilesDir, .. f.Split('/')])))))) return folders;
         return folders.Length > 0 ? Folder + ";" + folders : Folder;
     }
 

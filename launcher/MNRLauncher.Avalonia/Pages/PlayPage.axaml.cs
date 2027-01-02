@@ -192,16 +192,21 @@ public partial class PlayPage : UserControl, IRefresh
         }
         catch (Exception ex) { Status.Text = "Couldn't check your creations with the server: " + ex.Message; }
         finally { UpdateRunning(); }
+        string? hub = null;
+        if (s.OnlineEnabled)
+        {   // the ModSpot everyone is in online, if the server has a new one
+            PlayButton.IsEnabled = false; PlayButton.Content = "…";
+            try { hub = await ModSpotServer.Update(s, t => Dispatcher.UIThread.Post(() => Status.Text = t)); } finally { UpdateRunning(); }
+        }
         var mods = ModManager.Scan(s).Where(m => m.Enabled).OrderBy(m => s.EnabledMods.IndexOf(m.Id)).ToList();
         var conflicts = ModManager.Conflicts(ModManager.ForPlay(s, mods));
         if (conflicts.Count > 0 && !await Dialogs.Confirm($"{conflicts.Count} file(s) are replaced by more than one mod; the first in load order wins:\n\n" +
                 string.Join("\n", conflicts.Take(8)) + (conflicts.Count > 8 ? "\n..." : "") + "\n\nPlay anyway?", "Mod conflicts", DialogIcon.Warning)) return;
         HookEarlyExit();
-        string? hub = null;
         if (ModSpotHub.ToMake(s))
         {   // once: the ModSpot is made from the player's own game files
             PlayButton.IsEnabled = false; Status.Text = "Making the ModSpot from your game files…";
-            try { hub = await Task.Run(() => ModSpotHub.Ensure(s)); } finally { PlayButton.IsEnabled = true; Status.Text = ""; }
+            try { hub = await Task.Run(() => ModSpotHub.Ensure(s)) ?? hub; } finally { PlayButton.IsEnabled = true; Status.Text = ""; }
         }
         try { s.Save(); GameRunner.Start(s, mods); UpdateRunning(); if (hub != null) Status.Text = hub; }
         catch (Exception ex) { await Dialogs.Message(ex.Message, "Couldn't start the game", DialogIcon.Error); }

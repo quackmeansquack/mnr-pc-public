@@ -210,7 +210,8 @@ in the original game, so expect rough edges (split screen is untested so far). T
 
 Behind the ModSpot's bridge there is now an island with roads, grass, ramps and a kart park, built by Drew. The computer's
 karts drive there too. The launcher makes it from your own game files the first time you press Play, in about a second; the game's
-files stay as they are. With Play online on, everyone is in the new ModSpot. Offline you choose under
+files stay as they are. With Play online on, everyone is in the current ModSpot: when the server has a new one, the launcher
+gets it before the game starts (about 1 MB, signed, and like the one in the launcher it holds no file of the game). Offline you choose under
 Settings, Game, "ModSpot when you play offline": the current one, the one as on the console, or one you made yourself. A mod
 that replaces the ModSpot's files also brings its own, offline only.
 

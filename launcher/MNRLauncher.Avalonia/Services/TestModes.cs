@@ -120,6 +120,7 @@ public static class TestModes
         s.KeepConsole = false;   // (not saved) no console window: the log goes to the file
         var mods = ModManager.Scan(s).Where(m => m.Enabled).OrderBy(m => s.EnabledMods.IndexOf(m.Id)).ToList();
         try { foreach (var n in Task.Run(() => CreationSync.Prepare(s)).GetAwaiter().GetResult()) Console.WriteLine("[creations] " + n); } catch (Exception) { }
+        try { if (Task.Run(() => ModSpotServer.Update(s)).GetAwaiter().GetResult() is { } n) Console.WriteLine("[modspot] " + n); } catch (Exception) { }
         var p = GameRunner.Start(s, mods);
         p.WaitForExit();
         Thread.Sleep(1500);   // (the game's output files settle)

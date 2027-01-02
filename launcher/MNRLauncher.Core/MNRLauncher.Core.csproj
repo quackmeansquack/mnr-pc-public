@@ -29,6 +29,7 @@
   <ItemGroup>
     <!-- the command-line setup tool reads the update's PARAM.SFO with PkgInstaller.SfoString -->
     <InternalsVisibleTo Include="MNRSetupCli" />
+    <InternalsVisibleTo Include="MNRLauncher.Core.Tests" />
   </ItemGroup>
 
   <!-- the track editor's page (launcher/editor), served to the launcher's window by Core/TrackEditor.cs -->
