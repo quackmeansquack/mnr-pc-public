@@ -243,6 +243,27 @@ public partial class UpdatePage : UserControl, IRefresh, IUpdatePage
         await ShowDlc();
     }
 
+    /// <summary>Puts changed or missing files of the 1.11 update back from the player's own package.</summary>
+    async void Repair_Click(object? sender, RoutedEventArgs e)
+    {
+        if (GameRunner.IsRunning) { RepairNote.Text = "Close the game first."; return; }
+        var files = await Dialogs.OpenFiles("Your ModNation Racers 1.11 update package", [("PS3 packages", ["*.pkg"])]); if (files.Count == 0) return;
+        RepairButton.IsEnabled = false;
+        try
+        {
+            var r = await GameSetup.RepairUpdate(files[0], (t, f) => Dispatcher.UIThread.Post(() => { if (!RepairButton.IsEnabled) RepairNote.Text = $"{t} {f * 100:0}%"; }), default);
+            RepairButton.IsEnabled = true; RepairNote.Text = RepairText(r);
+        }
+        catch (Exception ex) { RepairButton.IsEnabled = true; RepairNote.Text = "Not repaired: " + ex.Message; }
+    }
+
+    static string RepairText(PkgInstaller.Repaired r)
+    {
+        static string Names(List<string> l) => string.Join(", ", l.Take(5).Select(n => Path.GetFileName(n))) + (l.Count > 5 ? $" and {l.Count - 5} more" : "");
+        if (r.Missing.Count + r.Changed.Count == 0) return $"All {r.Checked} files are as they should be.";
+        return $"Checked {r.Checked} files." + (r.Missing.Count > 0 ? $"\nMissing, put back: {Names(r.Missing)}." : "") + (r.Changed.Count > 0 ? $"\nChanged, put back: {Names(r.Changed)}. Yours are kept on the Mods page as \"{Path.GetFileName(r.Mod)}\", switched off." : "");
+    }
+
     /// <summary>The Road Trip card: whether the player's files are here, and whether the game gets them.</summary>
     void ShowRoadTrip()
     {

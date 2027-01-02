@@ -84,13 +84,16 @@ public static class ModSpotHub
         }
         int hn = BitConverter.ToInt32(r, 0), o = 4 + hn; var head = JsonSerializer.Deserialize<Header>(r.AsSpan(4, hn), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         if (head.Files.Length != head.Files.Select(f => f.File).Distinct().Count() || head.Files.Any(f => !Files.Contains("DATA/" + f.File) || f.Size is < 0 or > MostFile || f.Code < 0)) throw new InvalidDataException("The ModSpot's recipe is damaged.");
+        List<string> gone = [], other = [];   // all of them, so the player hears it once
         var src = head.Sources.Select(s =>
         {
             if (!System.Text.RegularExpressions.Regex.IsMatch(s.File, @"^(WORLD/TRACKSTUDIO/THEME\d\d/[A-Z0-9.]+|ROM/TRACK/0000014A_T99_MODSPOT\.TRK)\z")) throw new InvalidDataException("The ModSpot's recipe is damaged.");
-            var f = PathCase.Resolve(Path.Combine([Paths.InstalledUsrdir, "DATA", .. s.File.Split('/')])); if (!File.Exists(f)) throw new InvalidDataException($"{s.File} isn't in the game's 1.11 update.");
-            var b = new FileInfo(f).Length == s.Size ? File.ReadAllBytes(f) : []; if (Sha(b) != s.Sha256) throw new InvalidDataException($"{s.File} isn't the 1.11 update's own.");
+            var f = PathCase.Resolve(Path.Combine([Paths.InstalledUsrdir, "DATA", .. s.File.Split('/')])); if (!File.Exists(f)) { gone.Add(Path.GetFileName(s.File)); return []; }
+            var b = new FileInfo(f).Length == s.Size ? File.ReadAllBytes(f) : []; if (Sha(b) != s.Sha256) other.Add(Path.GetFileName(s.File));
             return b;
         }).ToArray();
+        static string Names(List<string> l, string one, string more) => l.Count == 0 ? "" : (l.Count > 4 ? string.Join(", ", l.Take(3)) + $" and {l.Count - 3} more" : string.Join(" and ", l)) + (l.Count == 1 ? one : more) + " ";
+        if (gone.Count + other.Count > 0) throw new InvalidDataException(Names(gone, " isn't in the game's 1.11 update.", " aren't in the game's 1.11 update.") + Names(other, " isn't the 1.11 update's own.", " aren't the 1.11 update's own.") + "\"Repair the 1.11 update\" on the Updates page puts that right.");
         foreach (var f in head.Files)
         {
             var b = Build(r.AsSpan(o, f.Code), src, checked((int)f.Size)); o += f.Code; if (Sha(b) != f.Sha256) throw new InvalidDataException($"{f.File} didn't come out right.");

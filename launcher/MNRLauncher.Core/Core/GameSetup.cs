@@ -204,22 +204,42 @@ public static class GameSetup
     }
 
     // ---- 2 + 3. update and executable
-    /// <summary>Installs the 1.11 update package and writes the decrypted EBOOT.elf, verifying its hash.</summary>
-    public static async Task InstallUpdate(string pkg, Report report, CancellationToken ct)
+    /// <summary>The edition a 1.11 update package is for, when it is one and fits the disc.</summary>
+    static Edition UpdateEdition(string pkg)
     {
-        if (UpdateDone) { report("1.11 update: already installed.", 1); return; }
         if (!File.Exists(pkg)) throw new FileNotFoundException("Pick your ModNation Racers 1.11 update package (.pkg).", pkg);
         var id = PkgInstaller.ContentId(pkg);
         var ed = Array.Find(Editions, e => id.StartsWith(e.UpdatePrefix))
                  ?? throw new InvalidDataException($"That package is {id}, not a ModNation Racers 1.11 update ({string.Join(" or ", Editions.Select(e => e.UpdatePrefix))}).");
         if (DiscEdition is { } disc && disc != ed)
             throw new InvalidDataException($"That's the 1.11 update for the {ed.Name} disc ({ed.TitleId}), but your disc is the {disc.Name} one ({disc.TitleId}): use its update, {disc.UpdatePrefix}-A0111-V0200-PE.pkg.");
+        return ed;
+    }
+
+    /// <summary>The update's program, decrypted, when it is the 1.11 one.</summary>
+    static byte[] UpdateElf(byte[] eboot, Edition ed)
+    {
+        var elf = SelfDecrypter.Decrypt(eboot);
+        return Convert.ToHexString(SHA256.HashData(elf)).ToLowerInvariant() == ed.EbootElfSha ? elf : throw new InvalidDataException("The update's executable isn't the 1.11 one this PC version is made for.");
+    }
+
+    /// <summary>Puts changed or missing files of the installed 1.11 update back from its package (PkgInstaller.Repair).</summary>
+    public static async Task<PkgInstaller.Repaired> RepairUpdate(string pkg, Report report, CancellationToken ct)
+    {
+        if (!UpdateDone) throw new InvalidOperationException("The 1.11 update isn't installed yet: do that on the Set up page.");
+        var ed = UpdateEdition(pkg); report("Checking the 1.11 update's files...", 0);
+        return await Task.Run(() => PkgInstaller.Repair(pkg, Paths.Hdd0, Paths.ModsDir, b => UpdateElf(b, ed), f => report("Checking the 1.11 update's files...", f), ct), ct);
+    }
+
+    /// <summary>Installs the 1.11 update package and writes the decrypted EBOOT.elf, verifying its hash.</summary>
+    public static async Task InstallUpdate(string pkg, Report report, CancellationToken ct)
+    {
+        if (UpdateDone) { report("1.11 update: already installed.", 1); return; }
+        var ed = UpdateEdition(pkg);
         report("Installing the 1.11 update…", -1);
         await Task.Run(() => PkgInstaller.Install(pkg, Paths.Hdd0), ct);
         report("Decrypting the game's executable…", -1);
-        var elf = await Task.Run(() => SelfDecrypter.Decrypt(File.ReadAllBytes(Path.Combine(Paths.InstalledUsrdir, "EBOOT.BIN"))), ct);
-        if (Convert.ToHexString(SHA256.HashData(elf)).ToLowerInvariant() != ed.EbootElfSha)
-            throw new InvalidDataException("The update's executable isn't the 1.11 one this PC version is made for.");
+        var elf = await Task.Run(() => UpdateElf(File.ReadAllBytes(Path.Combine(Paths.InstalledUsrdir, "EBOOT.BIN")), ed), ct);
         Directory.CreateDirectory(Path.GetDirectoryName(Paths.Eboot)!);
         await File.WriteAllBytesAsync(Paths.Eboot, elf, ct);
         report("1.11 update installed.", 1);

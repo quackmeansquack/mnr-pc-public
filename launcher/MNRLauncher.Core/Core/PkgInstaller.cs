@@ -200,6 +200,54 @@ public static class PkgInstaller
         return (contentId, list, read);
     }
 
+    /// <summary>What a repair found: files looked at, files that weren't there, files that were changed (as in USRDIR), and the mod with the changed ones.</summary>
+    public record Repaired(int Checked, List<string> Missing, List<string> Changed, string? Mod);
+
+    /// <summary>
+    /// Puts the files of an installed package back as the package has them (everything in its USRDIR but licenses). What was
+    /// changed is kept as a mod, switched off, so a player who changed a file on purpose can have it back; a changed EBOOT.BIN is
+    /// kept beside that mod's files. Nothing is written before the package's own program has passed <paramref name="program"/>.
+    /// </summary>
+    public static Repaired Repair(string pkgPath, string hdd0, string modsDir, Action<byte[]> program, Action<double>? progress = null, CancellationToken ct = default)
+    {
+        var (contentId, items, read) = Open(File.ReadAllBytes(pkgPath));
+        string titleId = contentId.Substring(7, 9); if (titleId is "BCES00701" or "BCES00764" or "BCAS20112" or "BCJS30040") titleId = "BCUS98167";
+        var root = Path.GetFullPath(Path.Combine(hdd0, "game", titleId));
+        var list = items.Where(i => !i.IsDir && i.Name.StartsWith("USRDIR/", StringComparison.OrdinalIgnoreCase) && !i.Name.EndsWith(".EDAT", StringComparison.OrdinalIgnoreCase)).ToList();
+        program(list.Find(i => i.Name.Equals("USRDIR/EBOOT.BIN", StringComparison.OrdinalIgnoreCase)) is { } e ? read(e.Offset, e.Size) : throw new InvalidDataException("The package has no program in it."));
+        string To(Item i)
+        {
+            var to = Path.GetFullPath(Path.Combine(root, i.Name.Replace('/', Path.DirectorySeparatorChar)));
+            return PathCase.IsInside(to, root) ? PathCase.Resolve(to) : throw new InvalidDataException($"The package names a file outside its folder: {i.Name}");
+        }
+        double all = Math.Max(1, list.Sum(i => (double)i.Size)), done = 0; var missing = new List<Item>(); var changed = new List<Item>();
+        foreach (var i in list)
+        {
+            ct.ThrowIfCancellationRequested(); var f = To(i);
+            if (!File.Exists(f)) missing.Add(i);
+            else if (new FileInfo(f).Length != (long)i.Size || !File.ReadAllBytes(f).AsSpan().SequenceEqual(read(i.Offset, i.Size))) changed.Add(i);
+            progress?.Invoke((done += i.Size) / all);
+        }
+        string? mod = null;
+        if (changed.Count > 0)
+        {   // kept first: after this nothing can be lost
+            const string name = "My changed game files"; Directory.CreateDirectory(modsDir); mod = ModManager.Unique(Path.Combine(modsDir, name));
+            foreach (var i in changed)
+            {
+                var rel = i.Name[7..]; var to = rel.Equals("EBOOT.BIN", StringComparison.OrdinalIgnoreCase) ? Path.Combine(mod, "EBOOT.BIN.before") : Path.Combine(mod, "files", rel.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(to)!); File.Copy(To(i), to); File.SetAttributes(to, FileAttributes.Normal);
+            }
+            var info = new ModInfo { Name = name, Description = "The files that were in the 1.11 update's place before it was repaired." };
+            File.WriteAllText(Path.Combine(mod, "mod.json"), System.Text.Json.JsonSerializer.Serialize(info, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+        }
+        foreach (var i in missing.Concat(changed))
+        {
+            var f = To(i); Directory.CreateDirectory(Path.GetDirectoryName(f)!); var part = f + ".new";
+            try { File.WriteAllBytes(part, read(i.Offset, i.Size)); if (File.Exists(f)) File.SetAttributes(f, FileAttributes.Normal); File.Move(part, f, true); } finally { if (File.Exists(part)) File.Delete(part); }
+        }
+        return new Repaired(list.Count, missing.ConvertAll(i => i.Name[7..]), changed.ConvertAll(i => i.Name[7..]), mod);
+    }
+
     /// <summary>
     /// Checks whether a package is DLC (it carries DRM-*.EDAT licenses) rather than a mod.
     /// Returns true if any non-directory item has a .EDAT extension.

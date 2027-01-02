@@ -4,6 +4,7 @@ import { get } from '../game.js';
 import * as U from '../actions.js';
 import { makeHub, VERSION } from './make.js';
 import { recipe } from './recipe.js';
+import { clean } from './clean.js';
 const { btn, sure, dialog, busy, ago } = U.PARTS, { max, min } = Math;
 const b64 = u => { let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode(...u.subarray(i, i + 0x8000)); return btoa(s); }, post = (p, o) => api(p, { method: 'POST', body: JSON.stringify(o) }), json = async n => { const r = await fetch(new URL('./' + n, import.meta.url)); if (!r.ok) throw new Error('A part of the editor is missing.'); return r.json(); };
 const STARTS = [['empty', 'Small island', 'The bridge, a small square and all the stations.'], ['drew', 'The current ModSpot', 'The island everyone is on now, by Drew. Opens as a copy of your own.']];
@@ -11,7 +12,7 @@ const STARTS = [['empty', 'Small island', 'The bridge, a small square and all th
 export function files(A, H) {
   const F = {}; let tab = 'mine'; const D = () => A.D;
   const failed = (what, e) => { console.error(e); A.toast(what + ': ' + e.message); return false; }, leaveFirst = async () => !A.D || !A.changed || await U.confirmLeave(A);
-  const show = async (d, extra) => { if (!d || !Array.isArray(d.items) || !Array.isArray(d.props)) throw new Error('This is not a ModSpot.'); if (d.v > VERSION) throw new Error('It was made with a newer launcher. Update yours first.'); await H.show(d, extra); };
+  const show = async (d, extra) => { d = clean(d); if (d.v > VERSION) throw new Error('It was made with a newer launcher. Update yours first.'); await H.show(d, extra); };
   /** a picture of what the view shows, cut to w x h */
   const photo = (w, h) => { const c = document.createElement('canvas'), s = $('#cg'), g = A.set.grid, l = A.sel; c.width = w; c.height = h; A.set.grid = false; A.sel = new Set(); A.touch('props'); A.V.now(); const k = max(w / s.width, h / s.height), x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(s, (w - s.width * k) / 2, (h - s.height * k) / 2, s.width * k, s.height * k); A.set.grid = g; A.sel = l; A.touch('props'); return c; };
   const bytes = async c => c.toDataURL('image/jpeg', .9).split(',')[1];

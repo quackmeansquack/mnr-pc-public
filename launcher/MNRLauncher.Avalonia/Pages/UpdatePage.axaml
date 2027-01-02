@@ -59,6 +59,18 @@
                 </StackPanel>
             </Border>
 
+            <TextBlock Text="GAME FILES" Classes="h2"/>
+            <Border Classes="card" Margin="0">
+                <StackPanel>
+                    <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="The 1.11 update's files" FontSize="14" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,16,0"/>
+                        <Button x:Name="RepairButton" Grid.Column="1" Content="Repair the 1.11 update…" Click="Repair_Click" Margin="0" VerticalAlignment="Center"/>
+                    </Grid>
+                    <TextBlock x:Name="RepairNote" Margin="0,8,0,0" TextWrapping="Wrap" IsVisible="{Binding #RepairNote.Text, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"/>
+                    <TextBlock Classes="sub" Margin="0,10,0,0" Text="Compares the installed files with your own 1.11 update package (.pkg) and puts back what is missing or was changed. Use it when the launcher says a file isn't the 1.11 update's own. Changed files are kept as a mod on the Mods page, switched off." TextWrapping="Wrap"/>
+                </StackPanel>
+            </Border>
+
             <TextBlock Text="INSTALL FOLDER" Classes="h2"/>
             <StackPanel Orientation="Horizontal">
                 <TextBox x:Name="Folder" Width="420" TextChanged="Folder_TextChanged"/>

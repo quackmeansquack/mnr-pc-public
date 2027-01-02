@@ -30,7 +30,7 @@ export function openHub(t, game, d) {
   const D = M.fromTrack(t, game.pieces, { name: d?.name || 'My ModSpot', about: d?.about || '', id: TRACK }); D.gate = null; D.noGate = true; D.hub = (d?.items || []).map(s => ({ ...s })); D.author = d?.author || '';
   const base = D.props.slice(); base.forEach((p, i) => { p.base = i; }); const gate = p => p.type === K.GATE.id;   const list = [], links = []; D.props = base;
   for (const e of d.props) {
-    const i = typeof e === 'number' ? e : Array.isArray(e) ? e[0] : -1, o = Array.isArray(e) ? e[1] : typeof e === 'number' ? null : e; let p;
+    if (e === null) { list.push(null); continue; } const i = typeof e === 'number' ? e : Array.isArray(e) ? e[0] : -1, o = Array.isArray(e) ? e[1] : typeof e === 'number' ? null : e; let p;
     if (i >= 0) { p = base[i]; if (!p || gate(p) || list.includes(p)) { list.push(null); continue; } } else { const k = kindOf(game, o.n); if (!allowed(k) || needed(k.id)) { list.push(null); continue; } p = M.makeProp(D, game.def(k), {}); D.props = [...D.props, p]; }
     if (o) { if (o.at) [p.x, p.z, p.y] = [o.at[0], -o.at[1], o.at[2]]; if (o.r !== undefined) p.rot = o.r; if (o.tilt) [p.tx, p.tz] = o.tilt; if (o.s !== undefined) p.s = o.s; if (o.f !== undefined) p.flags = o.f >>> 0; if (o.q !== undefined) p.snap = o.q; if (o.v) p.values = { ...p.values, ...o.v }; if (o.l) links.push([p, o.l]); }
     list.push(p);
@@ -92,7 +92,7 @@ function paint(D, brush, aim, todo) {
   const groups = new Map(), q = v => round(v * 24) / 24;
   const put = (x, y, k) => {
     const x1 = min(N, x + k), y1 = min(N, y + k), cx = x + (k - 1) / 2, cy = y + (k - 1) / 2; let any = 0, out = 0, n = 0, s = 0, sx = 0, sy = 0; for (let j = y; j < y1; j++) for (let i = x; i < x1; i++) { const o = j * N + i; any += todo[o] === 1; out += !todo[o]; n++; s += aim[o]; sx += aim[o] * (i - cx); sy += aim[o] * (j - cy); } if (!any) return;
-    let gx = 0, gy = 0, ok = k === 1 || !out; const z = s / n; if (ok && k > 1) { if (n === k * k) { const d = k * k * (k * k - 1) / 12; gx = q(sx / d / S); gy = q(sy / d / S); if (hypot(gx, gy) > .85) ok = false; } const lim = n === k * k && z < -3 ? .8 : .2; for (let j = y; j < y1 && ok; j++) for (let i = x; i < x1; i++) if (abs(aim[j * N + i] - z - gx * S * (i - cx) - gy * S * (j - cy)) > lim) { ok = false; break; } }
+    let gx = 0, gy = 0, ok = k === 1 || !out; const z = s / n; if (ok && k > 1) { if (n === k * k) { const d = k * k * (k * k - 1) / 12; gx = q(sx / d / S); gy = q(sy / d / S); if (hypot(gx, gy) > .85) ok = false; } const lim = n === k * k && z < -3 ? .8 : z > TOP - .1 && z < TOP + 1 ? .04 : .2; for (let j = y; j < y1 && ok; j++) for (let i = x; i < x1; i++) if (abs(aim[j * N + i] - z - gx * S * (i - cx) - gy * S * (j - cy)) > lim) { ok = false; break; } }
     if (!ok) { k >>= 1; put(x, y, k); put(x + k, y, k); put(x, y + k, k); put(x + k, y + k, k); return; } const key = [k, gx, gy, floor(z * 2)].join(); (groups.get(key) || groups.set(key, { k, gx, gy, z, l: [] }).get(key)).l.push([cx * S - 512, cy * S - 512, z]);
   };
   for (let y = 0; y < N; y += 32) for (let x = 0; x < N; x += 32) put(x, y, 32); const flat = t => !t.gx && !t.gy && abs(t.z - TOP) < .02 ? 1 : 0, out = []; // (the flat top comes last, so that it is flat up to its edge)

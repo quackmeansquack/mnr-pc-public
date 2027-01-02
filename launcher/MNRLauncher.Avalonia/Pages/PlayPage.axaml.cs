@@ -203,7 +203,7 @@ public partial class PlayPage : UserControl, IRefresh
             PlayButton.IsEnabled = false; Status.Text = "Making the new ModSpot from your game files…";
             try { hub = await Task.Run(ModSpotHub.Ensure); } finally { PlayButton.IsEnabled = true; Status.Text = ""; }
         }
-        try { s.Save(); GameRunner.Start(s, mods); UpdateRunning(); if (hub != null) Status.Text = "The ModSpot is the console's own this time: " + hub; }
+        try { s.Save(); GameRunner.Start(s, mods); UpdateRunning(); if (hub != null) Status.Text = "You have the old ModSpot this time: " + hub; }
         catch (Exception ex) { await Dialogs.Message(ex.Message, "Couldn't start the game", DialogIcon.Error); }
     }
 

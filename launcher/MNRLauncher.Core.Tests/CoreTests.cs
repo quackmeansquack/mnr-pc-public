@@ -86,6 +86,7 @@ sealed class CoreTests(string tmp)
             VitaImportTests(); Reset();
             RoadTripTests(); Reset();
             HubTests(); Reset();
+            RepairTests(); Reset();
             ModTests(); Reset();
             CreationSyncTests(); Reset();
             BugReportTests(); Reset();
@@ -1578,14 +1579,52 @@ sealed class CoreTests(string tmp)
     }
 
     // ------------------------------------------------------------------------------------------------------------ RoadTrip
+    /// <summary>Repairing the 1.11 update, with a made-up package (unencrypted in effect: the test writes the same key stream).</summary>
+    void RepairTests()
+    {
+        static byte[] Pkg(params (string Name, byte[] Data)[] files)
+        {
+            var data = new MemoryStream(); data.SetLength(files.Length * 32); var table = new byte[files.Length * 32];
+            void Num(byte[] b, int at, ulong v, int n) { for (int i = 0; i < n; i++) b[at + i] = (byte)(v >> 8 * (n - 1 - i)); }
+            uint Add(byte[] b) { data.Position = (data.Length + 15) & ~15L; var at = (uint)data.Position; data.Write(b); return at; }
+            for (int i = 0; i < files.Length; i++) { var n = System.Text.Encoding.UTF8.GetBytes(files[i].Name); Num(table, i * 32, Add(n), 4); Num(table, i * 32 + 4, (ulong)n.Length, 4); Num(table, i * 32 + 8, Add(files[i].Data), 8); Num(table, i * 32 + 16, (ulong)files[i].Data.Length, 8); Num(table, i * 32 + 24, 3, 4); }
+            data.Position = 0; data.Write(table); var d = data.ToArray();
+            for (int b = 0; b * 16 < d.Length; b++) { var k = new byte[64]; Num(k, 56, (ulong)b, 8); var s = System.Security.Cryptography.SHA1.HashData(k); for (int i = 0; i < 16 && b * 16 + i < d.Length; i++) d[b * 16 + i] ^= s[i]; }
+            var h = new byte[0xC0]; Num(h, 0, 0x7F504B47, 4); h[7] = 1; Num(h, 0x14, (ulong)files.Length, 4); Num(h, 0x18, (ulong)(h.Length + d.Length), 8); Num(h, 0x20, (ulong)h.Length, 8); Num(h, 0x28, (ulong)d.Length, 8);
+            System.Text.Encoding.ASCII.GetBytes("UP9000-BCUS98167_00-MODNATIONKART002").CopyTo(h, 0x30); return [.. h, .. d];
+        }
+        byte[] A = [1, 2, 3], B = [.. Enumerable.Range(0, 5000).Select(i => (byte)i)], E = [9, 9]; var usr = Paths.InstalledUsrdir; var pkg = Path.Combine(Paths.Root, "update.pkg");
+        string F(string n) => Path.Combine([usr, .. n.Split('/')]); byte[]? seen = null;
+        PkgInstaller.Repaired Go() => PkgInstaller.Repair(pkg, Paths.Hdd0, Paths.ModsDir, b => seen = b);
+        File.WriteAllBytes(pkg, Pkg(("PARAM.SFO", A), ("USRDIR/EBOOT.BIN", E), ("USRDIR/DATA/A.BIN", A), ("USRDIR/DATA/DEEP/B.BIN", B), ("USRDIR/DRM-1.EDAT", A)));
+        var r = Go(); Eq(r.Checked, 3, "repair: files looked at"); Eq(r.Missing.Count, 3, "repair: all missing"); Check(r.Mod == null && seen!.SequenceEqual(E), "repair: no mod, program checked"); Check(File.ReadAllBytes(F("DATA/DEEP/B.BIN")).SequenceEqual(B) && !File.Exists(F("DRM-1.EDAT")), "repair: put back, no license");
+        r = Go(); Check(r.Missing.Count + r.Changed.Count == 0 && !Directory.Exists(Paths.ModsDir) || r.Mod == null, "repair: nothing to do");
+        var mine = (byte[])B.Clone(); mine[4000] ^= 1; File.WriteAllBytes(F("DATA/DEEP/B.BIN"), mine); File.Delete(F("DATA/A.BIN")); File.WriteAllBytes(F("EBOOT.BIN"), A); Write(F("DATA/OTHER.BIN"), "mine"); File.SetAttributes(F("DATA/DEEP/B.BIN"), FileAttributes.ReadOnly);
+        r = Go(); Eq(string.Join(",", r.Changed), "EBOOT.BIN,DATA/DEEP/B.BIN", "repair: changed"); Eq(string.Join(",", r.Missing), "DATA/A.BIN", "repair: missing");
+        Check(File.ReadAllBytes(F("DATA/DEEP/B.BIN")).SequenceEqual(B) && File.ReadAllBytes(F("EBOOT.BIN")).SequenceEqual(E) && File.ReadAllBytes(F("DATA/A.BIN")).SequenceEqual(A), "repair: right again"); Check(File.Exists(F("DATA/OTHER.BIN")), "repair: other files left alone");
+        var mod = ModManager.Scan(new Settings()).Single(m => m.Folder == r.Mod); Check(!mod.Enabled && mod.FileCount == 1 && File.ReadAllBytes(Path.Combine(mod.FilesDir, "DATA", "DEEP", "B.BIN")).SequenceEqual(mine) && File.ReadAllBytes(Path.Combine(mod.Folder, "EBOOT.BIN.before")).SequenceEqual(A), "repair: the player's files kept as a mod, off");
+        File.WriteAllBytes(F("DATA/A.BIN"), E); try { PkgInstaller.Repair(pkg, Paths.Hdd0, Paths.ModsDir, _ => throw new InvalidDataException("no")); Check(false, "repair: refuses a wrong program"); } catch (InvalidDataException) { } Check(File.ReadAllBytes(F("DATA/A.BIN")).SequenceEqual(E), "repair: nothing touched then");
+        File.WriteAllBytes(pkg, Pkg(("USRDIR/EBOOT.BIN", E), ("USRDIR/../../../../out.bin", A))); try { Go(); Check(false, "repair: refuses a file outside"); } catch (InvalidDataException) { }
+        Write(Paths.Eboot); var bad = ""; try { GameSetup.RepairUpdate(pkg, (_, _) => { }, default).GetAwaiter().GetResult(); } catch (Exception ex) { bad = ex.GetType().Name; } Check(bad != "", "repair: a made-up program is refused (" + bad + ")");
+        if (Environment.GetEnvironmentVariable("MNR_TEST_USRDIR") is not { Length: > 0 } game) return;
+        // as reported on 2027-01-01: one of the ModSpot's files was replaced by hand, so the new ModSpot couldn't be made
+        foreach (var t in new[] { "THEME99", "THEME01", "THEME07" }) foreach (var f in Directory.GetFiles(Path.Combine(game, "DATA", "WORLD", "TRACKSTUDIO", t))) File.Copy(f, Mk(usr, "DATA", "WORLD", "TRACKSTUDIO", t, Path.GetFileName(f)));
+        File.Copy(Path.Combine(game, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), Mk(usr, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), true); File.Copy(Path.Combine(game, "EBOOT.BIN"), F("EBOOT.BIN"), true);
+        const string tex = "DATA/WORLD/TRACKSTUDIO/THEME99/THEME99TEXTUREPACK.PERM.BIN"; var right = File.ReadAllBytes(F(tex)); var other = (byte[])right.Clone(); other[1000000] ^= 255; File.WriteAllBytes(F(tex), other); File.Delete(F("DATA/WORLD/TRACKSTUDIO/THEME99/THEME99TEXTUREPACK.PERM.IDX"));
+        var why = ModSpotHub.Ensure(); Eq(why, "THEME99TEXTUREPACK.PERM.IDX isn't in the game's 1.11 update. THEME99TEXTUREPACK.PERM.BIN isn't the 1.11 update's own. \"Repair the 1.11 update\" on the Updates page puts that right.", "repair: the launcher names both");
+        File.WriteAllBytes(pkg, Pkg(("USRDIR/EBOOT.BIN", File.ReadAllBytes(F("EBOOT.BIN"))), ("USRDIR/" + tex, right), ("USRDIR/DATA/WORLD/TRACKSTUDIO/THEME99/THEME99TEXTUREPACK.PERM.IDX", File.ReadAllBytes(Path.Combine(game, "DATA", "WORLD", "TRACKSTUDIO", "THEME99", "THEME99TEXTUREPACK.PERM.IDX")))));
+        r = GameSetup.RepairUpdate(pkg, (_, _) => { }, default).GetAwaiter().GetResult(); Eq(r.Changed.Count + "/" + r.Missing.Count, "1/1", "repair: with the real program"); Check(File.ReadAllBytes(Path.Combine([r.Mod!, "files", .. tex.Split('/')])).SequenceEqual(other), "repair: the player's texture file kept");
+        Eq(ModSpotHub.Ensure(), null, "repair: then the new ModSpot is made"); ModSpotHub.Remove();
+    }
+
     /// <summary>The new ModSpot. Making it needs the game's own files: with MNR_TEST_USRDIR (the 1.11 update's USRDIR) it is made
     /// and checked, without it only what happens when the files aren't there or are others.</summary>
     void HubTests()
     {
         var s = new Settings { ServerAddress = "" }; Check(s.NewModSpot, "hub: on by default");
-        var why = ModSpotHub.Ensure(); Check(why != null && why.Contains("isn't in the game's 1.11 update"), "hub: no game files: " + why); Check(!ModSpotHub.Ready && !Directory.Exists(ModSpotHub.Folder) && !Directory.Exists(ModSpotHub.Folder + ".new"), "hub: nothing left behind");
+        var why = ModSpotHub.Ensure(); Check(why != null && why.Contains("aren't in the game's 1.11 update") && why.Contains("Repair the 1.11 update"), "hub: no game files: " + why); Check(!ModSpotHub.Ready && !Directory.Exists(ModSpotHub.Folder) && !Directory.Exists(ModSpotHub.Folder + ".new"), "hub: nothing left behind");
         Check(!GameRunner.Environment(s, []).ContainsKey("MNR_MODS"), "hub: the game isn't told about one that isn't there");
-        var usr = Paths.InstalledUsrdir; Write(Path.Combine(usr, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), "another"); Check(ModSpotHub.Ensure()?.Contains("isn't the 1.11 update's own") == true, "hub: another file");
+        var usr = Paths.InstalledUsrdir; Write(Path.Combine(usr, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), "another"); Check(ModSpotHub.Ensure()?.Contains("0000014A_T99_MODSPOT.TRK isn't the 1.11 update's own") == true, "hub: another file");
         if (Environment.GetEnvironmentVariable("MNR_TEST_USRDIR") is not { Length: > 0 } game) return;
         foreach (var t in new[] { "THEME99", "THEME01", "THEME07" }) foreach (var f in Directory.GetFiles(Path.Combine(game, "DATA", "WORLD", "TRACKSTUDIO", t))) File.Copy(f, Mk(usr, "DATA", "WORLD", "TRACKSTUDIO", t, Path.GetFileName(f)));
         File.Copy(Path.Combine(game, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), Path.Combine(usr, "DATA", "ROM", "TRACK", "0000014A_T99_MODSPOT.TRK"), true);

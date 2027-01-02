@@ -10,6 +10,7 @@ import { unseen, layers, flat, scaled, cut, hang, finder, soil } from './decals.
 const COLOUR = 0xdce06689, GROUP = 6, LOAD = 6, FLASH = 0x19410f73; // (FLASH: a picture that only lights up for a moment, like cameras in the crowd)
 /** Where a prop's fire comes out, which way and how far it goes, in its own axes. */
 const FIRE = { FlameVent: { at: [0, 0, .3], way: [0, 0, 1], long: 7, wide: 1.6 }, UFOwithLaser: { at: [0, 0, 10], way: [0, 0, -1], long: 9.5, wide: .8 } };
+const boxes = m => m.meshes.length > 0 && m.meshes.every(x => x.faint);   // (a model of nothing but see-through boxes: where something reacts)
 export class Scene {
   constructor(game, gl, changed) { this.g = game; this.gl = gl; this.changed = changed; this.models = new Map(); this.tex = new Map(); this.road = []; this.busy = 0; this.queue = []; this.paintSeq = []; this.stamps = new Map(); this.laid = new Map(); this.paints = new Map(); this.version = 0; }
   // ---- models ----
@@ -48,7 +49,7 @@ export class Scene {
   // ---- props ----
   props(name, list, y, o = {}) {
     this.spots ||= new Map(); for (const n of this.spots.keys()) if (n.startsWith(name)) this.spots.delete(n); this.limbs ||= new Map(); this.limbs.set(name, []); const by = new Map(); for (const p of list) { const k = p.kind || this.g.kind(p.type); if (k) (by.get(k) || by.set(k, []).get(k)).push(p); } const seen = new Set(), laid = [];
-    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m || this.zones && name !== 's_' && m.meshes.every(x => x.faint)) return this.gl.put(key, [], null); /* (the ModSpot editor shows where a station reacts only when it is selected) */ const a = new Float32Array(12 * l.length); const e = { l, k, a, m, y, q: k.group ? q : null, o: /TriggerVolume/.test(k.part.name) || this.zones && m.meshes.every(x => x.faint) ? { ...o, ghost: true, al: .3, shadow: false, guide: true } : o }; l.forEach((p, j) => this.set(e, p, j)); this.spots.set(key, e); this.gl.put(key, m.meshes, a, e.o); this.limb(name, key, k, q, l, a, m, o, seen); const d = this.g.decal(q.model); if (d) laid.push({ key, d, a, o }); }); // (invisible regions are see-through here)
+    for (const [k, l] of by) k.pieces.forEach((q, i) => { const key = name + k.id + '_' + i; seen.add(key); const m = this.model(q.model, this.packFor(k, q)); if (!m || this.zones && name !== 's_' && boxes(m)) return this.gl.put(key, [], null); /* (the ModSpot editor shows where a station reacts only when it is selected) */ const a = new Float32Array(12 * l.length); const e = { l, k, a, m, y, q: k.group ? q : null, o: /TriggerVolume/.test(k.part.name) || this.zones && boxes(m) ? { ...o, ghost: true, al: .3, shadow: false, guide: true } : o }; l.forEach((p, j) => this.set(e, p, j)); this.spots.set(key, e); this.gl.put(key, m.meshes, a, e.o); this.limb(name, key, k, q, l, a, m, o, seen); const d = this.g.decal(q.model); if (d) laid.push({ key, d, a, o }); }); // (invisible regions are see-through here)
     this.move(this.time || 0, name); this.lay(name, laid);
     for (const k of this.gl.sets.keys()) if (k.startsWith(name) && !seen.has(k)) this.gl.put(k, [], null);
   }

@@ -27,6 +27,8 @@ export function nearest(s, x, y) { let b = null; lines(s).forEach((l, k) => { if
 const within = (rings, x, y) => { let on = false; for (const l of rings) for (const [a, b] of along(l, true)) if (a[1] > y !== b[1] > y && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])) on = !on; return on; };
 /** whether a place is on a shape, or nearer to it than pad */
 export const covers = (s, x, y, pad = 0) => { if (isBox(s)) { const [u, v] = local(s, x, y), f = frame(s); return u > f[0] - pad && u < f[1] + pad && v > f[2] - pad && v < f[3] + pad; } if (s.rings && within(s.rings, x, y)) return true; return nearest(s, x, y).d <= (s.rings ? 0 : half(s)) + pad; };
+/** a place in the middle of it */
+export const middle = s => { if (s.line) { const p = s.line[s.line.length >> 1]; return [p[0], p[1]]; } const b = box(s); return [(b[0] + b[1]) / 2, (b[2] + b[3]) / 2]; };
 export const box = s => { const b = [1e9, -1e9, 1e9, -1e9], r = isBox(s) || s.rings ? 0 : half(s); for (const l of lines(s)) for (const [x, y] of l) { b[0] = min(b[0], x - r); b[1] = max(b[1], x + r); b[2] = min(b[2], y - r); b[3] = max(b[3], y + r); } return b; };
 const each = (s, f) => s.rings ? { ...s, rings: s.rings.map((l, k) => l.map((p, i) => f(p, k, i))) } : { ...s, line: s.line.map((p, i) => f(p, 0, i)) };
 export const shift = (s, dx, dy) => isBox(s) ? { ...s, x: r2(s.x + dx), y: r2(s.y + dy) } : each(s, p => [r2(p[0] + dx), r2(p[1] + dy), ...p.slice(2)]);
