@@ -519,7 +519,7 @@ public sealed class TrackEditor : IDisposable
     static string Mime(string ext) => ext.ToLowerInvariant() switch
     {
         ".html" => "text/html; charset=utf-8", ".js" => "text/javascript; charset=utf-8", ".css" => "text/css; charset=utf-8", ".json" => "application/json",
-        ".png" => "image/png", ".ttf" => "font/ttf", _ => "application/octet-stream",
+        ".png" => "image/png", ".jpg" => "image/jpeg", ".ttf" => "font/ttf", _ => "application/octet-stream",
     };
 
     // the page may only talk to this server, and no other page may show it in a frame

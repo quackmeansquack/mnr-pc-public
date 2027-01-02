@@ -16,7 +16,10 @@ namespace MNRLauncher.Core;
 ///   0 n bytes...              new bytes
 ///   1 file at n               a part of one of the player's files
 ///   2 file at n flags gain    a picture of theirs: flags 1 = without its alpha half, 2 = its colours times gain (8 bytes, always there), 4 = with an alpha half
-/// Every file read and made is checked, so game files of another kind end in a message, never in a broken ModSpot.</summary>
+/// Every file read and made is checked, so game files of another kind end in a message, never in a broken ModSpot. An installed
+/// file that is another one than the recipe's is read from the player's disc copy instead, which has the same files. (Some update
+/// packages have a changed picture file in them, and repairing from such a package puts that one back.) A picture file that is
+/// another one in both places is used as it is if its size is right: the ModSpot then has the player's pictures.</summary>
 public static class ModSpotHub
 {
     public static string Folder => Path.Combine(Paths.Root, "modspot");
@@ -102,6 +105,7 @@ public static class ModSpotHub
         return folders.Length > 0 ? Folder + ";" + folders : Folder;
     }
 
+    const string Pictures = "TEXTUREPACK.PERM.BIN";
     const int MostRecipe = 128 << 20, MostFile = 128 << 20;
     /// <summary>A recipe as it is kept: what js/hub/recipe.js makes, packed.</summary>
     internal static byte[] Pack(byte[] recipe)
@@ -125,18 +129,25 @@ public static class ModSpotHub
         int hn = BitConverter.ToInt32(r, 0), o = 4 + hn; var head = JsonSerializer.Deserialize<Header>(r.AsSpan(4, hn), new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
         if (head.Files.Length != head.Files.Select(f => f.File).Distinct().Count() || head.Files.Any(f => !Files.Contains("DATA/" + f.File) || f.Size is < 0 or > MostFile || f.Code < 0)) throw new InvalidDataException("The ModSpot's recipe is damaged.");
         List<string> gone = [], other = [];   // all of them, so the player hears it once
+        bool pictures = false;                // some are the player's own
         var src = head.Sources.Select(s =>
         {
             if (!System.Text.RegularExpressions.Regex.IsMatch(s.File, @"^(WORLD/TRACKSTUDIO/THEME\d\d/[A-Z0-9.]+|ROM/TRACK/0000014A_T99_MODSPOT\.TRK)\z")) throw new InvalidDataException("The ModSpot's recipe is damaged.");
-            var f = PathCase.Resolve(Path.Combine([Paths.InstalledUsrdir, "DATA", .. s.File.Split('/')])); if (!File.Exists(f)) { gone.Add(Path.GetFileName(s.File)); return []; }
-            var b = new FileInfo(f).Length == s.Size ? File.ReadAllBytes(f) : []; if (Sha(b) != s.Sha256) other.Add(Path.GetFileName(s.File));
-            return b;
+            byte[]? mine = null; bool there = false;
+            foreach (var usrdir in new[] { Paths.InstalledUsrdir, Path.Combine(Paths.GameData, "USRDIR") })
+            {
+                var f = PathCase.Resolve(Path.Combine([usrdir, "DATA", .. s.File.Split('/')])); if (!File.Exists(f)) continue;
+                there |= usrdir == Paths.InstalledUsrdir; if (new FileInfo(f).Length != s.Size) continue;
+                var b = File.ReadAllBytes(f); if (Sha(b) == s.Sha256) return b; mine ??= b;
+            }
+            if (mine != null && s.File.EndsWith(Pictures)) { pictures = true; return mine; }
+            (there ? other : gone).Add(Path.GetFileName(s.File)); return [];
         }).ToArray();
         static string Names(List<string> l, string one, string more) => l.Count == 0 ? "" : (l.Count > 4 ? string.Join(", ", l.Take(3)) + $" and {l.Count - 3} more" : string.Join(" and ", l)) + (l.Count == 1 ? one : more) + " ";
-        if (gone.Count + other.Count > 0) throw new InvalidDataException(Names(gone, " isn't in the game's 1.11 update.", " aren't in the game's 1.11 update.") + Names(other, " isn't the 1.11 update's own.", " aren't the 1.11 update's own.") + "\"Repair the 1.11 update\" on the Updates page puts that right.");
+        if (gone.Count + other.Count > 0) throw new InvalidDataException(Names(gone, " isn't in the game's 1.11 update.", " aren't in the game's 1.11 update.") + Names(other, " isn't the 1.11 update's own.", " aren't the 1.11 update's own.") + "\"Repair the 1.11 update\" on the Updates page puts that right, unless your update package has the same changed file in it.");
         foreach (var f in head.Files)
         {
-            var b = Build(r.AsSpan(o, f.Code), src, checked((int)f.Size)); o += f.Code; if (Sha(b) != f.Sha256) throw new InvalidDataException($"{f.File} didn't come out right.");
+            var b = Build(r.AsSpan(o, f.Code), src, checked((int)f.Size)); o += f.Code; if (Sha(b) != f.Sha256 && !(pictures && f.File.EndsWith(Pictures))) throw new InvalidDataException($"{f.File} didn't come out right.");
             yield return (f.File, b);
         }
     }
