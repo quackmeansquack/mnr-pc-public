@@ -55,11 +55,15 @@ export const placed = (D, game) => D.props.map(p => ({ name: game.kind(p.type)?.
 // ---- tours ----
 // the way from the front gate over the bridge, and back: [x, y, z, half the lane]. All tours share it.
 const OUT = [[-21.88, -14.21, 5.356, .7], [-20.49, -37.93, 4.44, .9], [-20.36, -53.93, 4.44, .9], [-20.1, -69.92, 4.44, 1.85], [-20.1, -85.92, 4.44, 1.75], [-20.1, -101.92, 4.44, 1.75], [-20.1, -117.92, 4.44, 1.75], [-20.1, -133.92, 4.44, 1.9]], HOME = [[-16.2, -129.9, 4.44, 1.9], [-16, -113.9, 4.44, 1.75], [-16, -97.9, 4.44, 1.75], [-16, -81.9, 4.44, 1.75], [-16, -65.9, 4.44, 1.85], [-16, -49.9, 4.44, .9], [-15, -34, 4.44, .7], [-13, -14, 5.356, .7]];
-const FROM = [225, 231, 238], TO = [230, 230, 700 / 3], HALF = 1.6, NODE = 16;
+const FROM = [225, 231, 238], TO = [230, 230, 700 / 3], HALF = 1.6, NODE = 16, WIDEST = 24;
+/** the line there is always room for, in metres */
+export const FARTHEST = floor((MAX.nodes - OUT.length - HOME.length) * NODE / 100) * 100;
 /** The points a tour's karts drive through, [x, y, z, half the lane]. top(x, y): what they stand on */
 export function course(s, top) {
-  const P = s.line, n = P.length, z = (x, y) => (top(x, y) ?? FLOOR) + .11, at = (a, b, c, d, t) => [0, 1].map(k => .5 * (2 * b[k] + (c[k] - a[k]) * t + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * t * t + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * t ** 3)), all = [OUT.at(-1), ...P, HOME[0]], mid = []; if (!n) return [...OUT, ...HOME];
-  for (let i = 0; i + 1 < all.length; i++) { const a = all[max(0, i - 1)], b = all[i], c = all[i + 1], d = all[min(all.length - 1, i + 2)], m = max(1, round(hypot(c[0] - b[0], c[1] - b[1]) / NODE)); for (let q = i ? 0 : 1; q < m; q++) { const [x, y] = q ? at(a, b, c, d, q / m) : b; mid.push([x, y, z(x, y), ((b[2] && i ? b[2] : HALF) * (m - q) + (c[2] && i + 2 < all.length ? c[2] : HALF) * q) / m]); } }
+  const P = s.line, n = P.length, z = (x, y) => (top(x, y) ?? FLOOR) + .11, at = (a, b, c, d, t) => [0, 1].map(k => .5 * (2 * b[k] + (c[k] - a[k]) * t + (2 * a[k] - 5 * b[k] + 4 * c[k] - d[k]) * t * t + (3 * b[k] - a[k] - 3 * c[k] + d[k]) * t ** 3)), all = [OUT.at(-1), ...P, HOME[0]]; if (!n) return [...OUT, ...HOME];
+  const mid = []; for (let i = 0; i + 1 < all.length; i++) { const a = all[max(0, i - 1)], b = all[i], c = all[i + 1], d = all[min(all.length - 1, i + 2)], m = max(1, round(hypot(c[0] - b[0], c[1] - b[1]) / NODE)); for (let q = i ? 0 : 1; q < m; q++) { const [x, y] = q ? at(a, b, c, d, q / m) : b; mid.push([x, y, z(x, y), ((b[2] && i ? b[2] : HALF) * (m - q) + (c[2] && i + 2 < all.length ? c[2] : HALF) * q) / m]); } }
+  /* points close together use up the game's room before the way is too long: then the ones go where it bends and climbs least */
+  for (const room = MAX.nodes - OUT.length - HOME.length; mid.length > room;) { let best = -1, low = 1e9; for (let i = 0; i < mid.length; i++) { const a = mid[i - 1] || OUT.at(-1), b = mid[i + 1] || HOME[0], p = mid[i], w = hypot(b[0] - a[0], b[1] - a[1]); if (w > WIDEST || w < .01) continue; const off = abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / w + 4 * abs(p[2] - (a[2] + b[2]) / 2); if (off < low) { low = off; best = i; } } if (best < 0) break; mid.splice(best, 1); }
   return [...OUT, ...mid, ...HOME];
 }
 function record(P, i, first) {

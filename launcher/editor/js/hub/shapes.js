@@ -54,19 +54,21 @@ export const handles = s => { const f = frame(s), u = (f[0] + f[1]) / 2, v = (f[
 export function island(list) { const b = [1e9, -1e9, 1e9, -1e9]; for (const s of list) if (s.t === 'land' && s.on) { const q = box(s); for (const i of [0, 2]) { b[i] = min(b[i], q[i]); b[i + 1] = max(b[i + 1], q[i + 1]); } } return b[0] < b[1] ? b : null; }
 /** the middle of a side of some shapes, where they come out farthest: [x, y]. b: the rectangle they are in */
 export function outermost(shapes, b, side) { const a = side >> 1, e = b[side], near = .1 * (b[2 * a + 1] - b[2 * a]), o = [1e9, -1e9]; for (const s of shapes) for (const l of edges(s)) for (const p of split(l, true, 8)) if (abs(p[a] - e) <= near) { o[0] = min(o[0], p[1 - a]); o[1] = max(o[1], p[1 - a]); } const m = (o[0] + o[1]) / 2; return a ? [m, e] : [e, m]; }
-/** Where things go when a side moves d metres out (in, below 0): the rectangle is cut across its middle, the half with that side moves and a gap opens. Moving in, the half is pressed together (soft), or its shore keeps its form and stops at the cut. */
-export function carry(b, side, d, soft = true) { const a = side >> 1, e = side & 1 ? 1 : -1, cut = (b[2 * a] + b[2 * a + 1]) / 2, deep = abs(b[side] - cut) || 1; return v => { const f = (v - cut) * e; return f <= 0 ? v : r2(cut + e * (d >= 0 ? f + d : soft ? f * max(0, 1 + d / deep) : max(0, f + d))); }; }
+/** Where the rectangle is cut when a side moves: across its middle, but past what stays where it is (b[4], from west to east: the bridge). */
+export function cutOf(b, side) { const a = side >> 1, e = side & 1 ? 1 : -1, mid = (b[2 * a] + b[2 * a + 1]) / 2, by = b[4] + e * 20; return !a && (by - mid) * e > 0 && (b[side] - by) * e > 5 ? by : mid; }
+/** Where things go when a side moves d metres out (in, below 0): the rectangle is cut, the part with that side moves and a gap opens. Moving in, the part is pressed together (soft), or its shore keeps its form and stops at the cut. */
+export function carry(b, side, d, soft = true) { const a = side >> 1, e = side & 1 ? 1 : -1, cut = cutOf(b, side), deep = abs(b[side] - cut) || 1; return v => { const f = (v - cut) * e; return f <= 0 ? v : r2(cut + e * (d >= 0 ? f + d : soft ? f * max(0, 1 + d / deep) : max(0, f + d))); }; }
 function pulledLine(l, loop, b, side, d, soft) {
-  const a = side >> 1, e = side & 1 ? 1 : -1, cut = (b[2 * a] + b[2 * a + 1]) / 2, go = carry(b, side, d, soft), far = p => (p[a] - cut) * e, to = p => { const q = p.slice(); q[a] = go(p[a]); return q; }, o = [];
+  const a = side >> 1, e = side & 1 ? 1 : -1, cut = cutOf(b, side), go = carry(b, side, d, soft), far = p => (p[a] - cut) * e, to = p => { const q = p.slice(); q[a] = go(p[a]); return q; }, o = [];
   along(l, loop).forEach(([p, q]) => { o.push(to(p)); const u = far(p), v = far(q); if (u > 0 === v > 0 || !u || !v) return; const c = p.map((n, i) => r2(n + ((q[i] ?? n) - n) * u / (u - v))); c[a] = cut; const m = c.slice(); m[a] = r2(cut + e * max(0, d)); o.push(...(d < 0 ? [c] : u > 0 ? [m, c] : [c, m])); }); if (!loop) o.push(to(l.at(-1)));
   return o.filter((p, i) => { const n = o.length; if (!loop && (!i || i === n - 1)) return true; const x = o[(i + n - 1) % n], y = o[(i + 1) % n]; return !(x[1 - a] === p[1 - a] && y[1 - a] === p[1 - a] && (p[a] - x[a]) * (y[a] - p[a]) >= 0); });
 }
 const pulledShape = (s, b, side, d, soft) => { if (isBox(s)) { const k = side >> 1 ? 'y' : 'x'; return { ...s, [k]: carry(b, side, d, soft)(s[k]) }; } return s.rings ? { ...s, rings: s.rings.map(l => pulledLine(l, true, b, side, d, soft)) } : { ...s, line: pulledLine(s.line, closed(s), b, side, d, soft) }; };
 /** One drawn shape with a side moved. */
 export const pullOne = (s, side, d) => d && !isBox(s) ? pulledShape(s, box(s), side, d, true) : s;
-/** The list with a whole side of the island moved. The shore keeps its form. Ponds and what stands in them stay, and so does everything that isn't land, unless all of it comes along. */
-export function pullSide(list, side, d, all = false) {
-  const b = island(list); if (!b || !d) return list; if (all) return list.map(s => pulledShape(s, b, side, d, true));
+/** The list with a whole side of the island moved. The shore keeps its form. Ponds and what stands in them stay, and so does everything that isn't land, unless all of it comes along. hold: see cutOf */
+export function pullSide(list, side, d, all = false, hold) {
+  const b = island(list); if (!b || !d) return list; b.push(hold); if (all) return list.map(s => pulledShape(s, b, side, d, true));
   const ground = list.filter(s => s.t === 'land' && s.on), every = (s, test) => lines(s).every(l => l.every(test)), ponds = list.filter(s => s.t === 'land' && !s.on && every(s, p => ground.some(q => covers(q, p[0], p[1])))), stays = s => ponds.includes(s) || ponds.some(q => list.indexOf(q) < list.indexOf(s) && every(s, p => covers(q, p[0], p[1])));
   return list.map(s => s.t !== 'land' || stays(s) ? s : pulledShape(s, b, side, d, false));
 }
