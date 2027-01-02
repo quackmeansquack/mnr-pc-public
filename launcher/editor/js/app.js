@@ -126,6 +126,7 @@ A.grid = (x, z, k = 3) => { const s = A.set, a = s.gturn * M.RAD, c = Math.cos(a
 A.snaps = e => !!A.set.snap !== !!e?.shiftKey;
 /** Arrows move the selected props, Page Up and Down lift them: 1 m, or a step of the snap grid; with Shift ten times as far, with Ctrl a tenth. */
 A.nudgeSel = (k, e) => {
+  if (A.hub?.nudge(k, e)) return true;
   const v = { w: [0, 0, -1], s: [0, 0, 1], a: [-1, 0, 0], d: [1, 0, 0], e: [0, 1, 0], q: [0, -1, 0] }[k]; if (A.tool !== 'sel' || !A.sel.size) return false; const n = e.ctrlKey ? .1 : (A.set.snap ? A.set.step : 1) * (e.shiftKey ? 10 : 1);
   A.edit('Move props', () => { const l = A.selected(), o = l.at(-1), on = A.set.snap && !e.ctrlKey; if (v[1]) { const d = on ? A.near(o.y + v[1] * n, A.set.step) - o.y : v[1] * n; return l.forEach(p => { p.y += d; }); } /* (along the grid's own lines) */ const a = on ? A.set.gturn * M.RAD : 0, c = Math.cos(a), s = Math.sin(a), X = o.x + (v[0] * c + v[2] * s) * n, Z = o.z + (v[2] * c - v[0] * s) * n, to = on ? A.grid(X, Z, v[0] ? 1 : 2) : { x: X, z: Z }, dx = to.x - o.x, dz = to.z - o.z; l.forEach(p => { p.x += dx; p.z += dz; const b = A.base(p); p.y += b - (p._b ?? b); p._b = b; }); }); return true;
 };

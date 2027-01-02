@@ -49,4 +49,29 @@ export function grab(s, at, reach) {
 export function pull(s, side, x, y, snap = v => v) { const f = frame(s), p = local(s, x, y)[side >> 1], other = f[side ^ 1], e = side & 1 ? 1 : -1, len = max(3, snap(abs(p - other))), mid = other + e * len / 2, key = s.t === 'pipe' ? 'w' : side < 2 ? 'w' : s.t === 'block' ? 'd' : 'l', [X, Y] = side < 2 ? place(s, mid, 0) : place(s, 0, mid); if (s.t === 'pipe' && side < 2) return s; return { ...s, [key]: r2(len), x: r2(X), y: r2(Y) }; }
 /** the handles of a box: its four sides and the one that turns it */
 export const handles = s => { const f = frame(s), u = (f[0] + f[1]) / 2, v = (f[2] + f[3]) / 2, l = [[f[0], v], [f[1], v], [u, f[2]], [u, f[3]]].map(([a, b], i) => ({ id: i, p: place(s, a, b) })); return [...(s.t === 'pipe' ? l.slice(2) : l), { id: 4, p: place(s, s.t === 'pipe' ? f[1] + 6 : u, s.t === 'pipe' ? v : f[3] + 6) }]; };
+// ---- whole sides, 0 to 3 = west, east, south, north: of the island, or of one shape ----
+/** the rectangle all land is in: [west, east, south, north], or null without land */
+export function island(list) { const b = [1e9, -1e9, 1e9, -1e9]; for (const s of list) if (s.t === 'land' && s.on) { const q = box(s); for (const i of [0, 2]) { b[i] = min(b[i], q[i]); b[i + 1] = max(b[i + 1], q[i + 1]); } } return b[0] < b[1] ? b : null; }
+/** the middle of a side of some shapes, where they come out farthest: [x, y]. b: the rectangle they are in */
+export function outermost(shapes, b, side) { const a = side >> 1, e = b[side], near = .1 * (b[2 * a + 1] - b[2 * a]), o = [1e9, -1e9]; for (const s of shapes) for (const l of edges(s)) for (const p of split(l, true, 8)) if (abs(p[a] - e) <= near) { o[0] = min(o[0], p[1 - a]); o[1] = max(o[1], p[1 - a]); } const m = (o[0] + o[1]) / 2; return a ? [m, e] : [e, m]; }
+/** Where things go when a side moves d metres out (in, below 0): the rectangle is cut across its middle, the half with that side moves and a gap opens. Moving in, the half is pressed together (soft), or its shore keeps its form and stops at the cut. */
+export function carry(b, side, d, soft = true) { const a = side >> 1, e = side & 1 ? 1 : -1, cut = (b[2 * a] + b[2 * a + 1]) / 2, deep = abs(b[side] - cut) || 1; return v => { const f = (v - cut) * e; return f <= 0 ? v : r2(cut + e * (d >= 0 ? f + d : soft ? f * max(0, 1 + d / deep) : max(0, f + d))); }; }
+function pulledLine(l, loop, b, side, d, soft) {
+  const a = side >> 1, e = side & 1 ? 1 : -1, cut = (b[2 * a] + b[2 * a + 1]) / 2, go = carry(b, side, d, soft), far = p => (p[a] - cut) * e, to = p => { const q = p.slice(); q[a] = go(p[a]); return q; }, o = [];
+  along(l, loop).forEach(([p, q]) => { o.push(to(p)); const u = far(p), v = far(q); if (u > 0 === v > 0 || !u || !v) return; const c = p.map((n, i) => r2(n + ((q[i] ?? n) - n) * u / (u - v))); c[a] = cut; const m = c.slice(); m[a] = r2(cut + e * max(0, d)); o.push(...(d < 0 ? [c] : u > 0 ? [m, c] : [c, m])); }); if (!loop) o.push(to(l.at(-1)));
+  return o.filter((p, i) => { const n = o.length; if (!loop && (!i || i === n - 1)) return true; const x = o[(i + n - 1) % n], y = o[(i + 1) % n]; return !(x[1 - a] === p[1 - a] && y[1 - a] === p[1 - a] && (p[a] - x[a]) * (y[a] - p[a]) >= 0); });
+}
+const pulledShape = (s, b, side, d, soft) => { if (isBox(s)) { const k = side >> 1 ? 'y' : 'x'; return { ...s, [k]: carry(b, side, d, soft)(s[k]) }; } return s.rings ? { ...s, rings: s.rings.map(l => pulledLine(l, true, b, side, d, soft)) } : { ...s, line: pulledLine(s.line, closed(s), b, side, d, soft) }; };
+/** One drawn shape with a side moved. */
+export const pullOne = (s, side, d) => d && !isBox(s) ? pulledShape(s, box(s), side, d, true) : s;
+/** The list with a whole side of the island moved. The shore keeps its form. Ponds and what stands in them stay, and so does everything that isn't land, unless all of it comes along. */
+export function pullSide(list, side, d, all = false) {
+  const b = island(list); if (!b || !d) return list; if (all) return list.map(s => pulledShape(s, b, side, d, true));
+  const ground = list.filter(s => s.t === 'land' && s.on), every = (s, test) => lines(s).every(l => l.every(test)), ponds = list.filter(s => s.t === 'land' && !s.on && every(s, p => ground.some(q => covers(q, p[0], p[1])))), stays = s => ponds.includes(s) || ponds.some(q => list.indexOf(q) < list.indexOf(s) && every(s, p => covers(q, p[0], p[1])));
+  return list.map(s => s.t !== 'land' || stays(s) ? s : pulledShape(s, b, side, d, false));
+}
+/** how long a shape's own line is from west to east and from south to north */
+export const extent = s => { const b = box({ ...s, r: 0, w: 0 }), h = s.t === 'tour' ? 4 : 0; return [b[1] - b[0] - h, b[3] - b[2] - h]; };
+/** the other way round, west for east */
+export function mirror(s) { if (isBox(s)) return { ...s, rot: (s.t === 'pipe' ? 540 - s.rot : 360 - s.rot) % 360 }; const b = box(s); return each(s, p => [r2(b[0] + b[1] - p[0]), ...p.slice(1)]); }
 export const length = (l, loop) => along(l, loop).reduce((n, [a, b]) => n + hypot(b[0] - a[0], b[1] - a[1]), 0);
