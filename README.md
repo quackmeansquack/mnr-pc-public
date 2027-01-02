@@ -210,8 +210,21 @@ in the original game, so expect rough edges (split screen is untested so far). T
 
 Behind the ModSpot's bridge there is now an island with roads, grass, ramps and a kart park, built by Drew. The computer's
 karts drive there too. The launcher makes it from your own game files the first time you press Play, in about a second; the game's
-files stay as they are. With Play online on, everyone is in the new ModSpot. Offline you can go back to the ModSpot as on the
-console: Settings, Game, New ModSpot. A mod that replaces the ModSpot's files also brings its own, offline only.
+files stay as they are. With Play online on, everyone is in the new ModSpot. Offline you choose under
+Settings, Game, "ModSpot when you play offline": the current one, the one as on the console, or one you made yourself. A mod
+that replaces the ModSpot's files also brings its own, offline only.
+
+### ModSpot editor
+
+**ModSpot editor** in the launcher's sidebar, under Track editor, is for making an island of your own behind the bridge. You
+draw its outline (the boardwalk, railings and bridge come by themselves), paint the ground with the game's own surfaces, add
+roads, hills, raised areas, ramps and props, and lay the routes the computer's karts drive. Every station has to be there
+once; the editor says what is missing. "Try it in the game" makes it your ModSpot when you play offline. "Export hub file and
+pictures" writes a `.mnrhub` file others can open in their editor. It holds your design and no files of the game. Online
+everyone stays in the current ModSpot.
+
+If the launcher says a file isn't the 1.11 update's own, "Repair the 1.11 update" on the Updates page puts the files back from
+your own update package.
 
 ## Road Trip (experimental)
 

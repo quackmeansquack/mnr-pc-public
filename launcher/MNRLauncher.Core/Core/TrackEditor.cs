@@ -417,12 +417,12 @@ public sealed class TrackEditor : IDisposable
                 await Ok(new { running }); return;
             }
             case ("POST", "/api/export"): await Ok(new { file = Export(JsonSerializer.Deserialize<JsonElement>(q.Body).GetProperty("id").GetUInt32(), s) }); return;
-            case ("GET", "/api/hubs"): await Ok(ModSpotDesigns.List()); return;
+            case ("GET", "/api/hubs"): await Ok(new { list = ModSpotDesigns.List(), used = s.NewModSpot ? s.OwnModSpot : "" }); return;
             case ("POST", "/api/hub/save"):
             {
                 var r = JsonSerializer.Deserialize<HubRequest>(q.Body, Json) ?? throw new InvalidDataException("Nothing to save.");
                 string id; lock (saving) id = ModSpotDesigns.Save(r.Id, JsonSerializer.SerializeToUtf8Bytes(r.Design), string.IsNullOrEmpty(r.Picture) ? null : Convert.FromBase64String(r.Picture));
-                await Ok(new { id }); return;
+                await Ok(new { id, used = s.NewModSpot && s.OwnModSpot == id }); return;
             }
             case ("POST", "/api/hub/export"):
             {
@@ -431,7 +431,29 @@ public sealed class TrackEditor : IDisposable
                 await Ok(new { file }); return;
             }
             case ("POST", "/api/hub/import"): { string id; lock (saving) id = ModSpotDesigns.Import(q.Body); await Ok(new { id }); return; }
-            case ("POST", "/api/hub/delete"): lock (saving) ModSpotDesigns.Delete(JsonSerializer.Deserialize<HubRequest>(q.Body, Json)?.Id ?? ""); await Ok(new { ok = true }); return;
+            case ("POST", "/api/hub/delete"):
+            {
+                var id = JsonSerializer.Deserialize<HubRequest>(q.Body, Json)?.Id ?? "";
+                lock (saving) { ModSpotDesigns.Delete(id); if (s.OwnModSpot == id) { s.OwnModSpot = ""; s.Save(); ModSpotHub.RemoveOwn(); } }
+                await Ok(new { ok = true }); return;
+            }
+            case ("POST", "/api/hub/use"):
+            {
+                // the ModSpot to play offline in: one of the player's (made from the recipe, or as it was made before), or with no id the one everyone is in
+                var r = JsonSerializer.Deserialize<HubRequest>(q.Body, Json) ?? new();
+                lock (saving)
+                {
+                    if (!string.IsNullOrEmpty(r.Id)) { if (!string.IsNullOrEmpty(r.Recipe)) ModSpotDesigns.Make(r.Id, Convert.FromBase64String(r.Recipe)); else if (ModSpotDesigns.FileOf(r.Id, "hub.bin") == null) throw new InvalidDataException("It has to be made for the game first."); }
+                    s.NewModSpot = true; s.OwnModSpot = r.Id ?? ""; s.Save();
+                }
+                await Ok(new { online = s.OnlineEnabled, running = GameRunner.IsRunning }); return;
+            }
+            case ("POST", "/api/hub/play"):
+            {
+                if (GameRunner.IsRunning) throw new InvalidOperationException("The game is running already.");
+                if ((Play == null ? "Start the game from the launcher." : await Play()) is { } problem) throw new InvalidOperationException(problem);
+                await Ok(new { ok = true }); return;
+            }
             case ("GET", "/api/store"):
                 await Ok(!Directory.Exists(StoreDir) ? [] : Directory.GetFiles(StoreDir, "*.json").Select(f => new { key = Path.GetFileNameWithoutExtension(f), changed = Ms(File.GetLastWriteTimeUtc(f)), name = DraftName(f) }).ToArray()); return;
         }

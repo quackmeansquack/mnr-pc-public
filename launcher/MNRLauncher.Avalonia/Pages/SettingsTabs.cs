@@ -125,8 +125,9 @@ public class GameSettings : SettingsSection
              Toggle(S.UseController, v => S.UseController = v));
         Card("Unlock all career tracks", "Any track an online room picks will load; a save keeps them unlocked once it saves.",
              Toggle(S.UnlockAllTracks, v => S.UnlockAllTracks = v));
-        Card("New ModSpot", "An island with roads and a kart park behind the ModSpot's bridge, built by Drew. It is made from your own game files the first time you play. Off: the ModSpot as on the console while you play offline. Online everyone is in the new one.",
-             Toggle(S.NewModSpot, v => S.NewModSpot = v));
+        const string console = "-"; var hubs = ModSpotDesigns.List().Where(h => h.Made).OrderBy(h => h.Name, StringComparer.CurrentCultureIgnoreCase).Select(h => (h.Name, h.Id)).ToList();
+        Card("ModSpot when you play offline", "The current one has an island with roads and a kart park behind the bridge, built by Drew. Your own from the ModSpot editor are listed once you have tried them in the game or exported them. They are made from your own game files the first time you play. Online everyone is in the current one.",
+             Choice([("The current one", ""), ("As on the console", console), .. hubs], !S.NewModSpot ? console : hubs.Any(h => h.Id == S.OwnModSpot) ? S.OwnModSpot : "", v => { S.NewModSpot = v != console; S.OwnModSpot = v == console ? "" : v; }));
         Card("Allow remixing downloaded creations", "Open them in the studios and publish them to the server, for online races.",
              Toggle(S.AllowRemix, v => S.AllowRemix = v));
         // host.c game_language_id: the PS3 system language the game follows; only languages the installed disc has

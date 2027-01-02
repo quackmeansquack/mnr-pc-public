@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 namespace MNRLauncher.Core;
 
 /// <summary>The ModSpots a player makes in the ModSpot editor (launcher/editor, opened with hub=1), a folder each: design.json (what the player drew and placed)
-/// and picture.jpg, plus hub.bin after an export: the recipe that makes the game's files from it (<see cref="ModSpotHub"/>).
+/// and picture.jpg, plus hub.bin after an export or a try in the game: the recipe that makes the game's files from it (<see cref="ModSpotHub"/>).
 ///
 /// A hub file (.mnrhub, a zip) holds the same three. There is no file of the game in it. Of a hub file somebody sent only the design and the picture are taken;
 /// the editor reads the design as data and leaves out whatever it doesn't know.</summary>
@@ -17,7 +17,9 @@ public static class ModSpotDesigns
     const int MaxDesign = 16 << 20, MaxPicture = 8 << 20, MaxRecipe = 64 << 20;
     public const string Extension = ".mnrhub";
 
-    public sealed record Entry(string Id, string Name, string Author, long Changed, bool Picture);
+    /// <param name="Made">It was made for the game (hub.bin).</param>
+    /// <param name="Fresh">... and the design wasn't changed since.</param>
+    public sealed record Entry(string Id, string Name, string Author, long Changed, bool Picture, bool Made, bool Fresh);
 
     static string FolderOf(string id) => Regex.IsMatch(id, "^[a-z0-9-]{1,40}$") ? Path.Combine(Dir, id) : throw new InvalidDataException("There is no such ModSpot.");
     /// <summary>design.json or picture.jpg of one; null if it isn't there.</summary>
@@ -30,8 +32,8 @@ public static class ModSpotDesigns
             try
             {
                 var f = Path.Combine(d, "design.json"); if (!File.Exists(f)) continue;
-                using var j = JsonDocument.Parse(File.ReadAllBytes(f));
-                l.Add(new(Path.GetFileName(d), Text(j.RootElement, "name", "ModSpot"), Text(j.RootElement, "author", ""), new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeMilliseconds(), File.Exists(Path.Combine(d, "picture.jpg"))));
+                using var j = JsonDocument.Parse(File.ReadAllBytes(f)); var made = Path.Combine(d, "hub.bin"); bool has = File.Exists(made);
+                l.Add(new(Path.GetFileName(d), Text(j.RootElement, "name", "ModSpot"), Text(j.RootElement, "author", ""), new DateTimeOffset(File.GetLastWriteTimeUtc(f)).ToUnixTimeMilliseconds(), File.Exists(Path.Combine(d, "picture.jpg")), has, has && File.GetLastWriteTimeUtc(made) >= File.GetLastWriteTimeUtc(f)));
             }
             catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidDataException) { }
         return l;
@@ -65,14 +67,19 @@ public static class ModSpotDesigns
 
     public static void Delete(string id) { var d = FolderOf(id); if (Directory.Exists(d)) Directory.Delete(d, true); }
 
-    /// <summary>Writes the hub file and its pictures into a folder of their own in the MNR folder's "exports" and shows it. The recipe is tried out first: what it makes on this PC must be what the editor made.</summary>
+    /// <summary>Keeps what the game's files of one are made from. It is tried out first: what it makes on this PC must be what the editor made.</summary>
     /// <param name="recipe">as js/hub/recipe.js makes it, not packed yet</param>
+    public static byte[] Make(string id, byte[] recipe)
+    {
+        if (FileOf(id, "design.json") == null) throw new IOException("Save the ModSpot first.");
+        if (recipe.Length > MaxRecipe) throw new InvalidDataException("The ModSpot is too large.");
+        var packed = ModSpotHub.Pack(recipe); ModSpotHub.Try(packed); Write(Path.Combine(FolderOf(id), "hub.bin"), packed); return packed;
+    }
+
+    /// <summary>Writes the hub file and its pictures into a folder of their own in the MNR folder's "exports" and shows it.</summary>
     public static string Export(string id, byte[] recipe, IReadOnlyList<byte[]> pictures)
     {
-        var dir = FolderOf(id); var file = Path.Combine(dir, "design.json"); if (!File.Exists(file)) throw new IOException("Save the ModSpot first.");
-        if (recipe.Length > MaxRecipe) throw new InvalidDataException("The ModSpot is too large.");
-        var design = File.ReadAllBytes(file); string name; using (var j = JsonDocument.Parse(design)) name = Text(j.RootElement, "name", "ModSpot");
-        var packed = ModSpotHub.Pack(recipe); ModSpotHub.Try(packed); Write(Path.Combine(dir, "hub.bin"), packed);
+        var packed = Make(id, recipe); var design = File.ReadAllBytes(FileOf(id, "design.json")!); string name; using (var j = JsonDocument.Parse(design)) name = Text(j.RootElement, "name", "ModSpot");
         name = ModManager.SafeName(name).TrimEnd('.', ' '); if (name.Length == 0) name = "ModSpot";
         var to = Path.Combine(Paths.Root, "exports", name); Directory.CreateDirectory(to); var hub = Path.Combine(to, name + Extension);
         using (var f = File.Create(hub + ".new")) using (var z = new ZipArchive(f, ZipArchiveMode.Create))

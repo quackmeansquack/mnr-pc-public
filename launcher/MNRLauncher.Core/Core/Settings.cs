@@ -43,6 +43,9 @@ public class Settings
     /// <summary>The new ModSpot with the island behind the bridge (ModSpotHub.cs); off: the game's own while Play online is off. Online it is always the new one.</summary>
     public bool NewModSpot { get; set; } = true;
 
+    /// <summary>The player's own ModSpot to play offline in, by its id (ModSpotDesigns.cs); empty: the one everyone is in. Online it changes nothing.</summary>
+    public string OwnModSpot { get; set; } = "";
+
     /// <summary>Open any downloaded creation in the studios regardless of creator restrictions.</summary>
     public bool AllowRemix { get; set; } = true;
 

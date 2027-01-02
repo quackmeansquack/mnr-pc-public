@@ -20,44 +20,77 @@ namespace MNRLauncher.Core;
 public static class ModSpotHub
 {
     public static string Folder => Path.Combine(Paths.Root, "modspot");
-    static string Stamp => Path.Combine(Folder, "version.txt");
+    /// <summary>The player's own ModSpot, made from a design of the ModSpot editor. A folder of its own, so changing between the two and going online makes nothing anew.</summary>
+    public static string OwnFolder => Path.Combine(Paths.LauncherData, "modspot-own");
     static readonly object gate = new();
 
     record Part(string File, long Size, string Sha256, int Code = 0);
     record Header(int Version, Part[] Sources, Part[] Files);
 
     static byte[] Packed() { using var s = typeof(ModSpotHub).Assembly.GetManifestResourceStream("hub/modspot.hub") ?? throw new InvalidDataException("This launcher has no new ModSpot in it."); var b = new byte[s.Length]; s.ReadExactly(b); return b; }
-    static string? id; static string Id => id ??= Convert.ToHexString(SHA256.HashData(Packed()))[..16];
+    static string? id; static string Id => id ??= IdOf(Packed()); static string IdOf(byte[] packed) => Convert.ToHexString(SHA256.HashData(packed))[..16];
 
     /// <summary>The files it replaces, as "DATA/...". They belong together: never some of them with a mod's.</summary>
     public static readonly string[] Files = [.. new[] { "CHUNKS.BIN", "PHYSICS.BIN", "SCENECHUNKS.BIN", "THEME99MODELPACKSTREAMING.BIN", "THEME99MODELPACKSTREAMING.IDX", "THEME99TEXTUREPACK.PERM.BIN", "THEME99TEXTUREPACK.PERM.IDX" }.Select(f => "DATA/WORLD/TRACKSTUDIO/THEME99/" + f), "DATA/ROM/TRACK/0000014A_T99_MODSPOT.TRK"];
 
     /// <summary>Whether the files of this launcher's ModSpot are here, all of them.</summary>
-    public static bool Ready
+    public static bool Ready => IsReady(Folder, Id);
+    static bool IsReady(string folder, string id)
     {
-        get { try { return File.Exists(Stamp) && File.ReadAllText(Stamp).Trim() == Id && Files.All(f => File.Exists(Path.Combine([Folder, "files", .. f.Split('/')]))); } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; } }
+        try { var stamp = Path.Combine(folder, "version.txt"); return File.Exists(stamp) && File.ReadAllText(stamp).Trim() == id && Files.All(f => File.Exists(Path.Combine([folder, "files", .. f.Split('/')]))); } catch (IOException) { return false; } catch (UnauthorizedAccessException) { return false; }
     }
+
+    /// <summary>The recipe of the player's own ModSpot if that is the one to play in: offline only.</summary>
+    static byte[]? Own(Settings s)
+    {
+        if (s.OnlineEnabled || !s.NewModSpot || s.OwnModSpot.Length == 0) return null;
+        try { return ModSpotDesigns.FileOf(s.OwnModSpot, "hub.bin") is { } f ? File.ReadAllBytes(f) : null; } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+    static bool OwnReady(Settings s) => Own(s) is { } p && IsReady(OwnFolder, IdOf(p));
 
     /// <summary>Makes the files unless they are here. Returns why it couldn't (the game then has its old ModSpot), or null.</summary>
     public static string? Ensure()
     {
         lock (gate)
         {
-            if (Ready) return null;
-            try { Make(); return null; }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or IndexOutOfRangeException or ArgumentException or OverflowException) { return ex.Message; }
+            return Ready ? null : Made(Folder, Packed());
         }
+    }
+    static string? Made(string folder, byte[] packed)
+    {
+        try { Make(folder, packed); return null; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or IndexOutOfRangeException or ArgumentException or OverflowException) { return ex.Message; }
+    }
+
+    /// <summary>Whether the ModSpot these settings ask for is still to be made.</summary>
+    public static bool ToMake(Settings s) => Wanted(s) && !(Own(s) == null ? Ready : OwnReady(s));
+
+    /// <summary>Makes the ModSpot these settings ask for, unless it is here. Returns a sentence for the player when the game gets another one, or null.</summary>
+    public static string? Ensure(Settings s)
+    {
+        if (!Wanted(s)) return null;
+        string? note = null;
+        if (!s.OnlineEnabled && s.OwnModSpot.Length > 0)
+        {
+            string? why; lock (gate) why = Own(s) is not { } p ? "it isn't on this PC any more, or was never made for the game." : IsReady(OwnFolder, IdOf(p)) ? null : Made(OwnFolder, p);
+            if (why == null) return null;
+            note = "You have the current ModSpot this time, not your own: " + why;
+        }
+        return Ensure() is { } old ? "You have the old ModSpot this time: " + old : note;
     }
 
     public static void Remove() { lock (gate) if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+    /// <summary>The files of the player's own one; its design stays. (While the game is using them they stay too.)</summary>
+    public static void RemoveOwn() { lock (gate) try { if (Directory.Exists(OwnFolder)) Directory.Delete(OwnFolder, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
 
     /// <summary>Whether the game should have it. Online everyone is in the new ModSpot; the setting is for playing offline.</summary>
     public static bool Wanted(Settings s) => s.OnlineEnabled || s.NewModSpot;
 
     /// <summary>The game's list of mod folders (the first with a file wins) with this one in it. Online it comes first. Offline
-    /// a mod with one of the same files keeps its own ModSpot, and this one stays out as a whole.</summary>
+    /// a mod with one of the same files keeps its own ModSpot, and this one stays out as a whole; the player's own one, which they picked, comes first.</summary>
     public static string AddTo(string folders, Settings s, IEnumerable<Mod> mods)
     {
+        if (OwnReady(s)) return folders.Length > 0 ? OwnFolder + ";" + folders : OwnFolder;
         if (!Wanted(s) || !Ready || !s.OnlineEnabled && mods.Any(m => Files.Any(f => File.Exists(PathCase.Resolve(Path.Combine([m.FilesDir, .. f.Split('/')])))))) return folders;
         return folders.Length > 0 ? Folder + ";" + folders : Folder;
     }
@@ -101,15 +134,15 @@ public static class ModSpotHub
         }
     }
 
-    static void Make()
+    static void Make(string folder, byte[] packed)
     {
-        var temp = Folder + ".new"; if (Directory.Exists(temp)) Directory.Delete(temp, true);
+        var temp = folder + ".new"; if (Directory.Exists(temp)) Directory.Delete(temp, true);
         try
         {
-            foreach (var (file, b) in Made(Packed())) { var to = Path.Combine([temp, "files", "DATA", .. file.Split('/')]); Directory.CreateDirectory(Path.GetDirectoryName(to)!); File.WriteAllBytes(to, b); }
-            File.WriteAllText(Path.Combine(temp, "version.txt"), Id);
-            if (Directory.Exists(Folder)) Directory.Delete(Folder, true);
-            Directory.Move(temp, Folder);
+            foreach (var (file, b) in Made(packed)) { var to = Path.Combine([temp, "files", "DATA", .. file.Split('/')]); Directory.CreateDirectory(Path.GetDirectoryName(to)!); File.WriteAllBytes(to, b); }
+            File.WriteAllText(Path.Combine(temp, "version.txt"), IdOf(packed));
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+            Directory.Move(temp, folder);
         }
         finally { if (Directory.Exists(temp)) Directory.Delete(temp, true); }
     }

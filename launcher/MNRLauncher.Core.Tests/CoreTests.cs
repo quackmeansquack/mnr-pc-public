@@ -1617,6 +1617,26 @@ sealed class CoreTests(string tmp)
         Eq(ModSpotHub.Ensure(), null, "repair: then the new ModSpot is made"); ModSpotHub.Remove();
     }
 
+    /// <summary>The player's own ModSpot offline (called with the game's files and the current ModSpot in place).</summary>
+    void OwnHubTests()
+    {
+        byte[] raw; using (var r = typeof(ModSpotHub).Assembly.GetManifestResourceStream("hub/modspot.hub")!) { r.Position = 8; using var z = new System.IO.Compression.BrotliStream(r, System.IO.Compression.CompressionMode.Decompress); var m = new MemoryStream(); z.CopyTo(m); raw = m.ToArray(); }
+        var design = System.Text.Encoding.UTF8.GetBytes("{\"name\":\"Mine\",\"items\":[],\"props\":[]}"); var id = ModSpotDesigns.Save(null, design, null);
+        ModSpotDesigns.Entry E() => ModSpotDesigns.List().Single(h => h.Id == id); string? Mods(Settings q, params Mod[] l) => GameRunner.Environment(q, [.. l]).GetValueOrDefault("MNR_MODS");
+        var s = new Settings { ServerAddress = "", OnlineEnabled = false, OwnModSpot = id }; Check(new Settings().OwnModSpot == "" && !E().Made && !E().Fresh, "own hub: not made yet");
+        Check(ModSpotHub.Ensure(s)?.StartsWith("You have the current ModSpot this time, not your own") == true, "own hub: says it isn't there"); Eq(Mods(s), ModSpotHub.Folder, "own hub: the current one instead");
+        try { ModSpotDesigns.Make(id, [1, 2, 3, 4, 5, 6]); Check(false, "own hub: refuses nonsense"); } catch (Exception) { } Check(!E().Made, "own hub: nothing kept of it");
+        ModSpotDesigns.Make(id, raw); Check(E().Made && E().Fresh, "own hub: made"); Check(ModSpotHub.ToMake(s), "own hub: files still to make"); Eq(ModSpotHub.Ensure(s), null, "own hub: files made"); Check(!ModSpotHub.ToMake(s) && ModSpotHub.Ready, "own hub: both are there"); Eq(Mods(s), ModSpotHub.OwnFolder, "own hub: the game gets it");
+        Check(ModSpotHub.Files.All(f => File.ReadAllBytes(Path.Combine([ModSpotHub.OwnFolder, "files", .. f.Split('/')])).SequenceEqual(File.ReadAllBytes(Path.Combine([ModSpotHub.Folder, "files", .. f.Split('/')])))), "own hub: right files");
+        var same = new Mod { Folder = Path.Combine(Paths.ModsDir, "Same") }; Eq(Mods(s, same), ModSpotHub.OwnFolder + ";" + same.Folder, "own hub: before a mod with the same files");
+        s.OnlineEnabled = true; Eq(Mods(s), ModSpotHub.Folder, "own hub: never online"); Check(ModSpotHub.Ensure(s) == null && !ModSpotHub.ToMake(s), "own hub: nothing to say online"); s.OnlineEnabled = false;
+        s.NewModSpot = false; Eq(Mods(s), null, "own hub: the console's picked"); Eq(ModSpotHub.Ensure(s), null, "own hub: the console's, nothing to say"); s.NewModSpot = true;
+        foreach (var odd in new[] { "../" + id, "hub-gone", "C:\\x", "hub.bin" }) { s.OwnModSpot = odd; Eq(Mods(s), ModSpotHub.Folder, "own hub: no such id " + odd); Check(ModSpotHub.Ensure(s) != null, "own hub: says so " + odd); } s.OwnModSpot = id;
+        File.Delete(Path.Combine(ModSpotHub.OwnFolder, "files", "DATA", "WORLD", "TRACKSTUDIO", "THEME99", "CHUNKS.BIN")); Check(ModSpotHub.ToMake(s), "own hub: a file gone"); Eq(ModSpotHub.Ensure(s), null, "own hub: made again");
+        ModSpotDesigns.Save(id, design, null); File.SetLastWriteTimeUtc(ModSpotDesigns.FileOf(id, "design.json")!, DateTime.UtcNow.AddSeconds(5)); Check(E().Made && !E().Fresh, "own hub: changed since"); Eq(Mods(s), ModSpotHub.OwnFolder, "own hub: still the one made before");
+        ModSpotHub.RemoveOwn(); ModSpotDesigns.Delete(id); Eq(Mods(s), ModSpotHub.Folder, "own hub: deleted"); Check(!Directory.Exists(ModSpotHub.OwnFolder), "own hub: nothing left");
+    }
+
     /// <summary>The new ModSpot. Making it needs the game's own files: with MNR_TEST_USRDIR (the 1.11 update's USRDIR) it is made
     /// and checked, without it only what happens when the files aren't there or are others.</summary>
     void HubTests()
@@ -1635,6 +1655,7 @@ sealed class CoreTests(string tmp)
         Check(!GameRunner.Environment(new Settings { ServerAddress = "", OnlineEnabled = false, NewModSpot = false }, []).ContainsKey("MNR_MODS"), "hub: switched off"); Eq(GameRunner.Environment(new Settings { ServerAddress = "", OnlineEnabled = true, NewModSpot = false }, [])["MNR_MODS"], ModSpotHub.Folder, "hub: switched off, but online");
         File.Delete(Path.Combine(ModSpotHub.Folder, "files", "DATA", "WORLD", "TRACKSTUDIO", "THEME99", "CHUNKS.BIN")); Check(!ModSpotHub.Ready, "hub: a file gone"); Eq(ModSpotHub.Ensure(), null, "hub: made again"); Check(ModSpotHub.Ready, "hub: ready again");
         if (Environment.GetEnvironmentVariable("MNR_TEST_HUB_COPY") is { Length: > 0 } to) foreach (var f in ModSpotHub.Files) File.Copy(Path.Combine([ModSpotHub.Folder, "files", .. f.Split('/')]), Mk([to, .. f.Split('/')]), true);
+        OwnHubTests();
         ModSpotHub.Remove(); Check(!ModSpotHub.Ready, "hub: removed");
     }
 
